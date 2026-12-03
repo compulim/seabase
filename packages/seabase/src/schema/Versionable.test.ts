@@ -641,3 +641,104 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Versionable with initial values',
+  bdd => {
+    const symbol = Symbol('symbol');
+
+    bdd
+      .given('an initial object', () => {
+        const initial = { age: 18, name: 'John', [symbol]: 'symbol' };
+
+        Object.defineProperty(initial, 'hidden', { enumerable: false, value: 'hidden' });
+
+        return { initial };
+      })
+
+      .when('a Versionable is created with the initial object', ({ initial }) => new Versionable(initial))
+
+      .then('should have the initial values', (_, versionable) => {
+        expect(versionable.age).toBe(18);
+        expect(versionable.name).toBe('John');
+        expect(versionable[symbol]).toBe('symbol');
+      })
+      .and('should not have non-enumerable properties of the initial object', (_, versionable) =>
+        expect('hidden' in versionable).toBe(false)
+      )
+      .and('should enumerate the initial values', (_, versionable) => {
+        expect(Object.keys(versionable)).toEqual(['age', 'name']);
+        expect(JSON.parse(JSON.stringify(versionable))).toEqual({ age: 18, name: 'John' });
+      })
+      .and('should not reference the initial object', ({ initial }, versionable) => {
+        initial.name = 'Jane';
+
+        expect(versionable.name).toBe('John');
+      })
+      .and('should draft and commit the initial values', (_, versionable) => {
+        const draft = versionable.draft();
+
+        draft.age = 19;
+
+        expect(versionable.age).toBe(18);
+        expect(draft.commit()).toBe(versionable);
+        expect(versionable.age).toBe(19);
+      })
+      .and('should draft and rollback the initial values', (_, versionable) => {
+        const draft = versionable.draft();
+
+        draft.name = 'Jane';
+
+        expect(draft.rollback()).toBe(versionable);
+        expect(versionable.name).toBe('John');
+      });
+
+    bdd
+      .given('a subclass passing initial values to super()', () => {
+        class Pet extends Versionable<{ kind: string }> {
+          constructor(kind: string) {
+            super({ kind });
+          }
+
+          name = 'Fluffy';
+        }
+
+        return { pet: new Pet('cat') };
+      })
+
+      .when('draft() is called and changes are made to the draft', ({ pet }) => {
+        const draft = pet.draft();
+
+        draft.kind = 'dog';
+        draft.name = 'Rex';
+
+        return draft;
+      })
+
+      .then('should clean read on the versionable object', ({ pet }) => {
+        expect(pet.kind).toBe('cat');
+        expect(pet.name).toBe('Fluffy');
+      })
+      .and('should commit the changes', ({ pet }, draft) => {
+        draft.commit();
+
+        expect(pet.kind).toBe('dog');
+        expect(pet.name).toBe('Rex');
+      });
+
+    bdd.given
+      .oneOf<object>([
+        ['an initial object with "__proto__"', () => JSON.parse('{"__proto__":{"polluted":true}}')],
+        ['an initial object with "constructor"', () => ({ constructor: 'constructor' })],
+        ['an initial object with "draft"', () => ({ draft: 'draft' })],
+        ['an initial object with "commit"', () => ({ commit: 'commit' })],
+        ['an initial object with "rollback"', () => ({ rollback: 'rollback' })]
+      ])
+
+      .when('a Versionable is created with the initial object', initial => () => new Versionable(initial))
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should not pollute the prototype', () => expect('polluted' in {}).toBe(false));
+  },
+  facility
+);

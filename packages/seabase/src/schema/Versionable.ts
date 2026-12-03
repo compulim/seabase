@@ -278,6 +278,8 @@ function createDraft(state: VersionableState): object {
  *   see the changes. It returns the versionable object.
  * - `rollback()` discards the overlay and returns the versionable object.
  * - Properties outside of declared members (custom properties) are saved in a hash map.
+ * - `new Versionable(initial)` uses own enumerable properties of `initial` as the base values, the object is not
+ *   referenced afterward.
  * - While drafting, the versionable object is read-only.
  * - `draft()`, and `commit()`/`rollback()` of the draft, cannot be modified, overridden, or deleted.
  * - `commit` and `rollback` are reserved for the draft: they cannot be set on the versionable object, and reading them
@@ -290,13 +292,13 @@ function createDraft(state: VersionableState): object {
  * - Changes are shallow, nested objects are not versioned.
  * - Private members (`#member`) are not accessible through the draft.
  */
-class Versionable {
+class VersionableBase {
   static {
     Object.defineProperty(this.prototype, 'draft', {
       configurable: false,
       enumerable: false,
-      value: function draft(this: Versionable) {
-        return Versionable.#draft(this);
+      value: function draft(this: VersionableBase) {
+        return VersionableBase.#draft(this);
       },
       writable: false
     });
@@ -317,8 +319,8 @@ class Versionable {
 
   readonly #state: VersionableState;
 
-  constructor() {
-    if (Reflect.get(this, 'draft') !== Versionable.prototype.draft) {
+  constructor(initial?: object | undefined) {
+    if (Reflect.get(this, 'draft') !== VersionableBase.prototype.draft) {
       throw new TypeError('draft() cannot be overridden.');
     } else if (Reflect.has(this, 'commit') || Reflect.has(this, 'rollback')) {
       throw new TypeError('commit() and rollback() are reserved for the draft and cannot be declared.');
@@ -326,7 +328,7 @@ class Versionable {
 
     const customProperties = new Map<string | symbol, unknown>();
     const draft = () => this.draft();
-    const proxy: Versionable = new Proxy(this, {
+    const proxy: VersionableBase = new Proxy(this, {
       defineProperty(target, key, descriptor) {
         assertNotProtected(key);
         assertNotDrafting(state, 'define property');
@@ -394,10 +396,18 @@ class Versionable {
       target: this
     });
 
+    if (initial) {
+      for (const key of Reflect.ownKeys(initial)) {
+        // Same as setting the property on the versionable object, dangerous names and reserved methods will throw.
+        Object.prototype.propertyIsEnumerable.call(initial, key) &&
+          Reflect.set(proxy, key, Reflect.get(initial, key), proxy);
+      }
+    }
+
     return proxy;
   }
 
-  static #draft<T extends Versionable>(versionable: T): Draft<T> {
+  static #draft<T extends VersionableBase>(versionable: T): Draft<T> {
     if (!(#state in versionable)) {
       throw new TypeError('draft() must be called on a versionable object.');
     }
@@ -414,5 +424,16 @@ class Versionable {
     return (state.draft ||= createDraft(state)) as Draft<T>;
   }
 }
+
+type Versionable<T extends object = object> = VersionableBase & T;
+
+type VersionableConstructor = {
+  /** Creates a versionable object, own enumerable properties of `initial` will become the base values. */
+  new <T extends object = object>(initial?: T | undefined): Versionable<T>;
+  readonly prototype: VersionableBase;
+};
+
+// Classes cannot extend their type parameter, so the constructor is retyped to merge the initial values into the instance type.
+const Versionable = VersionableBase as VersionableConstructor;
 
 export { Versionable, type Draft };

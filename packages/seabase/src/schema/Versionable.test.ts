@@ -73,7 +73,12 @@ scenario(
         expect(() => person.birthday()).toThrow(TypeError);
       })
       .and('calling draft() again should throw', ({ person }) => expect(() => person.draft()).toThrow(TypeError))
-      .and('calling draft() on the draft should throw', (_, draft) => expect(() => draft.draft()).toThrow(TypeError))
+      .and('calling draft() on the draft should throw', (_, draft) =>
+        expect(() => {
+          // @ts-expect-error a draft cannot be drafted again.
+          draft.draft();
+        }).toThrow(TypeError)
+      )
       .and('should enumerate changes on the draft', (_, draft) =>
         expect({ ...draft }).toEqual({ age: 1, name: 'Jane' })
       )
@@ -318,6 +323,7 @@ scenario(
           'assigning draft on the versionable object',
           ({ person }) =>
             () => {
+              // @ts-expect-error draft() is read-only.
               person.draft = () => person.draft();
             }
         ],
@@ -331,6 +337,7 @@ scenario(
           'deleting draft on the versionable object',
           ({ person }) =>
             () =>
+              // @ts-expect-error draft() is read-only.
               delete (person as Partial<Person>).draft
         ],
         [
@@ -349,6 +356,7 @@ scenario(
         [
           'assigning Versionable.prototype.draft',
           () => () => {
+            // @ts-expect-error draft() is read-only.
             Versionable.prototype.draft = function () {
               return this.draft();
             };
@@ -365,7 +373,9 @@ scenario(
           'a subclass overriding draft()',
           () => {
             class Overridden extends Versionable {
+              // @ts-expect-error draft() cannot be overridden.
               override draft(): Draft<this> {
+                // @ts-expect-error draft() is not accessible via super.
                 return super.draft();
               }
             }
@@ -520,6 +530,7 @@ scenario(
 
       .then('setting it should throw TypeError', ({ key, person }, draft) =>
         expect(() => {
+          // @ts-expect-error commit() and rollback() of the draft are read-only.
           (draft as WithCustomProperties<Draft<Person>>)[key] = () => person;
         }).toThrow(TypeError)
       )
@@ -531,6 +542,7 @@ scenario(
       )
       .and('it should still work', ({ key, person }, draft) => {
         expect(() => {
+          // @ts-expect-error commit() and rollback() of the draft are read-only.
           (draft as WithCustomProperties<Draft<Person>>)[key] = () => person;
         }).toThrow(TypeError);
         expect(draft[key]()).toBe(person);
@@ -558,6 +570,7 @@ scenario(
           'setting it on the versionable object',
           ({ key, person }) =>
             () =>
+              // @ts-expect-error commit and rollback are not available on the versionable object.
               (person[key] = () => person)
         ],
         [
@@ -597,11 +610,12 @@ scenario(
       });
 
     bdd.given
-      .oneOf<() => Versionable>([
+      .oneOf<() => unknown>([
         [
           'a subclass declaring commit()',
           () => {
             class WithCommit extends Versionable {
+              // @ts-expect-error commit and rollback are reserved for the draft.
               commit(): void {}
             }
 
@@ -612,6 +626,7 @@ scenario(
           'a subclass declaring rollback as a field',
           () => {
             class WithRollback extends Versionable {
+              // @ts-expect-error commit and rollback are reserved for the draft.
               rollback = () => undefined;
             }
 

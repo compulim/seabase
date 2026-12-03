@@ -1,8 +1,13 @@
-type Draft<T> = T & {
+type Draft<T> = {
+  // Key remapping keeps the mapped type homomorphic, so index signatures and modifiers of T are preserved.
+  [K in keyof T as K extends 'commit' | 'draft' | 'rollback' ? never : K]: T[K];
+} & {
   /** Commits all changes in the overlay to the committed version and returns the committed object. */
-  commit(): T;
+  readonly commit: () => T;
+  /** A draft cannot be drafted again. */
+  readonly draft: never;
   /** Discards all changes in the overlay and returns the committed object. */
-  rollback(): T;
+  readonly rollback: () => T;
 };
 
 type VersionableState = {
@@ -287,15 +292,35 @@ function createDraft(state: VersionableState): object {
  */
 class Versionable {
   static {
-    Object.defineProperty(this.prototype, 'draft', { configurable: false, writable: false });
+    Object.defineProperty(this.prototype, 'draft', {
+      configurable: false,
+      enumerable: false,
+      value: function draft(this: Versionable) {
+        return Versionable.#draft(this);
+      },
+      writable: false
+    });
   }
+
+  /** Only available on the draft. */
+  declare readonly commit: never;
+
+  /**
+   * Starts drafting and returns a draft.
+   *
+   * Changes made to the draft are saved to an overlay until `commit()` or `rollback()` is called.
+   */
+  declare readonly draft: () => Draft<this>;
+
+  /** Only available on the draft. */
+  declare readonly rollback: never;
 
   readonly #state: VersionableState;
 
   constructor() {
     if (Reflect.get(this, 'draft') !== Versionable.prototype.draft) {
       throw new TypeError('draft() cannot be overridden.');
-    } else if ('commit' in this || 'rollback' in this) {
+    } else if (Reflect.has(this, 'commit') || Reflect.has(this, 'rollback')) {
       throw new TypeError('commit() and rollback() are reserved for the draft and cannot be declared.');
     }
 
@@ -372,17 +397,12 @@ class Versionable {
     return proxy;
   }
 
-  /**
-   * Starts drafting and returns a draft.
-   *
-   * Changes made to the draft are saved to an overlay until `commit()` or `rollback()` is called.
-   */
-  draft(): Draft<this> {
-    if (!(#state in this)) {
+  static #draft<T extends Versionable>(versionable: T): Draft<T> {
+    if (!(#state in versionable)) {
       throw new TypeError('draft() must be called on a versionable object.');
     }
 
-    const state = this.#state;
+    const state = versionable.#state;
 
     if (state.drafting) {
       throw new TypeError('The versionable object is already being drafted.');
@@ -391,7 +411,7 @@ class Versionable {
     state.drafting = true;
 
     // The draft is reused across drafts to avoid creating a new object every time.
-    return (state.draft ||= createDraft(state)) as Draft<this>;
+    return (state.draft ||= createDraft(state)) as Draft<T>;
   }
 }
 

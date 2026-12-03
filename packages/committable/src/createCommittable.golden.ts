@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import { commit, createCommittable2, draft, rollback } from './Committable2.ts';
+import { commit, createCommittable, draft, rollback } from './createCommittable.ts';
 
 scenario(
   'Golden stories',
@@ -9,7 +9,7 @@ scenario(
     type MyValue = { value?: number | undefined };
 
     bdd
-      .given('a committable', () => createCommittable2<MyValue>())
+      .given('a committable', () => createCommittable<MyValue>())
       .when('read property "value"', committable => committable.value)
       .then('should return `undefined`', (_, outcome) => {
         assert.equal(outcome, undefined);
@@ -51,7 +51,7 @@ scenario(
 
     bdd
       .given('a committable and its draft with value 123', () => {
-        const committable = createCommittable2<MyValue>();
+        const committable = createCommittable<MyValue>();
         const committableDraft = draft(committable);
 
         committableDraft.value = 123;
@@ -76,7 +76,7 @@ scenario(
       );
 
     bdd
-      .given('a committable', () => createCommittable2<MyValue>({ value: 1 }))
+      .given('a committable', () => createCommittable<MyValue>({ value: 1 }))
       .when('setting "value" property on the committable', committable => {
         try {
           // @ts-expect-error committable is read-only.
@@ -102,7 +102,7 @@ scenario(
         });
         const toJSONMock = mock.fn(toJSON);
 
-        const committable = createCommittable2({ toJSON: toJSONMock as typeof toJSON });
+        const committable = createCommittable({ toJSON: toJSONMock as typeof toJSON });
 
         return { committable, toJSONMock };
       })

@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { commit, createCommittable2, draft, rollback, type Committable2, type Draft } from './Committable2.ts';
+import { commit, createCommittable, draft, rollback, type Committable, type Draft } from './createCommittable.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
 
@@ -17,7 +17,7 @@ scenario(
   'Committable2 draft/commit/rollback',
   bdd => {
     const drafting = bdd
-      .given('a person named John', () => ({ person: createCommittable2<Person>({ age: 0, name: 'John' }) }))
+      .given('a person named John', () => ({ person: createCommittable<Person>({ age: 0, name: 'John' }) }))
 
       .when('draft() is called and changes are made to the draft', ({ person }) => {
         const personDraft = draft(person);
@@ -50,7 +50,7 @@ scenario(
       )
       .and('calling draft() again should throw', ({ person }) => expect(() => draft(person)).toThrow(TypeError))
       .and('calling draft() on the draft should throw', (_, personDraft) =>
-        expect(() => draft(personDraft as unknown as Committable2<Person>)).toThrow(TypeError)
+        expect(() => draft(personDraft as unknown as Committable<Person>)).toThrow(TypeError)
       )
       .and('calling commit() on the committable object should throw', ({ person }) =>
         expect(() => commit(person as unknown as Draft<Person>)).toThrow(TypeError)
@@ -110,7 +110,7 @@ scenario(
   'Committable2 adding and deleting properties',
   bdd => {
     bdd
-      .given('a person named John', () => ({ person: createCommittable2<Person>({ age: 0, name: 'John' }) }))
+      .given('a person named John', () => ({ person: createCommittable<Person>({ age: 0, name: 'John' }) }))
 
       .when('a property is added on the draft', ({ person }) => {
         const personDraft = draft(person);
@@ -168,7 +168,7 @@ scenario(
       });
 
     bdd
-      .given('a person named John', () => ({ person: createCommittable2<Person>({ age: 0, name: 'John' }) }))
+      .given('a person named John', () => ({ person: createCommittable<Person>({ age: 0, name: 'John' }) }))
 
       .when('a property is added then deleted on the draft', ({ person }) => {
         const personDraft = draft(person);
@@ -182,7 +182,7 @@ scenario(
       .then('should not add the property', ({ person }) => expect('hobby' in person).toBe(false));
 
     bdd
-      .given('a person named John', () => ({ person: createCommittable2<Person>({ age: 0, name: 'John' }) }))
+      .given('a person named John', () => ({ person: createCommittable<Person>({ age: 0, name: 'John' }) }))
 
       .when('a property is deleted then set again on the draft', ({ person }) => {
         const personDraft = draft(person) as Partial<Draft<Person>>;
@@ -197,7 +197,7 @@ scenario(
 
     bdd
       .given('a committable object with string keys', () => ({
-        committable: createCommittable2<Record<Key, unknown>>({ name: 'John', 2: 'two' })
+        committable: createCommittable<Record<Key, unknown>>({ name: 'John', 2: 'two' })
       }))
 
       .when('integer-like, string and symbol keys are added on the draft', ({ committable }) => {
@@ -223,7 +223,8 @@ scenario(
 
     bdd
       .given('a person with a property of value undefined', () => ({
-        person: createCommittable2<Partial<Person>>({ name: undefined })
+        // Partial does not add `undefined`.
+        person: createCommittable<{ [P in keyof Person]?: Person[P] | undefined }>({ name: undefined })
       }))
 
       .when('draft() is called', ({ person }) => draft(person))
@@ -247,7 +248,7 @@ scenario(
 
     bdd
       .given('a serializable person named John', () => ({
-        person: createCommittable2<SerializablePerson>({
+        person: createCommittable<SerializablePerson>({
           age: 0,
           name: 'John',
           toJSON() {
@@ -290,7 +291,7 @@ scenario(
   'Committable2 without toJSON()',
   bdd => {
     bdd
-      .given('a person named John', () => ({ person: createCommittable2<Person>({ age: 0, name: 'John' }) }))
+      .given('a person named John', () => ({ person: createCommittable<Person>({ age: 0, name: 'John' }) }))
 
       .when('draft() is called and changes are made to the draft', ({ person }) => {
         const personDraft = draft(person);
@@ -325,12 +326,12 @@ scenario(
   'Committable2 without reserved names',
   bdd => {
     bdd.given
-      .oneOf<{ key: string; person: Committable2<WithCustomProperties<Person>> }>(
+      .oneOf<{ key: string; person: Committable<WithCustomProperties<Person>> }>(
         ['commit', 'constructor', 'draft', 'hasOwnProperty', 'prototype', 'rollback', 'toString'].map(
           key =>
             [
               `a person and the key ${JSON.stringify(key)}`,
-              () => ({ key, person: createCommittable2<WithCustomProperties<Person>>({ age: 0, name: 'John' }) })
+              () => ({ key, person: createCommittable<WithCustomProperties<Person>>({ age: 0, name: 'John' }) })
             ] as const
         )
       )
@@ -369,7 +370,7 @@ scenario(
   bdd => {
     bdd
       .given('a person named John', () => ({
-        person: createCommittable2<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+        person: createCommittable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
       }))
 
       .when.oneOf<() => void>([
@@ -441,7 +442,7 @@ scenario(
     bdd
       .given('an initial object with "__proto__"', () => JSON.parse('{"__proto__":{"polluted":true}}'))
 
-      .when('a committable object is created with the initial object', initial => () => createCommittable2(initial))
+      .when('a committable object is created with the initial object', initial => () => createCommittable(initial))
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
       .and('should not pollute the prototype', () => expect('polluted' in {}).toBe(false));
@@ -454,7 +455,7 @@ scenario(
   bdd => {
     bdd
       .given('a person named John', () => ({
-        person: createCommittable2<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+        person: createCommittable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
       }))
 
       .when.oneOf<() => unknown>([
@@ -527,7 +528,7 @@ scenario(
       });
 
     bdd
-      .given('a person named John', () => ({ person: createCommittable2<Person>({ age: 0, name: 'John' }) }))
+      .given('a person named John', () => ({ person: createCommittable<Person>({ age: 0, name: 'John' }) }))
 
       .when('getting the property descriptor on the committable object', ({ person }) =>
         Object.getOwnPropertyDescriptor(person, 'name')
@@ -555,7 +556,7 @@ scenario(
     ] as const) {
       bdd
         .given('a person named John', () => ({
-          person: createCommittable2<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+          person: createCommittable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
         }))
 
         .when(`${name} is defined on the draft`, ({ person }) => {
@@ -580,7 +581,7 @@ scenario(
 
     bdd
       .given('a person named John', () => ({
-        person: createCommittable2<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+        person: createCommittable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
       }))
 
       .when('a data property is defined on the draft without attributes', ({ person }) => {
@@ -599,7 +600,7 @@ scenario(
       });
 
     bdd
-      .given('a person named John', () => ({ person: createCommittable2<Person>({ age: 0, name: 'John' }) }))
+      .given('a person named John', () => ({ person: createCommittable<Person>({ age: 0, name: 'John' }) }))
 
       .when('draft() is called', ({ person }) => draft(person))
 
@@ -619,12 +620,12 @@ scenario(
     bdd.given
       .oneOf<object>([
         ['a plain object', () => ({})],
-        ['a committable object from Object.create()', () => Object.create(createCommittable2({}))],
-        ['a copy of a committable object', () => ({ ...createCommittable2({ value: 1 }) })]
+        ['a committable object from Object.create()', () => Object.create(createCommittable({}))],
+        ['a copy of a committable object', () => ({ ...createCommittable({ value: 1 }) })]
       ])
 
       .when.oneOf<() => unknown>([
-        ['draft() is called', object => () => draft(object as Committable2)],
+        ['draft() is called', object => () => draft(object as Committable)],
         ['commit() is called', object => () => commit(object as Draft)],
         ['rollback() is called', object => () => rollback(object as Draft)]
       ])
@@ -656,7 +657,7 @@ scenario(
         return { initial };
       })
 
-      .when('a committable object is created with the initial object', ({ initial }) => createCommittable2(initial))
+      .when('a committable object is created with the initial object', ({ initial }) => createCommittable(initial))
 
       .then('should have the initial values', (_, committable) => {
         expect(committable.age).toBe(18);
@@ -694,7 +695,7 @@ scenario(
     bdd
       .given('no initial object', () => ({}))
 
-      .when('a committable object is created', () => createCommittable2<{ value?: number }>())
+      .when('a committable object is created', () => createCommittable<{ value?: number }>())
 
       .then('should be empty', (_, committable) => {
         expect(Reflect.ownKeys(committable)).toEqual([]);
@@ -714,11 +715,11 @@ scenario(
 scenario(
   'Committable2 internals',
   bdd => {
-    const internals = Symbol.for('seabase/Committable2/internals@1');
+    const internals = Symbol.for('@compulim/committable/createCommittable/internals@1');
 
     bdd
       .given('a person named John', () => ({
-        person: createCommittable2<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+        person: createCommittable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
       }))
 
       .when('draft() is called', ({ person }) => draft(person))
@@ -744,7 +745,7 @@ scenario(
     bdd
       .given('an initial object with the internals symbol', () => ({ [internals]: { draft: () => ({}) } }))
 
-      .when('a committable object is created with the initial object', initial => () => createCommittable2(initial))
+      .when('a committable object is created with the initial object', initial => () => createCommittable(initial))
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
   },
@@ -752,8 +753,8 @@ scenario(
 );
 
 // Loading another copy of the module, similar to loading 2 versions of the package.
-const anotherCopy: typeof import('./Committable2.ts') = await import(
-  new URL('./Committable2.ts?another-copy', import.meta.url).href
+const anotherCopy: typeof import('./createCommittable.ts') = await import(
+  new URL('./createCommittable.ts?another-copy', import.meta.url).href
 );
 
 scenario(
@@ -761,7 +762,7 @@ scenario(
   bdd => {
     bdd
       .given('a person created by another copy of the module', () => ({
-        person: anotherCopy.createCommittable2<Person>({ age: 0, name: 'John' })
+        person: anotherCopy.createCommittable<Person>({ age: 0, name: 'John' })
       }))
 
       .when('draft(), and commit() of this copy are called', ({ person }) => {
@@ -773,7 +774,7 @@ scenario(
       })
 
       .then('another copy should be a different module instance', () => {
-        expect(anotherCopy.createCommittable2).not.toBe(createCommittable2);
+        expect(anotherCopy.createCommittable).not.toBe(createCommittable);
         expect(anotherCopy.draft).not.toBe(draft);
       })
       .and('should return the committable object', ({ person }, result) => expect(result).toBe(person))

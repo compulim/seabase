@@ -68,5 +68,8 @@
     "typescript": "^6.0.3"
   },
   "license": "MIT",
-  "pinDependencies": {}
+  "pinDependencies": {},
+  "dependencies": {
+    "@compulim/committable": "0.0.0-0"
+  }
 }

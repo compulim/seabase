@@ -3,7 +3,7 @@ declare const committedTag: unique symbol;
 declare const draftTag: unique symbol;
 
 /** Committed version of the object, read-only, use `draft()` to modify it. */
-type Committable2<T extends object = object> = Readonly<T> & { readonly [committedTag]: T };
+type Committable<T extends object = object> = Readonly<T> & { readonly [committedTag]: T };
 
 /** Drafting version of the object, use `commit()` or `rollback()` to end drafting. */
 type Draft<T extends object = object> = T & { readonly [draftTag]: T };
@@ -37,7 +37,7 @@ const DELETED = Symbol('DELETED');
  *
  * The operations are bound to the object and are the same as the exported functions, they do not reveal the state.
  */
-const INTERNALS = Symbol.for('seabase/Committable2/internals@1');
+const INTERNALS = Symbol.for('@compulim/committable/createCommittable/internals@1');
 
 /** Name which could lead to prototype pollution when the object is copied by userland (e.g. `Object.assign()`). */
 const PROTO_KEY = '__proto__';
@@ -211,7 +211,7 @@ function createDraft(state: CommittableState): object {
  * - The committable object is a read-only object without prototype, all properties are own enumerable data properties.
  * - The values are copied (shallowly) from `initial`, getters are evaluated once, `initial` is not referenced afterward.
  */
-function createCommittable2<T extends object>(initial?: T | undefined): Committable2<T> {
+function createCommittable<T extends object>(initial?: T | undefined): Committable<T> {
   const target: Record<Key, unknown> = Object.create(null);
 
   if (initial) {
@@ -255,7 +255,7 @@ function createCommittable2<T extends object>(initial?: T | undefined): Committa
 
   const state: CommittableState = { committed, draft: undefined, drafting: false, overlay: new Map(), target };
 
-  return committed as Committable2<T>;
+  return committed as Committable<T>;
 }
 
 function getInternals<K extends keyof CommittedInternals | keyof DraftInternals>(
@@ -278,22 +278,22 @@ function getInternals<K extends keyof CommittedInternals | keyof DraftInternals>
  *
  * Changes made to the draft are saved to an overlay until `commit()` or `rollback()` is called.
  */
-function draft<T extends object>(committable: Committable2<T>): Draft<T> {
+function draft<T extends object>(committable: Committable<T>): Draft<T> {
   return getInternals(
     committable,
     'draft',
-    'The argument must be a committable object returned by createCommittable2().'
+    'The argument must be a committable object returned by createCommittable().'
   )() as Draft<T>;
 }
 
 /** Commits all changes in the overlay to the committed version and returns the committable object. */
-function commit<T extends object>(draft: Draft<T>): Committable2<T> {
-  return getInternals(draft, 'commit', 'The argument must be a draft returned by draft().')() as Committable2<T>;
+function commit<T extends object>(draft: Draft<T>): Committable<T> {
+  return getInternals(draft, 'commit', 'The argument must be a draft returned by draft().')() as Committable<T>;
 }
 
 /** Discards all changes in the overlay and returns the committable object. */
-function rollback<T extends object>(draft: Draft<T>): Committable2<T> {
-  return getInternals(draft, 'rollback', 'The argument must be a draft returned by draft().')() as Committable2<T>;
+function rollback<T extends object>(draft: Draft<T>): Committable<T> {
+  return getInternals(draft, 'rollback', 'The argument must be a draft returned by draft().')() as Committable<T>;
 }
 
-export { commit, createCommittable2, draft, rollback, type Committable2, type Draft };
+export { commit, createCommittable, draft, rollback, type Committable, type Draft };

@@ -1,5 +1,4 @@
-import { Committable } from './Committable.ts';
-import { commit, createCommittable2, draft, rollback, type Committable2, type Draft } from './Committable2.ts';
+import { commit, createCommittable, draft, rollback, type Committable, type Draft } from './createCommittable.ts';
 
 // Run with "npm run benchmark", environment variables:
 // - BENCHMARK_DURATION_MS: duration of each measurement, defaults to 150.
@@ -27,16 +26,9 @@ const SIZES = (process.env['BENCHMARK_SIZES'] || '10,100,1000,10000').split(',')
 
 const implementations: readonly Implementation[] = [
   {
-    name: 'Committable',
-    create: initial => new Committable(initial) as unknown as Bag,
-    draft: committed => (committed as unknown as Committable).draft() as unknown as Bag,
-    commit: draft => (draft as unknown as ReturnType<Committable['draft']>).commit() as unknown as Bag,
-    rollback: draft => (draft as unknown as ReturnType<Committable['draft']>).rollback() as unknown as Bag
-  },
-  {
-    name: 'Committable2',
-    create: initial => createCommittable2(initial) as Bag,
-    draft: committed => draft(committed as Committable2<Bag>),
+    name: 'createCommittable',
+    create: initial => createCommittable(initial) as Bag,
+    draft: committed => draft(committed as Committable<Bag>),
     commit: draft => commit(draft as Draft<Bag>) as Bag,
     rollback: draft => rollback(draft as Draft<Bag>) as Bag
   },

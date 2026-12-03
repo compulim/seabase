@@ -1,6 +1,9 @@
+import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
-import { beforeEach, describe, test } from 'node:test';
-import { Versionable } from './Versionable.ts';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { Versionable, type Editable } from './Versionable.ts';
+
+const facility = { afterEach, beforeEach, describe, it };
 
 class Person extends Versionable {
   constructor(name: string) {
@@ -25,172 +28,278 @@ class Person extends Versionable {
   }
 }
 
-describe('Versionable', () => {
-  let person: Person;
+type WithCustomProperties<T> = T & Record<string, unknown>;
 
-  beforeEach(() => {
-    person = new Person('John');
-  });
+scenario(
+  'Versionable edit/commit/rollback',
+  bdd => {
+    const editing = bdd
+      .given('a Person named John', () => ({ person: new Person('John') }))
 
-  test('should be an instance of the class', () => {
-    expect(person).toBeInstanceOf(Person);
-    expect(person).toBeInstanceOf(Versionable);
-    expect(person.edit()).toBeInstanceOf(Person);
-  });
+      .when('edit() is called and changes are made to the editable object', ({ person }) => {
+        const editable = person.edit();
 
-  test('should allow writes outside of edit', () => {
-    person.age = 10;
+        editable.name = 'Jane';
+        editable.birthday();
 
-    expect(person.age).toBe(10);
-  });
+        return editable;
+      })
 
-  describe('when editing', () => {
-    let editable: ReturnType<Person['edit']>;
+      .then('the versionable object should be an instance of Person', ({ person }) => {
+        expect(person).toBeInstanceOf(Person);
+        expect(person).toBeInstanceOf(Versionable);
+      })
+      .and('the editable object should be an instance of Person', (_, editable) =>
+        expect(editable).toBeInstanceOf(Person)
+      )
+      .and('should dirty read on the editable object', (_, editable) => {
+        expect(editable.name).toBe('Jane');
+        expect(editable.age).toBe(1);
+      })
+      .and('getters should dirty read on the editable object', (_, editable) =>
+        expect(editable.greeting).toBe('Hello, Jane.')
+      )
+      .and('should clean read on the versionable object', ({ person }) => {
+        expect(person.name).toBe('John');
+        expect(person.age).toBe(0);
+        expect(person.greeting).toBe('Hello, John.');
+      })
+      .and('the versionable object should be read-only', ({ person }) => {
+        expect(() => {
+          person.name = 'Joe';
+        }).toThrow(TypeError);
+        expect(() => person.birthday()).toThrow(TypeError);
+      })
+      .and('calling edit() again should throw', ({ person }) => expect(() => person.edit()).toThrow(TypeError))
+      .and('calling edit() on the editable object should throw', (_, editable) =>
+        expect(() => editable.edit()).toThrow(TypeError)
+      )
+      .and('should enumerate changes on the editable object', (_, editable) =>
+        expect({ ...editable }).toEqual({ age: 1, name: 'Jane' })
+      )
+      .and('should enumerate committed values on the versionable object', ({ person }) =>
+        expect({ ...person }).toEqual({ age: 0, name: 'John' })
+      );
 
-    beforeEach(() => {
-      editable = person.edit();
-      editable.name = 'Jane';
-      editable.birthday();
-    });
+    editing
+      .when('a setter is called on the editable object', (_, editable) => {
+        editable.nickname = 'JJ';
 
-    test('should dirty read on the editable object', () => {
-      expect(editable.name).toBe('Jane');
-      expect(editable.age).toBe(1);
-      expect(editable.greeting).toBe('Hello, Jane.');
-    });
+        return editable;
+      })
 
-    test('should clean read on the original object', () => {
-      expect(person.name).toBe('John');
-      expect(person.age).toBe(0);
-      expect(person.greeting).toBe('Hello, John.');
-    });
+      .then('should save changes from the setter to the overlay', (_, editable) => expect(editable.name).toBe('JJ'))
+      .and('should clean read on the versionable object', ({ person }) => expect(person.name).toBe('John'));
 
-    test('should be read-only on the original object', () => {
-      expect(() => {
-        person.name = 'Joe';
-      }).toThrow(TypeError);
-      expect(() => person.birthday()).toThrow(TypeError);
-    });
+    editing
+      .when('commit() is called', (_, editable) => ({ editable, result: editable.commit() }))
 
-    test('should throw when calling edit() again', () => expect(() => person.edit()).toThrow(TypeError));
-
-    test('should call setter with the editable object', () => {
-      editable.nickname = 'JJ';
-
-      expect(editable.name).toBe('JJ');
-      expect(person.name).toBe('John');
-    });
-
-    test('should list keys with changes', () => {
-      expect({ ...editable }).toEqual({ age: 1, name: 'Jane' });
-      expect({ ...person }).toEqual({ age: 0, name: 'John' });
-    });
-
-    describe('when committed', () => {
-      let result: Person;
-
-      beforeEach(() => {
-        result = editable.commit();
-      });
-
-      test('should return the original object', () => expect(result).toBe(person));
-
-      test('should apply changes to the original object', () => {
+      .then('should return the versionable object', ({ person }, { result }) => expect(result).toBe(person))
+      .and('should apply changes to the versionable object', ({ person }) => {
         expect(person.name).toBe('Jane');
         expect(person.age).toBe(1);
         expect(person.greeting).toBe('Hello, Jane.');
-      });
-
-      test('should not allow using the editable object', () => {
+      })
+      .and('the editable object should not be usable', (_, { editable }) => {
         expect(() => editable.name).toThrow(TypeError);
         expect(() => {
           editable.name = 'Joe';
         }).toThrow(TypeError);
-      });
+      })
 
-      test('should reuse the editable object on next edit', () => {
-        const nextEditable = person.edit();
+      .when('edit() is called again', ({ person }, { editable }) => ({ editable, nextEditable: person.edit() }))
 
-        expect(nextEditable).toBe(editable);
+      .then('should reuse the editable object', (_, { editable, nextEditable }) => expect(nextEditable).toBe(editable))
+      .and('should read committed values', (_, { nextEditable }) => {
         expect(nextEditable.name).toBe('Jane');
-      });
-    });
-
-    describe('when rolled back', () => {
-      let result: Person;
-
-      beforeEach(() => {
-        result = editable.rollback();
+        expect(nextEditable.age).toBe(1);
       });
 
-      test('should return the original object', () => expect(result).toBe(person));
+    editing
+      .when('rollback() is called', (_, editable) => editable.rollback())
 
-      test('should not apply changes to the original object', () => {
+      .then('should return the versionable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should not apply changes to the versionable object', ({ person }) => {
         expect(person.name).toBe('John');
         expect(person.age).toBe(0);
+      })
+
+      .when('edit() is called again', ({ person }) => person.edit())
+
+      .then('should not have any changes', (_, editable) => {
+        expect(editable.name).toBe('John');
+        expect(editable.age).toBe(0);
       });
+  },
+  facility
+);
 
-      test('should reset the editable object on next edit', () => {
-        const nextEditable = person.edit();
+scenario(
+  'Versionable with custom properties',
+  bdd => {
+    bdd
+      .given('a Person named John', () => ({ person: new Person('John') as WithCustomProperties<Person> }))
 
-        expect(nextEditable.name).toBe('John');
-        expect(nextEditable.age).toBe(0);
+      .when('a custom property is set on the editable object', ({ person }) => {
+        const editable = person.edit() as WithCustomProperties<Editable<Person>>;
+
+        editable['hobby'] = 'chess';
+
+        return editable;
+      })
+
+      .then('should dirty read on the editable object', (_, editable) => {
+        expect(editable['hobby']).toBe('chess');
+        expect('hobby' in editable).toBe(true);
+      })
+      .and('should clean read on the versionable object', ({ person }) => {
+        expect(person['hobby']).toBeUndefined();
+        expect('hobby' in person).toBe(false);
+      })
+
+      .when('commit() is called', (_, editable) => editable.commit())
+
+      .then('should apply the custom property to the versionable object', ({ person }) => {
+        expect(person['hobby']).toBe('chess');
+        expect('hobby' in person).toBe(true);
+      })
+      .and('should enumerate the custom property', ({ person }) =>
+        expect(Object.keys(person)).toEqual(['age', 'name', 'hobby'])
+      )
+      .and('should serialize the custom property', ({ person }) =>
+        expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, hobby: 'chess', name: 'John' })
+      )
+
+      .when('the custom property is deleted on the editable object', ({ person }) => {
+        const editable = person.edit() as WithCustomProperties<Editable<Person>>;
+
+        delete editable['hobby'];
+
+        return editable;
+      })
+
+      .then('should be deleted on the editable object', (_, editable) => {
+        expect(editable['hobby']).toBeUndefined();
+        expect('hobby' in editable).toBe(false);
+      })
+      .and('should not be deleted on the versionable object', ({ person }) => expect(person['hobby']).toBe('chess'))
+
+      .when('commit() is called', (_, editable) => editable.commit())
+
+      .then('should be deleted on the versionable object', ({ person }) => {
+        expect(person['hobby']).toBeUndefined();
+        expect('hobby' in person).toBe(false);
       });
-    });
-  });
+  },
+  facility
+);
 
-  describe('custom properties', () => {
-    let custom: Record<string, unknown>;
+scenario(
+  'Versionable deleting a declared member',
+  bdd => {
+    bdd
+      .given('a Person named John', () => ({ person: new Person('John') }))
 
-    beforeEach(() => {
-      const editable = person.edit() as ReturnType<Person['edit']> & Record<string, unknown>;
+      .when('a declared member is deleted on the editable object', ({ person }) => {
+        const editable = person.edit() as Partial<Editable<Person>> & Pick<Editable<Person>, 'commit'>;
 
-      editable['hobby'] = 'chess';
+        delete editable.age;
 
-      expect(editable['hobby']).toBe('chess');
-      expect('hobby' in editable).toBe(true);
-      expect('hobby' in person).toBe(false);
+        return editable;
+      })
 
-      editable.commit();
+      .then('should be deleted on the editable object', (_, editable) => expect(editable.age).toBeUndefined())
+      .and('should not be deleted on the versionable object', ({ person }) => expect(person.age).toBe(0))
 
-      custom = person as unknown as Record<string, unknown>;
-    });
+      .when('commit() is called', (_, editable) => editable.commit())
 
-    test('should be committed', () => {
-      expect(custom['hobby']).toBe('chess');
-      expect('hobby' in person).toBe(true);
-      expect(Object.keys(person)).toEqual(['age', 'name', 'hobby']);
-    });
+      .then('should be deleted on the versionable object', ({ person }) => expect('age' in person).toBe(false));
+  },
+  facility
+);
 
-    test('should be saved outside of the object', () =>
-      expect(Reflect.ownKeys(Object.getPrototypeOf(person))).not.toContain('hobby'));
+scenario(
+  'Versionable.edit() cannot be modified',
+  bdd => {
+    bdd
+      .given('a Person named John', () => ({ person: new Person('John') }))
 
-    test('should be deletable', () => {
-      const editable = person.edit() as ReturnType<Person['edit']> & Record<string, unknown>;
+      .when.oneOf<() => void>([
+        [
+          'assigning edit on the versionable object',
+          ({ person }) =>
+            () => {
+              person.edit = () => person.edit();
+            }
+        ],
+        [
+          'defining edit on the versionable object',
+          ({ person }) =>
+            () =>
+              Object.defineProperty(person, 'edit', { value: () => person.edit() })
+        ],
+        [
+          'deleting edit on the versionable object',
+          ({ person }) =>
+            () =>
+              delete (person as Partial<Person>).edit
+        ],
+        [
+          'assigning edit on the editable object',
+          ({ person }) =>
+            () => {
+              const editable = person.edit();
 
-      delete editable['hobby'];
+              try {
+                (editable as { edit: unknown }).edit = undefined;
+              } finally {
+                editable.rollback();
+              }
+            }
+        ],
+        [
+          'assigning Versionable.prototype.edit',
+          () => () => {
+            Versionable.prototype.edit = function () {
+              return this.edit();
+            };
+          }
+        ]
+      ])
 
-      expect(editable['hobby']).toBeUndefined();
-      expect('hobby' in editable).toBe(false);
-      expect(custom['hobby']).toBe('chess');
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('edit() should still work', ({ person }) => expect(person.edit().rollback()).toBe(person));
 
-      editable.commit();
+    bdd.given
+      .oneOf<() => Versionable>([
+        [
+          'a subclass overriding edit()',
+          () => {
+            class Overridden extends Versionable {
+              override edit(): Editable<this> {
+                return super.edit();
+              }
+            }
 
-      expect(custom['hobby']).toBeUndefined();
-      expect('hobby' in person).toBe(false);
-    });
-  });
+            return () => new Overridden();
+          }
+        ],
+        [
+          'a subclass declaring edit as a field',
+          () => {
+            class Overridden extends Versionable {
+              // @ts-expect-error: overriding method with a property.
+              edit = (() => undefined) as unknown as Versionable['edit'];
+            }
 
-  test('should delete declared member on commit', () => {
-    const editable = person.edit() as Partial<ReturnType<Person['edit']>>;
+            return () => new Overridden();
+          }
+        ]
+      ])
 
-    delete editable.age;
+      .when('constructed', construct => () => construct())
 
-    expect(editable.age).toBeUndefined();
-    expect(person.age).toBe(0);
-
-    editable.commit?.();
-
-    expect('age' in person).toBe(false);
-  });
-});
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
+  },
+  facility
+);

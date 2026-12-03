@@ -18,7 +18,11 @@ type VersionableState = {
   readonly target: object;
 };
 
-const stateMap = new WeakMap<object, VersionableState>();
+function assertNotProtected(key: string | symbol): void {
+  if (key === 'edit') {
+    throw new TypeError('edit() cannot be modified.');
+  }
+}
 
 function findPropertyDescriptor(target: object | null, key: string | symbol): PropertyDescriptor | undefined {
   for (; target; target = Reflect.getPrototypeOf(target)) {
@@ -120,6 +124,7 @@ function createEditable(state: VersionableState): object {
   return new Proxy(Object.create(null), {
     defineProperty(_, key, descriptor) {
       assertEditing(state);
+      assertNotProtected(key);
 
       if ('get' in descriptor || 'set' in descriptor) {
         throw new TypeError('Accessor property cannot be defined on an editable object.');
@@ -132,6 +137,7 @@ function createEditable(state: VersionableState): object {
     },
     deleteProperty(_, key) {
       assertEditing(state);
+      assertNotProtected(key);
 
       overlay.delete(key);
       hasOwnCommitted(state, key) && deletions.add(key);
@@ -200,6 +206,7 @@ function createEditable(state: VersionableState): object {
     },
     set(_, key, value, receiver) {
       assertEditing(state);
+      assertNotProtected(key);
 
       const descriptor = deletions.has(key)
         ? findPropertyDescriptor(Reflect.getPrototypeOf(target), key)
@@ -244,6 +251,7 @@ function createEditable(state: VersionableState): object {
  * - `rollback()` discards the overlay and returns the versionable object.
  * - Properties outside of declared members (custom properties) are saved in a hash map.
  * - While editing, the versionable object is read-only.
+ * - `edit()` cannot be modified, overridden, or deleted.
  *
  * Limitations:
  *
@@ -251,10 +259,22 @@ function createEditable(state: VersionableState): object {
  * - Private members (`#member`) are not accessible through the editable object.
  */
 class Versionable {
+  static {
+    Object.defineProperty(this.prototype, 'edit', { configurable: false, writable: false });
+  }
+
+  readonly #state: VersionableState;
+
   constructor() {
+    if (Reflect.get(this, 'edit') !== Versionable.prototype.edit) {
+      throw new TypeError('edit() cannot be overridden.');
+    }
+
     const customProperties = new Map<string | symbol, unknown>();
+    const edit = () => this.edit();
     const proxy: Versionable = new Proxy(this, {
       defineProperty(target, key, descriptor) {
+        assertNotProtected(key);
         assertNotEditing(state, 'define property');
 
         customProperties.delete(key);
@@ -262,6 +282,7 @@ class Versionable {
         return Reflect.defineProperty(target, key, descriptor);
       },
       deleteProperty(target, key) {
+        assertNotProtected(key);
         assertNotEditing(state, 'delete property');
 
         if (Object.prototype.hasOwnProperty.call(target, key)) {
@@ -273,6 +294,11 @@ class Versionable {
         return true;
       },
       get(target, key, receiver) {
+        if (key === 'edit') {
+          // "this" in prototype methods is the proxy, which does not have private members, route edit() to the target.
+          return edit;
+        }
+
         return Reflect.has(target, key) ? Reflect.get(target, key, receiver) : customProperties.get(key);
       },
       getOwnPropertyDescriptor(_, key) {
@@ -285,6 +311,7 @@ class Versionable {
         return ownKeysCommitted(state);
       },
       set(target, key, value, receiver) {
+        assertNotProtected(key);
         assertNotEditing(state, 'set property');
 
         if (Reflect.has(target, key)) {
@@ -297,7 +324,7 @@ class Versionable {
       }
     });
 
-    const state: VersionableState = {
+    const state: VersionableState = (this.#state = {
       customProperties,
       deletions: new Set(),
       editable: undefined,
@@ -305,9 +332,7 @@ class Versionable {
       overlay: new Map(),
       proxy,
       target: this
-    };
-
-    stateMap.set(proxy, state);
+    });
 
     return proxy;
   }
@@ -318,11 +343,13 @@ class Versionable {
    * Changes made to the editable object are saved to an overlay until `commit()` or `rollback()` is called.
    */
   edit(): Editable<this> {
-    const state = stateMap.get(this);
-
-    if (!state) {
+    if (!(#state in this)) {
       throw new TypeError('edit() must be called on a versionable object.');
-    } else if (state.editing) {
+    }
+
+    const state = this.#state;
+
+    if (state.editing) {
       throw new TypeError('The versionable object is already being edited.');
     }
 

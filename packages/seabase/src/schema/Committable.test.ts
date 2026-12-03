@@ -36,6 +36,10 @@ class SerializablePerson extends Person {
 
 type WithCustomProperties<T> = T & Record<string, unknown>;
 
+function withoutFunctions(value: object): object {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => typeof entry !== 'function'));
+}
+
 scenario(
   'Committable draft/commit/rollback',
   bdd => {
@@ -80,10 +84,15 @@ scenario(
         }).toThrow(TypeError)
       )
       .and('should enumerate changes on the draft', (_, draft) =>
-        expect({ ...draft }).toEqual({ age: 1, name: 'Jane' })
+        expect({ ...draft }).toEqual({
+          age: 1,
+          commit: expect.any(Function),
+          name: 'Jane',
+          rollback: expect.any(Function)
+        })
       )
       .and('should enumerate committed values on the committable object', ({ person }) =>
-        expect({ ...person }).toEqual({ age: 0, name: 'John' })
+        expect({ ...person }).toEqual({ age: 0, draft: expect.any(Function), name: 'John' })
       );
 
     drafting
@@ -169,7 +178,7 @@ scenario(
         expect('hobby' in person).toBe(true);
       })
       .and('should enumerate the custom property', ({ person }) =>
-        expect(Object.keys(person)).toEqual(['age', 'name', 'hobby'])
+        expect(Object.keys(person)).toEqual(['age', 'name', 'hobby', 'draft'])
       )
       .and('should serialize the custom property', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, hobby: 'chess', name: 'John' })
@@ -241,22 +250,31 @@ scenario(
       })
 
       .then('toJSON() on the committable object should return committed values', ({ person }) =>
-        expect(person.toJSON()).toEqual({ age: 0, greeting: 'Hello, John.', name: 'John', type: 'person' })
+        expect(person.toJSON()).toEqual({
+          age: 0,
+          draft: expect.any(Function),
+          greeting: 'Hello, John.',
+          name: 'John',
+          type: 'person'
+        })
       )
-      .and('JSON.parse(JSON.stringify()) on the committable object should equal toJSON()', ({ person }) =>
-        expect(JSON.parse(JSON.stringify(person))).toEqual(person.toJSON())
+      .and(
+        'JSON.parse(JSON.stringify()) on the committable object should equal toJSON() without functions',
+        ({ person }) => expect(JSON.parse(JSON.stringify(person))).toEqual(withoutFunctions(person.toJSON()))
       )
       .and('toJSON() on the draft should return dirty values', (_, draft) =>
         expect(draft.toJSON()).toEqual({
           age: 0,
+          commit: expect.any(Function),
           greeting: 'Hello, Jane.',
           hobby: 'chess',
           name: 'Jane',
+          rollback: expect.any(Function),
           type: 'person'
         })
       )
-      .and('JSON.parse(JSON.stringify()) on the draft should equal toJSON()', (_, draft) =>
-        expect(JSON.parse(JSON.stringify(draft))).toEqual(draft.toJSON())
+      .and('JSON.parse(JSON.stringify()) on the draft should equal toJSON() without functions', (_, draft) =>
+        expect(JSON.parse(JSON.stringify(draft))).toEqual(withoutFunctions(draft.toJSON()))
       )
 
       .when('commit() is called', (_, draft) => draft.commit())
@@ -264,14 +282,16 @@ scenario(
       .then('toJSON() on the committable object should return committed values', ({ person }) =>
         expect(person.toJSON()).toEqual({
           age: 0,
+          draft: expect.any(Function),
           greeting: 'Hello, Jane.',
           hobby: 'chess',
           name: 'Jane',
           type: 'person'
         })
       )
-      .and('JSON.parse(JSON.stringify()) on the committable object should equal toJSON()', ({ person }) =>
-        expect(JSON.parse(JSON.stringify(person))).toEqual(person.toJSON())
+      .and(
+        'JSON.parse(JSON.stringify()) on the committable object should equal toJSON() without functions',
+        ({ person }) => expect(JSON.parse(JSON.stringify(person))).toEqual(withoutFunctions(person.toJSON()))
       );
   },
   facility
@@ -298,10 +318,13 @@ scenario(
       .and('JSON.parse(JSON.stringify()) on the draft should return dirty values', (_, draft) =>
         expect(JSON.parse(JSON.stringify(draft))).toEqual({ age: 0, hobby: 'chess', name: 'Jane' })
       )
-      .and('JSON.parse(JSON.stringify()) should equal spreading own properties', ({ person }, draft) => {
-        expect(JSON.parse(JSON.stringify(person))).toEqual({ ...person });
-        expect(JSON.parse(JSON.stringify(draft))).toEqual({ ...draft });
-      })
+      .and(
+        'JSON.parse(JSON.stringify()) should equal spreading own properties without functions',
+        ({ person }, draft) => {
+          expect(JSON.parse(JSON.stringify(person))).toEqual(withoutFunctions({ ...person }));
+          expect(JSON.parse(JSON.stringify(draft))).toEqual(withoutFunctions({ ...draft }));
+        }
+      )
 
       .when('commit() is called', (_, draft) => draft.commit())
 
@@ -596,13 +619,19 @@ scenario(
         expect(Object.getOwnPropertyDescriptor(person, key)).toBeUndefined();
         expect(JSON.parse(JSON.stringify(person))).not.toHaveProperty(key);
       })
-      .and('should not be enumerable on the draft', ({ key, person }) => {
+      .and('should be enumerable on the draft', ({ key, person }) => {
         const draft = person.draft();
 
         try {
-          expect(Object.keys(draft)).not.toContain(key);
-          expect(Reflect.ownKeys(draft)).not.toContain(key);
-          expect({ ...draft }).not.toHaveProperty(key);
+          expect(Object.keys(draft)).toContain(key);
+          expect(Object.getOwnPropertyDescriptor(draft, key)).toEqual({
+            configurable: true,
+            enumerable: true,
+            value: draft[key],
+            writable: false
+          });
+          expect({ ...draft }).toHaveProperty(key, draft[key]);
+          // JSON.stringify() skips functions.
           expect(JSON.parse(JSON.stringify(draft))).not.toHaveProperty(key);
         } finally {
           draft.rollback();
@@ -667,7 +696,7 @@ scenario(
         expect('hidden' in committable).toBe(false)
       )
       .and('should enumerate the initial values', (_, committable) => {
-        expect(Object.keys(committable)).toEqual(['age', 'name']);
+        expect(Object.keys(committable)).toEqual(['age', 'name', 'draft']);
         expect(JSON.parse(JSON.stringify(committable))).toEqual({ age: 18, name: 'John' });
       })
       .and('should not reference the initial object', ({ initial }, committable) => {
@@ -739,6 +768,47 @@ scenario(
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
       .and('should not pollute the prototype', () => expect('polluted' in {}).toBe(false));
+  },
+  facility
+);
+
+scenario(
+  'Getting draft, commit, and rollback',
+  bdd => {
+    bdd
+      .given('a Person', () => ({ person: new Person('John') }))
+
+      .when('draft() is called', ({ person }) => person.draft())
+
+      .then('Committable.draft should return a function', ({ person }) => {
+        expect(typeof person.draft).toBe('function');
+        expect('draft' in person).toBe(true);
+        expect(Object.keys(person)).toContain('draft');
+        expect(Object.getOwnPropertyDescriptor(person, 'draft')).toHaveProperty('enumerable', true);
+      })
+      .and('Committable.commit and Committable.rollback should return undefined', ({ person }) => {
+        expect(person.commit).toBeUndefined();
+        expect(person.rollback).toBeUndefined();
+        expect('commit' in person).toBe(false);
+        expect('rollback' in person).toBe(false);
+        expect(Object.keys(person)).not.toContain('commit');
+        expect(Object.keys(person)).not.toContain('rollback');
+      })
+      .and('Draft.commit and Draft.rollback should return a function', (_, draft) => {
+        expect(typeof draft.commit).toBe('function');
+        expect(typeof draft.rollback).toBe('function');
+        expect('commit' in draft).toBe(true);
+        expect('rollback' in draft).toBe(true);
+        expect(Object.keys(draft)).toEqual(expect.arrayContaining(['commit', 'rollback']));
+        expect(Object.getOwnPropertyDescriptor(draft, 'commit')).toHaveProperty('enumerable', true);
+        expect(Object.getOwnPropertyDescriptor(draft, 'rollback')).toHaveProperty('enumerable', true);
+      })
+      .and('Draft.draft should return undefined', (_, draft) => {
+        expect(draft.draft).toBeUndefined();
+        expect('draft' in draft).toBe(false);
+        expect(Object.keys(draft)).not.toContain('draft');
+        expect(Object.getOwnPropertyDescriptor(draft, 'draft')).toBeUndefined();
+      });
   },
   facility
 );

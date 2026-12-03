@@ -27,6 +27,7 @@
     "packages/common",
     "packages/test-harness",
     "packages/committable",
+    "packages/undoability",
     "packages/seabase",
     "packages/integration-test",
     "packages/pages"

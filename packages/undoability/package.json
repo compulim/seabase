@@ -1,0 +1,48 @@
+{
+  "name": "@compulim/undoability",
+  "version": "0.0.0-0",
+  "private": true,
+  "description": "",
+  "license": "MIT",
+  "author": "",
+  "type": "commonjs",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "scripts": {
+    "benchmark": "node --expose-gc --max-semi-space-size=64 ./src/benchmark.ts",
+    "build": "tsup",
+    "bump": "npm run bump:prod && npm run bump:dev",
+    "bump:dev": "PACKAGES_TO_BUMP=$(cat package.json | jq -r '(.pinDependencies // {}) as $P | (.localPeerDependencies // {}) as $L | (.devDependencies // {}) | to_entries | map(select(.key as $K | $L | has($K) | not)) | map(.key + \"@\" + ($P[.key] // [\"latest\"])[0]) | join(\" \")') && [ ! -z \"$PACKAGES_TO_BUMP\" ] && npm install $PACKAGES_TO_BUMP || true",
+    "bump:prod": "PACKAGES_TO_BUMP=$(cat package.json | jq -r '(.pinDependencies // {}) as $P | (.localPeerDependencies // {}) as $L | (.dependencies // {}) | to_entries | map(select(.key as $K | $L | has($K) | not)) | map(.key + \"@\" + ($P[.key] // [\"latest\"])[0]) | join(\" \")') && [ ! -z \"$PACKAGES_TO_BUMP\" ] && npm install $PACKAGES_TO_BUMP || true",
+    "postscaffold": "npm run postscaffold:dev --if-present && npm run postscaffold:prod --if-present",
+    "postscaffold:dev": "npm install --save-dev $(cat ../common/package.json | jq -r \".name + \\\"@\\\" + .version\") $(cat ../test-harness/package.json | jq -r \".name + \\\"@\\\" + .version\") @testduet/given-when-then @tsconfig/strictest @types/node esbuild escape-string-regexp expect prettier publint tsup typescript",
+    "precommit": "npm run precommit:eslint && npm run precommit:publint && npm run precommit:typescript:production && npm run precommit:typescript:test",
+    "precommit:eslint": "ESLINT_USE_FLAT_CONFIG=false eslint ./src/",
+    "precommit:publint": "publint",
+    "precommit:typescript:production": "tsc --noEmit --project ./src/tsconfig.precommit.production.json",
+    "precommit:typescript:test": "tsc --noEmit --project ./src/tsconfig.precommit.test.json",
+    "test": "npm run test:golden && npm run test:unit",
+    "test:golden": "node --experimental-test-coverage --experimental-test-isolation=none --test **/*.golden.ts",
+    "test:unit": "node --experimental-test-coverage --experimental-test-isolation=none --test"
+  },
+  "devDependencies": {
+    "@compulim/common": "^0.0.0-0",
+    "@compulim/test-harness": "^0.0.0-0",
+    "@testduet/given-when-then": "^0.1.0",
+    "@tsconfig/strictest": "^2.0.9",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "escape-string-regexp": "^4.0.0",
+    "expect": "^30.5.2",
+    "prettier": "^3.10.2",
+    "publint": "^0.3.25",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3"
+  },
+  "typings": "./dist/index.d.ts"
+}

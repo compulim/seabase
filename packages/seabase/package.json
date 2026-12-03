@@ -70,6 +70,7 @@
   "license": "MIT",
   "pinDependencies": {},
   "dependencies": {
-    "@compulim/committable": "0.0.0-0"
+    "@compulim/committable": "0.0.0-0",
+    "@compulim/undoability": "0.0.0-0"
   }
 }

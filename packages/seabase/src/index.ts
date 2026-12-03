@@ -1,3 +1,3 @@
-import { Versionable, type Draft } from './schema/Versionable.ts';
+import { Committable, type Draft } from './schema/Committable.ts';
 
-export { Versionable, type Draft };
+export { Committable, type Draft };

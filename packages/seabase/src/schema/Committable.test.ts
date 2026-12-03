@@ -1,11 +1,11 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { Versionable, type Draft } from './Versionable.ts';
+import { Committable, type Draft } from './Committable.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
 
-class Person extends Versionable {
+class Person extends Committable {
   constructor(name: string) {
     super();
 
@@ -37,7 +37,7 @@ class SerializablePerson extends Person {
 type WithCustomProperties<T> = T & Record<string, unknown>;
 
 scenario(
-  'Versionable draft/commit/rollback',
+  'Committable draft/commit/rollback',
   bdd => {
     const drafting = bdd
       .given('a Person named John', () => ({ person: new Person('John') }))
@@ -51,9 +51,9 @@ scenario(
         return draft;
       })
 
-      .then('the versionable object should be an instance of Person', ({ person }) => {
+      .then('the committable object should be an instance of Person', ({ person }) => {
         expect(person).toBeInstanceOf(Person);
-        expect(person).toBeInstanceOf(Versionable);
+        expect(person).toBeInstanceOf(Committable);
       })
       .and('the draft should be an instance of Person', (_, draft) => expect(draft).toBeInstanceOf(Person))
       .and('should dirty read on the draft', (_, draft) => {
@@ -61,12 +61,12 @@ scenario(
         expect(draft.age).toBe(1);
       })
       .and('getters should dirty read on the draft', (_, draft) => expect(draft.greeting).toBe('Hello, Jane.'))
-      .and('should clean read on the versionable object', ({ person }) => {
+      .and('should clean read on the committable object', ({ person }) => {
         expect(person.name).toBe('John');
         expect(person.age).toBe(0);
         expect(person.greeting).toBe('Hello, John.');
       })
-      .and('the versionable object should be read-only', ({ person }) => {
+      .and('the committable object should be read-only', ({ person }) => {
         expect(() => {
           person.name = 'Joe';
         }).toThrow(TypeError);
@@ -82,7 +82,7 @@ scenario(
       .and('should enumerate changes on the draft', (_, draft) =>
         expect({ ...draft }).toEqual({ age: 1, name: 'Jane' })
       )
-      .and('should enumerate committed values on the versionable object', ({ person }) =>
+      .and('should enumerate committed values on the committable object', ({ person }) =>
         expect({ ...person }).toEqual({ age: 0, name: 'John' })
       );
 
@@ -94,13 +94,13 @@ scenario(
       })
 
       .then('should save changes from the setter to the overlay', (_, draft) => expect(draft.name).toBe('JJ'))
-      .and('should clean read on the versionable object', ({ person }) => expect(person.name).toBe('John'));
+      .and('should clean read on the committable object', ({ person }) => expect(person.name).toBe('John'));
 
     drafting
       .when('commit() is called', (_, draft) => ({ draft, result: draft.commit() }))
 
-      .then('should return the versionable object', ({ person }, { result }) => expect(result).toBe(person))
-      .and('should apply changes to the versionable object', ({ person }) => {
+      .then('should return the committable object', ({ person }, { result }) => expect(result).toBe(person))
+      .and('should apply changes to the committable object', ({ person }) => {
         expect(person.name).toBe('Jane');
         expect(person.age).toBe(1);
         expect(person.greeting).toBe('Hello, Jane.');
@@ -123,8 +123,8 @@ scenario(
     drafting
       .when('rollback() is called', (_, draft) => draft.rollback())
 
-      .then('should return the versionable object', ({ person }, result) => expect(result).toBe(person))
-      .and('should not apply changes to the versionable object', ({ person }) => {
+      .then('should return the committable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should not apply changes to the committable object', ({ person }) => {
         expect(person.name).toBe('John');
         expect(person.age).toBe(0);
       })
@@ -140,7 +140,7 @@ scenario(
 );
 
 scenario(
-  'Versionable with custom properties',
+  'Committable with custom properties',
   bdd => {
     bdd
       .given('a Person named John', () => ({ person: new Person('John') as WithCustomProperties<Person> }))
@@ -157,14 +157,14 @@ scenario(
         expect(draft['hobby']).toBe('chess');
         expect('hobby' in draft).toBe(true);
       })
-      .and('should clean read on the versionable object', ({ person }) => {
+      .and('should clean read on the committable object', ({ person }) => {
         expect(person['hobby']).toBeUndefined();
         expect('hobby' in person).toBe(false);
       })
 
       .when('commit() is called', (_, draft) => draft.commit())
 
-      .then('should apply the custom property to the versionable object', ({ person }) => {
+      .then('should apply the custom property to the committable object', ({ person }) => {
         expect(person['hobby']).toBe('chess');
         expect('hobby' in person).toBe(true);
       })
@@ -187,11 +187,11 @@ scenario(
         expect(draft['hobby']).toBeUndefined();
         expect('hobby' in draft).toBe(false);
       })
-      .and('should not be deleted on the versionable object', ({ person }) => expect(person['hobby']).toBe('chess'))
+      .and('should not be deleted on the committable object', ({ person }) => expect(person['hobby']).toBe('chess'))
 
       .when('commit() is called', (_, draft) => draft.commit())
 
-      .then('should be deleted on the versionable object', ({ person }) => {
+      .then('should be deleted on the committable object', ({ person }) => {
         expect(person['hobby']).toBeUndefined();
         expect('hobby' in person).toBe(false);
       });
@@ -200,7 +200,7 @@ scenario(
 );
 
 scenario(
-  'Versionable deleting a declared member',
+  'Committable deleting a declared member',
   bdd => {
     bdd
       .given('a Person named John', () => ({ person: new Person('John') }))
@@ -214,17 +214,17 @@ scenario(
       })
 
       .then('should be deleted on the draft', (_, draft) => expect(draft.age).toBeUndefined())
-      .and('should not be deleted on the versionable object', ({ person }) => expect(person.age).toBe(0))
+      .and('should not be deleted on the committable object', ({ person }) => expect(person.age).toBe(0))
 
       .when('commit() is called', (_, draft) => draft.commit())
 
-      .then('should be deleted on the versionable object', ({ person }) => expect('age' in person).toBe(false));
+      .then('should be deleted on the committable object', ({ person }) => expect('age' in person).toBe(false));
   },
   facility
 );
 
 scenario(
-  'Versionable with toJSON() declared in userland',
+  'Committable with toJSON() declared in userland',
   bdd => {
     bdd
       .given('a SerializablePerson named John', () => ({
@@ -240,10 +240,10 @@ scenario(
         return draft;
       })
 
-      .then('toJSON() on the versionable object should return committed values', ({ person }) =>
+      .then('toJSON() on the committable object should return committed values', ({ person }) =>
         expect(person.toJSON()).toEqual({ age: 0, greeting: 'Hello, John.', name: 'John', type: 'person' })
       )
-      .and('JSON.parse(JSON.stringify()) on the versionable object should equal toJSON()', ({ person }) =>
+      .and('JSON.parse(JSON.stringify()) on the committable object should equal toJSON()', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual(person.toJSON())
       )
       .and('toJSON() on the draft should return dirty values', (_, draft) =>
@@ -261,7 +261,7 @@ scenario(
 
       .when('commit() is called', (_, draft) => draft.commit())
 
-      .then('toJSON() on the versionable object should return committed values', ({ person }) =>
+      .then('toJSON() on the committable object should return committed values', ({ person }) =>
         expect(person.toJSON()).toEqual({
           age: 0,
           greeting: 'Hello, Jane.',
@@ -270,7 +270,7 @@ scenario(
           type: 'person'
         })
       )
-      .and('JSON.parse(JSON.stringify()) on the versionable object should equal toJSON()', ({ person }) =>
+      .and('JSON.parse(JSON.stringify()) on the committable object should equal toJSON()', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual(person.toJSON())
       );
   },
@@ -278,7 +278,7 @@ scenario(
 );
 
 scenario(
-  'Versionable without toJSON()',
+  'Committable without toJSON()',
   bdd => {
     bdd
       .given('a Person named John', () => ({ person: new Person('John') as WithCustomProperties<Person> }))
@@ -292,7 +292,7 @@ scenario(
         return draft;
       })
 
-      .then('JSON.parse(JSON.stringify()) on the versionable object should return committed values', ({ person }) =>
+      .then('JSON.parse(JSON.stringify()) on the committable object should return committed values', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, name: 'John' })
       )
       .and('JSON.parse(JSON.stringify()) on the draft should return dirty values', (_, draft) =>
@@ -305,7 +305,7 @@ scenario(
 
       .when('commit() is called', (_, draft) => draft.commit())
 
-      .then('JSON.parse(JSON.stringify()) on the versionable object should return committed values', ({ person }) =>
+      .then('JSON.parse(JSON.stringify()) on the committable object should return committed values', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, hobby: 'chess', name: 'Jane' })
       );
   },
@@ -313,14 +313,14 @@ scenario(
 );
 
 scenario(
-  'Versionable.draft() cannot be modified',
+  'Committable.draft() cannot be modified',
   bdd => {
     bdd
       .given('a Person named John', () => ({ person: new Person('John') }))
 
       .when.oneOf<() => void>([
         [
-          'assigning draft on the versionable object',
+          'assigning draft on the committable object',
           ({ person }) =>
             () => {
               // @ts-expect-error draft() is read-only.
@@ -328,13 +328,13 @@ scenario(
             }
         ],
         [
-          'defining draft on the versionable object',
+          'defining draft on the committable object',
           ({ person }) =>
             () =>
               Object.defineProperty(person, 'draft', { value: () => person.draft() })
         ],
         [
-          'deleting draft on the versionable object',
+          'deleting draft on the committable object',
           ({ person }) =>
             () =>
               // @ts-expect-error draft() is read-only.
@@ -354,10 +354,10 @@ scenario(
             }
         ],
         [
-          'assigning Versionable.prototype.draft',
+          'assigning Committable.prototype.draft',
           () => () => {
             // @ts-expect-error draft() is read-only.
-            Versionable.prototype.draft = function () {
+            Committable.prototype.draft = function () {
               return this.draft();
             };
           }
@@ -368,11 +368,11 @@ scenario(
       .and('draft() should still work', ({ person }) => expect(person.draft().rollback()).toBe(person));
 
     bdd.given
-      .oneOf<() => Versionable>([
+      .oneOf<() => Committable>([
         [
           'a subclass overriding draft()',
           () => {
-            class Overridden extends Versionable {
+            class Overridden extends Committable {
               // @ts-expect-error draft() cannot be overridden.
               override draft(): Draft<this> {
                 // @ts-expect-error draft() is not accessible via super.
@@ -386,9 +386,9 @@ scenario(
         [
           'a subclass declaring draft as a field',
           () => {
-            class Overridden extends Versionable {
+            class Overridden extends Committable {
               // @ts-expect-error: overriding method with a property.
-              draft = (() => undefined) as unknown as Versionable['draft'];
+              draft = (() => undefined) as unknown as Committable['draft'];
             }
 
             return () => new Overridden();
@@ -404,7 +404,7 @@ scenario(
 );
 
 scenario(
-  'Versionable with dangerous names',
+  'Committable with dangerous names',
   bdd => {
     bdd.given
       .oneOf<{ key: string; person: Person }>(
@@ -415,19 +415,19 @@ scenario(
 
       .when.oneOf<() => void>([
         [
-          'setting it on the versionable object',
+          'setting it on the committable object',
           ({ key, person }) =>
             () =>
               ((person as WithCustomProperties<Person>)[key] = {})
         ],
         [
-          'defining it on the versionable object',
+          'defining it on the committable object',
           ({ key, person }) =>
             () =>
               Object.defineProperty(person, key, { value: {} })
         ],
         [
-          'deleting it on the versionable object',
+          'deleting it on the committable object',
           ({ key, person }) =>
             () =>
               delete (person as WithCustomProperties<Person>)[key]
@@ -488,7 +488,7 @@ scenario(
 
       .when.oneOf<() => void>([
         [
-          'Object.setPrototypeOf() is called on the versionable object',
+          'Object.setPrototypeOf() is called on the committable object',
           ({ person }) =>
             () =>
               Object.setPrototypeOf(person, {})
@@ -552,7 +552,7 @@ scenario(
 );
 
 scenario(
-  'Versionable with commit and rollback',
+  'Committable with commit and rollback',
   bdd => {
     bdd.given
       .oneOf<{ key: 'commit' | 'rollback'; person: WithCustomProperties<Person> }>(
@@ -567,20 +567,20 @@ scenario(
 
       .when.oneOf<() => unknown>([
         [
-          'setting it on the versionable object',
+          'setting it on the committable object',
           ({ key, person }) =>
             () =>
-              // @ts-expect-error commit and rollback are not available on the versionable object.
+              // @ts-expect-error commit and rollback are not available on the committable object.
               (person[key] = () => person)
         ],
         [
-          'defining it on the versionable object',
+          'defining it on the committable object',
           ({ key, person }) =>
             () =>
               Object.defineProperty(person, key, { value: () => person })
         ],
         [
-          'deleting it on the versionable object',
+          'deleting it on the committable object',
           ({ key, person }) =>
             () =>
               delete person[key]
@@ -589,8 +589,8 @@ scenario(
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
       .and('getting it should return undefined', ({ key, person }) => expect(person[key]).toBeUndefined())
-      .and('should not be in the versionable object', ({ key, person }) => expect(key in person).toBe(false))
-      .and('should not be enumerable on the versionable object', ({ key, person }) => {
+      .and('should not be in the committable object', ({ key, person }) => expect(key in person).toBe(false))
+      .and('should not be enumerable on the committable object', ({ key, person }) => {
         expect(Object.keys(person)).not.toContain(key);
         expect(Reflect.ownKeys(person)).not.toContain(key);
         expect(Object.getOwnPropertyDescriptor(person, key)).toBeUndefined();
@@ -614,7 +614,7 @@ scenario(
         [
           'a subclass declaring commit()',
           () => {
-            class WithCommit extends Versionable {
+            class WithCommit extends Committable {
               // @ts-expect-error commit and rollback are reserved for the draft.
               commit(): void {}
             }
@@ -625,7 +625,7 @@ scenario(
         [
           'a subclass declaring rollback as a field',
           () => {
-            class WithRollback extends Versionable {
+            class WithRollback extends Committable {
               // @ts-expect-error commit and rollback are reserved for the draft.
               rollback = () => undefined;
             }
@@ -643,7 +643,7 @@ scenario(
 );
 
 scenario(
-  'Versionable with initial values',
+  'Committable with initial values',
   bdd => {
     const symbol = Symbol('symbol');
 
@@ -656,46 +656,46 @@ scenario(
         return { initial };
       })
 
-      .when('a Versionable is created with the initial object', ({ initial }) => new Versionable(initial))
+      .when('a Committable is created with the initial object', ({ initial }) => new Committable(initial))
 
-      .then('should have the initial values', (_, versionable) => {
-        expect(versionable.age).toBe(18);
-        expect(versionable.name).toBe('John');
-        expect(versionable[symbol]).toBe('symbol');
+      .then('should have the initial values', (_, committable) => {
+        expect(committable.age).toBe(18);
+        expect(committable.name).toBe('John');
+        expect(committable[symbol]).toBe('symbol');
       })
-      .and('should not have non-enumerable properties of the initial object', (_, versionable) =>
-        expect('hidden' in versionable).toBe(false)
+      .and('should not have non-enumerable properties of the initial object', (_, committable) =>
+        expect('hidden' in committable).toBe(false)
       )
-      .and('should enumerate the initial values', (_, versionable) => {
-        expect(Object.keys(versionable)).toEqual(['age', 'name']);
-        expect(JSON.parse(JSON.stringify(versionable))).toEqual({ age: 18, name: 'John' });
+      .and('should enumerate the initial values', (_, committable) => {
+        expect(Object.keys(committable)).toEqual(['age', 'name']);
+        expect(JSON.parse(JSON.stringify(committable))).toEqual({ age: 18, name: 'John' });
       })
-      .and('should not reference the initial object', ({ initial }, versionable) => {
+      .and('should not reference the initial object', ({ initial }, committable) => {
         initial.name = 'Jane';
 
-        expect(versionable.name).toBe('John');
+        expect(committable.name).toBe('John');
       })
-      .and('should draft and commit the initial values', (_, versionable) => {
-        const draft = versionable.draft();
+      .and('should draft and commit the initial values', (_, committable) => {
+        const draft = committable.draft();
 
         draft.age = 19;
 
-        expect(versionable.age).toBe(18);
-        expect(draft.commit()).toBe(versionable);
-        expect(versionable.age).toBe(19);
+        expect(committable.age).toBe(18);
+        expect(draft.commit()).toBe(committable);
+        expect(committable.age).toBe(19);
       })
-      .and('should draft and rollback the initial values', (_, versionable) => {
-        const draft = versionable.draft();
+      .and('should draft and rollback the initial values', (_, committable) => {
+        const draft = committable.draft();
 
         draft.name = 'Jane';
 
-        expect(draft.rollback()).toBe(versionable);
-        expect(versionable.name).toBe('John');
+        expect(draft.rollback()).toBe(committable);
+        expect(committable.name).toBe('John');
       });
 
     bdd
       .given('a subclass passing initial values to super()', () => {
-        class Pet extends Versionable<{ kind: string }> {
+        class Pet extends Committable<{ kind: string }> {
           constructor(kind: string) {
             super({ kind });
           }
@@ -715,7 +715,7 @@ scenario(
         return draft;
       })
 
-      .then('should clean read on the versionable object', ({ pet }) => {
+      .then('should clean read on the committable object', ({ pet }) => {
         expect(pet.kind).toBe('cat');
         expect(pet.name).toBe('Fluffy');
       })
@@ -735,7 +735,7 @@ scenario(
         ['an initial object with "rollback"', () => ({ rollback: 'rollback' })]
       ])
 
-      .when('a Versionable is created with the initial object', initial => () => new Versionable(initial))
+      .when('a Committable is created with the initial object', initial => () => new Committable(initial))
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
       .and('should not pollute the prototype', () => expect('polluted' in {}).toBe(false));

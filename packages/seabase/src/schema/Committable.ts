@@ -10,7 +10,7 @@ type Draft<T> = {
   readonly rollback: () => T;
 };
 
-type VersionableState = {
+type CommittableState = {
   /** Custom properties (properties outside of declared members) of the committed version. */
   readonly customProperties: Map<string | symbol, unknown>;
   /** Keys deleted in the drafting version. */
@@ -39,7 +39,7 @@ const DANGEROUS_KEYS: ReadonlySet<string | symbol> = Object.freeze(
   ])
 );
 
-/** Methods provided by `Versionable` and `Draft`, which cannot be modified. */
+/** Methods provided by `Committable` and `Draft`, which cannot be modified. */
 const RESERVED_METHODS: ReadonlySet<string | symbol> = Object.freeze(new Set(['commit', 'draft', 'rollback']));
 
 function isDraftMethod(key: string | symbol): key is 'commit' | 'rollback' {
@@ -64,11 +64,11 @@ function findPropertyDescriptor(target: object | null, key: string | symbol): Pr
   return undefined;
 }
 
-function hasOwnCommitted({ customProperties, target }: VersionableState, key: string | symbol): boolean {
+function hasOwnCommitted({ customProperties, target }: CommittableState, key: string | symbol): boolean {
   return Object.prototype.hasOwnProperty.call(target, key) || customProperties.has(key);
 }
 
-function ownKeysCommitted({ customProperties, target }: VersionableState): (string | symbol)[] {
+function ownKeysCommitted({ customProperties, target }: CommittableState): (string | symbol)[] {
   const keys = new Set<string | symbol>(Reflect.ownKeys(target));
 
   for (const key of customProperties.keys()) {
@@ -79,7 +79,7 @@ function ownKeysCommitted({ customProperties, target }: VersionableState): (stri
 }
 
 function getOwnPropertyDescriptorCommitted(
-  { customProperties, target }: VersionableState,
+  { customProperties, target }: CommittableState,
   key: string | symbol
 ): PropertyDescriptor | undefined {
   const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
@@ -95,21 +95,21 @@ function getOwnPropertyDescriptorCommitted(
   return undefined;
 }
 
-function assertNotDrafting(state: VersionableState, action: string): void {
+function assertNotDrafting(state: CommittableState, action: string): void {
   if (state.drafting) {
     throw new TypeError(
-      `Cannot ${action} on a versionable object while it is being drafted, use the draft returned by draft() instead.`
+      `Cannot ${action} on a committable object while it is being drafted, use the draft returned by draft() instead.`
     );
   }
 }
 
-function assertDrafting(state: VersionableState): void {
+function assertDrafting(state: CommittableState): void {
   if (!state.drafting) {
     throw new TypeError('The draft can only be used between draft() and commit()/rollback().');
   }
 }
 
-function rollback(state: VersionableState): object {
+function rollback(state: CommittableState): object {
   assertDrafting(state);
 
   state.deletions.clear();
@@ -119,7 +119,7 @@ function rollback(state: VersionableState): object {
   return state.proxy;
 }
 
-function commit(state: VersionableState): object {
+function commit(state: CommittableState): object {
   assertDrafting(state);
 
   const { customProperties, deletions, overlay, target } = state;
@@ -143,7 +143,7 @@ function commit(state: VersionableState): object {
   return rollback(state);
 }
 
-function createDraft(state: VersionableState): object {
+function createDraft(state: CommittableState): object {
   const { customProperties, deletions, overlay, target } = state;
   const commitFn = () => commit(state);
   const rollbackFn = () => rollback(state);
@@ -269,21 +269,21 @@ function createDraft(state: VersionableState): object {
 }
 
 /**
- * Versionable object with 2 versions: committed and drafting.
+ * Committable object with 2 versions: committed and drafting.
  *
- * - Reading from the versionable object always returns the committed version (clean read).
+ * - Reading from the committable object always returns the committed version (clean read).
  * - `draft()` returns a draft, changes made to it are saved to an overlay and are only visible through the
- *   draft (dirty read). The versionable object is not cloned.
- * - `commit()` applies the overlay to the committed version, every existing reference to the versionable object will
- *   see the changes. It returns the versionable object.
- * - `rollback()` discards the overlay and returns the versionable object.
+ *   draft (dirty read). The committable object is not cloned.
+ * - `commit()` applies the overlay to the committed version, every existing reference to the committable object will
+ *   see the changes. It returns the committable object.
+ * - `rollback()` discards the overlay and returns the committable object.
  * - Properties outside of declared members (custom properties) are saved in a hash map.
- * - `new Versionable(initial)` uses own enumerable properties of `initial` as the base values, the object is not
+ * - `new Committable(initial)` uses own enumerable properties of `initial` as the base values, the object is not
  *   referenced afterward.
- * - While drafting, the versionable object is read-only.
+ * - While drafting, the committable object is read-only.
  * - `draft()`, and `commit()`/`rollback()` of the draft, cannot be modified, overridden, or deleted.
- * - `commit` and `rollback` are reserved for the draft: they cannot be set on the versionable object, and reading them
- *   from the versionable object returns `undefined`.
+ * - `commit` and `rollback` are reserved for the draft: they cannot be set on the committable object, and reading them
+ *   from the committable object returns `undefined`.
  * - Dangerous names (e.g. `__proto__`, `constructor`, `prototype`) cannot be set, defined, or deleted, and the
  *   prototype cannot be changed.
  *
@@ -292,13 +292,13 @@ function createDraft(state: VersionableState): object {
  * - Changes are shallow, nested objects are not versioned.
  * - Private members (`#member`) are not accessible through the draft.
  */
-class VersionableBase {
+class CommittableBase {
   static {
     Object.defineProperty(this.prototype, 'draft', {
       configurable: false,
       enumerable: false,
-      value: function draft(this: VersionableBase) {
-        return VersionableBase.#draft(this);
+      value: function draft(this: CommittableBase) {
+        return CommittableBase.#draft(this);
       },
       writable: false
     });
@@ -317,10 +317,10 @@ class VersionableBase {
   /** Only available on the draft. */
   declare readonly rollback: never;
 
-  readonly #state: VersionableState;
+  readonly #state: CommittableState;
 
   constructor(initial?: object | undefined) {
-    if (Reflect.get(this, 'draft') !== VersionableBase.prototype.draft) {
+    if (Reflect.get(this, 'draft') !== CommittableBase.prototype.draft) {
       throw new TypeError('draft() cannot be overridden.');
     } else if (Reflect.has(this, 'commit') || Reflect.has(this, 'rollback')) {
       throw new TypeError('commit() and rollback() are reserved for the draft and cannot be declared.');
@@ -328,7 +328,7 @@ class VersionableBase {
 
     const customProperties = new Map<string | symbol, unknown>();
     const draft = () => this.draft();
-    const proxy: VersionableBase = new Proxy(this, {
+    const proxy: CommittableBase = new Proxy(this, {
       defineProperty(target, key, descriptor) {
         assertNotProtected(key);
         assertNotDrafting(state, 'define property');
@@ -382,11 +382,11 @@ class VersionableBase {
         return true;
       },
       setPrototypeOf() {
-        throw new TypeError('Cannot modify prototype of a versionable object.');
+        throw new TypeError('Cannot modify prototype of a committable object.');
       }
     });
 
-    const state: VersionableState = (this.#state = {
+    const state: CommittableState = (this.#state = {
       customProperties,
       deletions: new Set(),
       draft: undefined,
@@ -398,7 +398,7 @@ class VersionableBase {
 
     if (initial) {
       for (const key of Reflect.ownKeys(initial)) {
-        // Same as setting the property on the versionable object, dangerous names and reserved methods will throw.
+        // Same as setting the property on the committable object, dangerous names and reserved methods will throw.
         Object.prototype.propertyIsEnumerable.call(initial, key) &&
           Reflect.set(proxy, key, Reflect.get(initial, key), proxy);
       }
@@ -407,15 +407,15 @@ class VersionableBase {
     return proxy;
   }
 
-  static #draft<T extends VersionableBase>(versionable: T): Draft<T> {
-    if (!(#state in versionable)) {
-      throw new TypeError('draft() must be called on a versionable object.');
+  static #draft<T extends CommittableBase>(committable: T): Draft<T> {
+    if (!(#state in committable)) {
+      throw new TypeError('draft() must be called on a committable object.');
     }
 
-    const state = versionable.#state;
+    const state = committable.#state;
 
     if (state.drafting) {
-      throw new TypeError('The versionable object is already being drafted.');
+      throw new TypeError('The committable object is already being drafted.');
     }
 
     state.drafting = true;
@@ -425,15 +425,15 @@ class VersionableBase {
   }
 }
 
-type Versionable<T extends object = object> = VersionableBase & T;
+type Committable<T extends object = object> = CommittableBase & T;
 
-type VersionableConstructor = {
-  /** Creates a versionable object, own enumerable properties of `initial` will become the base values. */
-  new <T extends object = object>(initial?: T | undefined): Versionable<T>;
-  readonly prototype: VersionableBase;
+type CommittableConstructor = {
+  /** Creates a committable object, own enumerable properties of `initial` will become the base values. */
+  new <T extends object = object>(initial?: T | undefined): Committable<T>;
+  readonly prototype: CommittableBase;
 };
 
 // Classes cannot extend their type parameter, so the constructor is retyped to merge the initial values into the instance type.
-const Versionable = VersionableBase as VersionableConstructor;
+const Committable = CommittableBase as CommittableConstructor;
 
-export { Versionable, type Draft };
+export { Committable, type Draft };

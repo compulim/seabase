@@ -1,26 +1,26 @@
 import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import * as NodeTest from 'node:test';
-import { Versionable } from './Versionable.ts';
+import { Committable } from './Committable.ts';
 
 scenario(
   'Golden stories',
   bdd => {
-    type MyVersionable = Versionable & { value: number | undefined };
+    type MyCommittable = Committable & { value: number | undefined };
 
     bdd
-      .given('a versionable', () => new Versionable() as MyVersionable)
-      .when('read property "value"', versionable => versionable.value)
+      .given('a committable', () => new Committable() as MyCommittable)
+      .when('read property "value"', committable => committable.value)
       .then('should return `undefined`', (_, outcome) => assert.equal(outcome, undefined))
-      .when('draft "value" without commit', versionable => {
-        const draft = versionable.draft();
+      .when('draft "value" without commit', committable => {
+        const draft = committable.draft();
 
         draft.value = 123;
 
         return draft;
       })
-      .then('committed should return `undefined`', versionable => {
-        assert.equal(versionable.value, undefined);
+      .then('committed should return `undefined`', committable => {
+        assert.equal(committable.value, undefined);
       })
       .and('draft should return `123`', (_, draft) => {
         assert.equal(draft.value, 123);
@@ -30,11 +30,11 @@ scenario(
 
         return { commitReturnValue, draft };
       })
-      .then('committed should return `123`', versionable => {
-        assert.equal(versionable.value, 123);
+      .then('committed should return `123`', committable => {
+        assert.equal(committable.value, 123);
       })
-      .and('commit() should return versionable', (versionable, outcome) => {
-        assert.equal(versionable, outcome.commitReturnValue);
+      .and('commit() should return committable', (committable, outcome) => {
+        assert.equal(committable, outcome.commitReturnValue);
       })
       .when('accessing draft', (_, outcome) => {
         try {
@@ -48,16 +48,16 @@ scenario(
       .then('should have thrown', (_, error) => assert(error instanceof TypeError));
 
     bdd
-      .given('a versionable and its draft with value 123', () => {
-        const versionable = new Versionable() as MyVersionable;
-        const draft = versionable.draft();
+      .given('a committable and its draft with value 123', () => {
+        const committable = new Committable() as MyCommittable;
+        const draft = committable.draft();
 
         draft.value = 123;
 
-        return { draft, versionable };
+        return { draft, committable };
       })
       .when('rollback', ({ draft }) => draft.rollback())
-      .then('should return versionable', ({ versionable }, outcome) => assert.equal(outcome, versionable))
+      .then('should return committable', ({ committable }, outcome) => assert.equal(outcome, committable))
       .when('accessing draft', ({ draft }) => {
         try {
           draft.commit();
@@ -70,13 +70,13 @@ scenario(
       .then('should have thrown', (_, error) => assert(error instanceof TypeError));
 
     bdd
-      .given('a versionable', () => new Versionable())
+      .given('a committable', () => new Committable())
       .when.oneOf([
         [
           'setting "commit" property',
-          versionable => {
+          committable => {
             try {
-              (versionable as any)['commit'] = {};
+              (committable as any)['commit'] = {};
             } catch (error) {
               return error;
             }
@@ -86,9 +86,9 @@ scenario(
         ],
         [
           'setting "rollback" property',
-          versionable => {
+          committable => {
             try {
-              (versionable as any)['rollback'] = {};
+              (committable as any)['rollback'] = {};
             } catch (error) {
               return error;
             }
@@ -100,7 +100,7 @@ scenario(
       .then('should have thrown', (_, error) => assert(error instanceof TypeError));
 
     bdd
-      .given('a draft', () => new Versionable().draft())
+      .given('a draft', () => new Committable().draft())
       .when('setting "draft" property', draft => {
         try {
           (draft as any)['draft'] = {};
@@ -113,7 +113,7 @@ scenario(
       .then('should have thrown', (_, error) => assert(error instanceof TypeError));
 
     bdd
-      .given('a populated versionable', () => {
+      .given('a populated committable', () => {
         const toJSON = () => ({
           boolean: true,
           number: 123,
@@ -121,11 +121,11 @@ scenario(
         });
         const toJSONMock = NodeTest.mock.fn(toJSON);
 
-        const versionable = new Versionable({ toJSON: toJSONMock as typeof toJSON });
+        const committable = new Committable({ toJSON: toJSONMock as typeof toJSON });
 
-        return { toJSONMock, versionable };
+        return { toJSONMock, committable };
       })
-      .when('JSON.stringify() is called', ({ versionable }) => JSON.stringify(versionable))
+      .when('JSON.stringify() is called', ({ committable }) => JSON.stringify(committable))
       .then('should have called toJSON()', ({ toJSONMock }) => assert.equal(toJSONMock.mock.callCount(), 1))
       .and('should serialize', (_, outcome) =>
         assert.equal(outcome, '{"boolean":true,"number":123,"string":"Hello, World!"}')

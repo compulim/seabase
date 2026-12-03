@@ -12,6 +12,7 @@
   },
   "extends": "./tsconfig.precommit.test.custom.json",
   "include": [
+    "**/*.golden.ts",
     "__tests__/**/*.cjs",
     "__tests__/**/*.cts",
     "__tests__/**/*.js",

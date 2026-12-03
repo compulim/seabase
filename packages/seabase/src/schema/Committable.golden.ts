@@ -1,6 +1,6 @@
 import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
-import * as NodeTest from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { Committable } from './Committable.ts';
 
 scenario(
@@ -76,7 +76,8 @@ scenario(
           'setting "commit" property',
           committable => {
             try {
-              (committable as any)['commit'] = {};
+              // @ts-expect-error commit is not available on the committable.
+              committable.commit = {};
             } catch (error) {
               return error;
             }
@@ -88,7 +89,8 @@ scenario(
           'setting "rollback" property',
           committable => {
             try {
-              (committable as any)['rollback'] = {};
+              // @ts-expect-error rollback is not available on the committable.
+              committable.rollback = {};
             } catch (error) {
               return error;
             }
@@ -103,7 +105,8 @@ scenario(
       .given('a draft', () => new Committable().draft())
       .when('setting "draft" property', draft => {
         try {
-          (draft as any)['draft'] = {};
+          // @ts-expect-error draft is not available on the draft.
+          draft.draft = {};
         } catch (error) {
           return error;
         }
@@ -119,7 +122,7 @@ scenario(
           number: 123,
           string: 'Hello, World!'
         });
-        const toJSONMock = NodeTest.mock.fn(toJSON);
+        const toJSONMock = mock.fn(toJSON);
 
         const committable = new Committable({ toJSON: toJSONMock as typeof toJSON });
 
@@ -131,5 +134,5 @@ scenario(
         assert.equal(outcome, '{"boolean":true,"number":123,"string":"Hello, World!"}')
       );
   },
-  NodeTest
+  { afterEach, beforeEach, describe, it }
 );

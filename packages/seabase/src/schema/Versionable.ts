@@ -42,6 +42,12 @@ function assertNotProtected(key: string | symbol): void {
   }
 }
 
+function assertNotDraftMethod(key: string | symbol): void {
+  if (key === 'commit' || key === 'rollback') {
+    throw new TypeError(`${key}() cannot be modified.`);
+  }
+}
+
 function findPropertyDescriptor(target: object | null, key: string | symbol): PropertyDescriptor | undefined {
   for (; target; target = Reflect.getPrototypeOf(target)) {
     const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
@@ -143,6 +149,7 @@ function createDraft(state: VersionableState): object {
     defineProperty(_, key, descriptor) {
       assertDrafting(state);
       assertNotProtected(key);
+      assertNotDraftMethod(key);
 
       if ('get' in descriptor || 'set' in descriptor) {
         throw new TypeError('Accessor property cannot be defined on a draft.');
@@ -156,6 +163,7 @@ function createDraft(state: VersionableState): object {
     deleteProperty(_, key) {
       assertDrafting(state);
       assertNotProtected(key);
+      assertNotDraftMethod(key);
 
       overlay.delete(key);
       hasOwnCommitted(state, key) && deletions.add(key);
@@ -225,6 +233,7 @@ function createDraft(state: VersionableState): object {
     set(_, key, value, receiver) {
       assertDrafting(state);
       assertNotProtected(key);
+      assertNotDraftMethod(key);
 
       const descriptor = deletions.has(key)
         ? findPropertyDescriptor(Reflect.getPrototypeOf(target), key)
@@ -269,7 +278,7 @@ function createDraft(state: VersionableState): object {
  * - `rollback()` discards the overlay and returns the versionable object.
  * - Properties outside of declared members (custom properties) are saved in a hash map.
  * - While drafting, the versionable object is read-only.
- * - `draft()` cannot be modified, overridden, or deleted.
+ * - `draft()`, and `commit()`/`rollback()` of the draft, cannot be modified, overridden, or deleted.
  * - Dangerous names (e.g. `__proto__`, `constructor`, `prototype`) cannot be set, defined, or deleted, and the
  *   prototype cannot be changed.
  *

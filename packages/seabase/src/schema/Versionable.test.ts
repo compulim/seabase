@@ -505,3 +505,36 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Draft.commit() and Draft.rollback() cannot be modified',
+  bdd => {
+    bdd.given
+      .oneOf<{ key: 'commit' | 'rollback'; person: Person }>(
+        (['commit', 'rollback'] as const).map(
+          key => [`a Person and the key ${JSON.stringify(key)}`, () => ({ key, person: new Person('John') })] as const
+        )
+      )
+
+      .when('draft() is called', ({ person }) => person.draft())
+
+      .then('setting it should throw TypeError', ({ key, person }, draft) =>
+        expect(() => {
+          (draft as WithCustomProperties<Draft<Person>>)[key] = () => person;
+        }).toThrow(TypeError)
+      )
+      .and('defining it should throw TypeError', ({ key }, draft) =>
+        expect(() => Object.defineProperty(draft, key, { value: () => undefined })).toThrow(TypeError)
+      )
+      .and('deleting it should throw TypeError', ({ key }, draft) =>
+        expect(() => delete (draft as WithCustomProperties<Draft<Person>>)[key]).toThrow(TypeError)
+      )
+      .and('it should still work', ({ key, person }, draft) => {
+        expect(() => {
+          (draft as WithCustomProperties<Draft<Person>>)[key] = () => person;
+        }).toThrow(TypeError);
+        expect(draft[key]()).toBe(person);
+      });
+  },
+  facility
+);

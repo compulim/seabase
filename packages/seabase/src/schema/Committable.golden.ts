@@ -72,6 +72,11 @@ scenario(
     bdd
       .given('a committable', () => new Committable())
       .when.oneOf([
+        ['getting "commit" property', committable => committable.commit],
+        ['getting "rollback" property', committable => committable.rollback]
+      ])
+      .then('should return `undefined`', (_, outcome) => assert.equal(outcome, undefined))
+      .when.oneOf([
         [
           'setting "commit" property',
           committable => {
@@ -103,6 +108,8 @@ scenario(
 
     bdd
       .given('a draft', () => new Committable().draft())
+      .when('getting "draft" property', draft => draft.draft)
+      .then('should return `undefined`', (_, outcome) => assert.equal(outcome, undefined))
       .when('setting "draft" property', draft => {
         try {
           // @ts-expect-error draft is not available on the draft.

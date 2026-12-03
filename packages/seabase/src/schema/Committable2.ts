@@ -20,18 +20,31 @@ type CommittableState = {
   readonly target: Record<Key, unknown>;
 };
 
+/** Operations of a committable object, exposed via `INTERNALS`. */
+type CommittedInternals = { readonly draft: () => object };
+
+/** Operations of a draft, exposed via `INTERNALS`. */
+type DraftInternals = { readonly commit: () => object; readonly rollback: () => object };
+
 /** Marks a deleted property in the overlay, also returned by `read()` when the property does not exist. */
 const DELETED = Symbol('DELETED');
+
+/**
+ * Exposes operations of committable objects and drafts.
+ *
+ * State is kept in closures of each object, not in a module-level store, so multiple copies of this package can work
+ * on objects created by each other. The symbol is shared via the global registry and versioned by the protocol.
+ *
+ * The operations are bound to the object and are the same as the exported functions, they do not reveal the state.
+ */
+const INTERNALS = Symbol.for('seabase/Committable2/internals@1');
 
 /** Name which could lead to prototype pollution when the object is copied by userland (e.g. `Object.assign()`). */
 const PROTO_KEY = '__proto__';
 
-/** Secrets of committable objects and drafts, they are not reachable from userland. */
-const states = new WeakMap<object, CommittableState>();
-
 function assertKey(key: Key): void {
-  if (key === PROTO_KEY) {
-    throw new TypeError(`Cannot modify property ${JSON.stringify(PROTO_KEY)}.`);
+  if (key === PROTO_KEY || key === INTERNALS) {
+    throw new TypeError(`Cannot modify property ${JSON.stringify(String(key))}.`);
   }
 }
 
@@ -62,25 +75,37 @@ function readOnly(action: string): () => never {
   };
 }
 
-function createCommitted(target: Record<Key, unknown>): object {
-  // Reads are not trapped and go directly to the target. Only mutations and descriptors are trapped.
-  return new Proxy(target, {
-    defineProperty: readOnly('define property'),
-    deleteProperty: readOnly('delete property'),
-    getOwnPropertyDescriptor(target, key) {
-      return key in target ? dataDescriptor(target[key], false) : undefined;
-    },
-    preventExtensions: readOnly('prevent extensions'),
-    set: readOnly('set property'),
-    setPrototypeOf: readOnly('set prototype')
-  });
+function rollbackDraft(state: CommittableState): object {
+  assertDrafting(state);
+
+  state.overlay.clear();
+  state.drafting = false;
+
+  return state.committed;
+}
+
+function commitDraft(state: CommittableState): object {
+  assertDrafting(state);
+
+  const { overlay, target } = state;
+
+  for (const [key, value] of overlay) {
+    // The target has no prototype and no setters, assignments always create or update own data properties.
+    value === DELETED ? delete target[key] : (target[key] = value);
+  }
+
+  return rollbackDraft(state);
 }
 
 function createDraft(state: CommittableState): object {
   const { overlay, target } = state;
+  const internals: DraftInternals = Object.freeze({
+    commit: () => commitDraft(state),
+    rollback: () => rollbackDraft(state)
+  });
 
   // The draft is backed by an empty object, all reads and writes are routed to the overlay or the committed version.
-  return new Proxy(Object.create(null), {
+  const draft: object = new Proxy(Object.create(null), {
     defineProperty(_, key, descriptor) {
       assertDrafting(state);
       assertKey(key);
@@ -105,7 +130,12 @@ function createDraft(state: CommittableState): object {
 
       return true;
     },
-    get(_, key) {
+    get(_, key, receiver) {
+      if (key === INTERNALS) {
+        // Objects inheriting from the draft (e.g. Object.create(draft)) are not drafts.
+        return receiver === draft ? internals : undefined;
+      }
+
       assertDrafting(state);
 
       const value = read(state, key);
@@ -156,18 +186,8 @@ function createDraft(state: CommittableState): object {
       throw new TypeError('Cannot set prototype on a draft.');
     }
   });
-}
 
-function getDraftingState(draft: object): CommittableState {
-  const state = states.get(draft);
-
-  if (!state || state.draft !== draft) {
-    throw new TypeError('The argument must be a draft returned by draft().');
-  }
-
-  assertDrafting(state);
-
-  return state;
+  return draft;
 }
 
 /**
@@ -189,11 +209,53 @@ function createCommittable2<T extends object>(initial?: T | undefined): Committa
     }
   }
 
-  const committed = createCommitted(target);
+  const internals: CommittedInternals = Object.freeze({
+    draft: () => {
+      if (state.drafting) {
+        throw new TypeError('The committable object is already being drafted.');
+      }
 
-  states.set(committed, { committed, draft: undefined, drafting: false, overlay: new Map(), target });
+      state.drafting = true;
+
+      // The draft is reused across drafts to avoid creating a new object every time.
+      return (state.draft ||= createDraft(state));
+    }
+  });
+
+  // Only mutations, descriptors, and reads are trapped, other operations go directly to the target.
+  const committed: object = new Proxy(target, {
+    defineProperty: readOnly('define property'),
+    deleteProperty: readOnly('delete property'),
+    get(target, key, receiver) {
+      // Objects inheriting from the committable object (e.g. Object.create(committable)) are not committable objects.
+      return key !== INTERNALS ? target[key] : receiver === committed ? internals : undefined;
+    },
+    getOwnPropertyDescriptor(target, key) {
+      return key in target ? dataDescriptor(target[key], false) : undefined;
+    },
+    preventExtensions: readOnly('prevent extensions'),
+    set: readOnly('set property'),
+    setPrototypeOf: readOnly('set prototype')
+  });
+
+  const state: CommittableState = { committed, draft: undefined, drafting: false, overlay: new Map(), target };
 
   return committed as Committable2<T>;
+}
+
+function getInternals<K extends keyof CommittedInternals | keyof DraftInternals>(
+  object: unknown,
+  name: K,
+  message: string
+): () => object {
+  const internals = (object as { [INTERNALS]?: Partial<Record<K, unknown>> } | null | undefined)?.[INTERNALS];
+  const fn = internals?.[name];
+
+  if (typeof fn !== 'function') {
+    throw new TypeError(message);
+  }
+
+  return fn as () => object;
 }
 
 /**
@@ -202,44 +264,21 @@ function createCommittable2<T extends object>(initial?: T | undefined): Committa
  * Changes made to the draft are saved to an overlay until `commit()` or `rollback()` is called.
  */
 function draft<T extends object>(committable: Committable2<T>): Draft<T> {
-  const state = states.get(committable);
-
-  if (!state || state.committed !== committable) {
-    throw new TypeError('The argument must be a committable object returned by createCommittable2().');
-  } else if (state.drafting) {
-    throw new TypeError('The committable object is already being drafted.');
-  }
-
-  state.drafting = true;
-
-  if (!state.draft) {
-    // The draft is reused across drafts to avoid creating a new object every time.
-    states.set((state.draft = createDraft(state)), state);
-  }
-
-  return state.draft as Draft<T>;
-}
-
-/** Discards all changes in the overlay and returns the committable object. */
-function rollback<T extends object>(draft: Draft<T>): Committable2<T> {
-  const state = getDraftingState(draft);
-
-  state.overlay.clear();
-  state.drafting = false;
-
-  return state.committed as Committable2<T>;
+  return getInternals(
+    committable,
+    'draft',
+    'The argument must be a committable object returned by createCommittable2().'
+  )() as Draft<T>;
 }
 
 /** Commits all changes in the overlay to the committed version and returns the committable object. */
 function commit<T extends object>(draft: Draft<T>): Committable2<T> {
-  const { overlay, target } = getDraftingState(draft);
+  return getInternals(draft, 'commit', 'The argument must be a draft returned by draft().')() as Committable2<T>;
+}
 
-  for (const [key, value] of overlay) {
-    // The target has no prototype and no setters, assignments always create or update own data properties.
-    value === DELETED ? delete target[key] : (target[key] = value);
-  }
-
-  return rollback(draft);
+/** Discards all changes in the overlay and returns the committable object. */
+function rollback<T extends object>(draft: Draft<T>): Committable2<T> {
+  return getInternals(draft, 'rollback', 'The argument must be a draft returned by draft().')() as Committable2<T>;
 }
 
 export { commit, createCommittable2, draft, rollback, type Committable2, type Draft };

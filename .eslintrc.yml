@@ -16,6 +16,7 @@ overrides:
   - extends: .eslintrc.test.yml
     files:
       - '**/__tests__/**'
+      - '**/*.benchmark.ts'
       - '**/*.golden.ts'
       - '**/*.spec.cjs'
       - '**/*.spec.mjs'
@@ -37,6 +38,7 @@ overrides:
   - extends: .eslintrc.production.yml
     excludedFiles:
       - '**/__tests__/**'
+      - '**/*.benchmark.ts'
       - '**/*.golden.ts'
       - '**/*.spec.cjs'
       - '**/*.spec.mjs'

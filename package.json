@@ -3,6 +3,7 @@
   "version": "0.1.0-0",
   "private": true,
   "scripts": {
+    "benchmark": "npm run benchmark --if-present --workspaces",
     "build": "npm run build --if-present --workspaces",
     "bump": "npm run bump:prod && npm run bump:dev && npm run bump:packages && npm run bump:eslintrc",
     "bump:dev": "PACKAGES_TO_BUMP=$(cat package.json | jq -r '(.pinDependencies // {}) as $P | (.localPeerDependencies // {}) as $L | (.devDependencies // {}) | to_entries | map(select(.key as $K | $L | has($K) | not)) | map(.key + \"@\" + ($P[.key] // [\"latest\"])[0]) | join(\" \")') && [ ! -z \"$PACKAGES_TO_BUMP\" ] && npm install $PACKAGES_TO_BUMP || true",

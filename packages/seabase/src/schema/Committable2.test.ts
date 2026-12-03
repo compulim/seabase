@@ -680,3 +680,84 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Committable2 internals',
+  bdd => {
+    const internals = Symbol.for('seabase/Committable2/internals@1');
+
+    bdd
+      .given('a person named John', () => ({
+        person: createCommittable2<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+      }))
+
+      .when('draft() is called', ({ person }) => draft(person))
+
+      .then('the internals should not be visible', ({ person }, personDraft) => {
+        for (const object of [person, personDraft]) {
+          expect(internals in object).toBe(false);
+          expect(Reflect.ownKeys(object)).not.toContain(internals);
+          expect(Object.getOwnPropertyDescriptor(object, internals)).toBeUndefined();
+          expect(Object.getOwnPropertySymbols({ ...object })).not.toContain(internals);
+        }
+      })
+      .and('setting, defining, or deleting the internals on the draft should throw', (_, personDraft) => {
+        expect(() => ((personDraft as Record<symbol, unknown>)[internals] = {})).toThrow(TypeError);
+        expect(() => Object.defineProperty(personDraft, internals, { value: {} })).toThrow(TypeError);
+        expect(() => delete (personDraft as Record<symbol, unknown>)[internals]).toThrow(TypeError);
+      })
+      .and('the internals should be frozen', ({ person }, personDraft) => {
+        expect(Object.isFrozen((person as Record<symbol, unknown>)[internals])).toBe(true);
+        expect(Object.isFrozen((personDraft as Record<symbol, unknown>)[internals])).toBe(true);
+      });
+
+    bdd
+      .given('an initial object with the internals symbol', () => ({ [internals]: { draft: () => ({}) } }))
+
+      .when('a committable object is created with the initial object', initial => () => createCommittable2(initial))
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
+  },
+  facility
+);
+
+// Loading another copy of the module, similar to loading 2 versions of the package.
+const anotherCopy: typeof import('./Committable2.ts') = await import(
+  new URL('./Committable2.ts?another-copy', import.meta.url).href
+);
+
+scenario(
+  'Committable2 with multiple copies of the module',
+  bdd => {
+    bdd
+      .given('a person created by another copy of the module', () => ({
+        person: anotherCopy.createCommittable2<Person>({ age: 0, name: 'John' })
+      }))
+
+      .when('draft(), and commit() of this copy are called', ({ person }) => {
+        const personDraft = draft(person);
+
+        personDraft.name = 'Jane';
+
+        return commit(personDraft);
+      })
+
+      .then('another copy should be a different module instance', () => {
+        expect(anotherCopy.createCommittable2).not.toBe(createCommittable2);
+        expect(anotherCopy.draft).not.toBe(draft);
+      })
+      .and('should return the committable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should commit the changes', ({ person }) => expect(person.name).toBe('Jane'))
+
+      .when('draft() of this copy and rollback() of another copy are called', ({ person }) => {
+        const personDraft = draft(person);
+
+        personDraft.name = 'Joe';
+
+        return anotherCopy.rollback(personDraft);
+      })
+
+      .then('should rollback the changes', ({ person }) => expect(person.name).toBe('Jane'));
+  },
+  facility
+);

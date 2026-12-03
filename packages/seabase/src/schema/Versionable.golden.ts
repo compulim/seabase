@@ -1,7 +1,7 @@
-import * as NodeTest from 'node:test';
 import { scenario } from '@testduet/given-when-then';
-import { Versionable } from './Versionable.ts';
 import assert from 'node:assert';
+import * as NodeTest from 'node:test';
+import { Versionable } from './Versionable.ts';
 
 scenario(
   'Golden stories',

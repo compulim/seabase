@@ -1,3 +1,3 @@
-import { Versionable, type Amendment } from './schema/Versionable.ts';
+import { Versionable, type Draft } from './schema/Versionable.ts';
 
-export { Versionable, type Amendment };
+export { Versionable, type Draft };

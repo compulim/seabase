@@ -1,4 +1,4 @@
-type Amendment<T> = T & {
+type Draft<T> = T & {
   /** Commits all changes in the overlay to the committed version and returns the committed object. */
   commit(): T;
   /** Discards all changes in the overlay and returns the committed object. */
@@ -8,11 +8,11 @@ type Amendment<T> = T & {
 type VersionableState = {
   /** Custom properties (properties outside of declared members) of the committed version. */
   readonly customProperties: Map<string | symbol, unknown>;
-  /** Keys deleted in the amending version. */
+  /** Keys deleted in the drafting version. */
   readonly deletions: Set<string | symbol>;
-  amendment: object | undefined;
-  amending: boolean;
-  /** Changes made in the amending version. */
+  draft: object | undefined;
+  drafting: boolean;
+  /** Changes made in the drafting version. */
   readonly overlay: Map<string | symbol, unknown>;
   readonly proxy: object;
   readonly target: object;
@@ -35,8 +35,8 @@ const DANGEROUS_KEYS: ReadonlySet<string | symbol> = Object.freeze(
 );
 
 function assertNotProtected(key: string | symbol): void {
-  if (key === 'amend') {
-    throw new TypeError('amend() cannot be modified.');
+  if (key === 'draft') {
+    throw new TypeError('draft() cannot be modified.');
   } else if (DANGEROUS_KEYS.has(key)) {
     throw new TypeError(`Cannot modify property ${JSON.stringify(String(key))}.`);
   }
@@ -85,32 +85,32 @@ function getOwnPropertyDescriptorCommitted(
   return undefined;
 }
 
-function assertNotAmending(state: VersionableState, action: string): void {
-  if (state.amending) {
+function assertNotDrafting(state: VersionableState, action: string): void {
+  if (state.drafting) {
     throw new TypeError(
-      `Cannot ${action} on a versionable object while it is being amended, use the amendment returned by amend() instead.`
+      `Cannot ${action} on a versionable object while it is being drafted, use the draft returned by draft() instead.`
     );
   }
 }
 
-function assertAmending(state: VersionableState): void {
-  if (!state.amending) {
-    throw new TypeError('The amendment can only be used between amend() and commit()/rollback().');
+function assertDrafting(state: VersionableState): void {
+  if (!state.drafting) {
+    throw new TypeError('The draft can only be used between draft() and commit()/rollback().');
   }
 }
 
 function rollback(state: VersionableState): object {
-  assertAmending(state);
+  assertDrafting(state);
 
   state.deletions.clear();
   state.overlay.clear();
-  state.amending = false;
+  state.drafting = false;
 
   return state.proxy;
 }
 
 function commit(state: VersionableState): object {
-  assertAmending(state);
+  assertDrafting(state);
 
   const { customProperties, deletions, overlay, target } = state;
 
@@ -133,19 +133,19 @@ function commit(state: VersionableState): object {
   return rollback(state);
 }
 
-function createAmendment(state: VersionableState): object {
+function createDraft(state: VersionableState): object {
   const { customProperties, deletions, overlay, target } = state;
   const commitFn = () => commit(state);
   const rollbackFn = () => rollback(state);
 
-  // The amendment is backed by an empty object, all reads and writes are routed to the overlay or the committed version.
+  // The draft is backed by an empty object, all reads and writes are routed to the overlay or the committed version.
   return new Proxy(Object.create(null), {
     defineProperty(_, key, descriptor) {
-      assertAmending(state);
+      assertDrafting(state);
       assertNotProtected(key);
 
       if ('get' in descriptor || 'set' in descriptor) {
-        throw new TypeError('Accessor property cannot be defined on an amendment.');
+        throw new TypeError('Accessor property cannot be defined on a draft.');
       }
 
       deletions.delete(key);
@@ -154,7 +154,7 @@ function createAmendment(state: VersionableState): object {
       return true;
     },
     deleteProperty(_, key) {
-      assertAmending(state);
+      assertDrafting(state);
       assertNotProtected(key);
 
       overlay.delete(key);
@@ -163,7 +163,7 @@ function createAmendment(state: VersionableState): object {
       return true;
     },
     get(_, key, receiver) {
-      assertAmending(state);
+      assertDrafting(state);
 
       if (key === 'commit') {
         return commitFn;
@@ -174,14 +174,14 @@ function createAmendment(state: VersionableState): object {
       } else if (overlay.has(key)) {
         return overlay.get(key);
       } else if (Reflect.has(target, key)) {
-        // Getters will be called with the amendment as "this", so they will see dirty values.
+        // Getters will be called with the draft as "this", so they will see dirty values.
         return Reflect.get(target, key, receiver);
       }
 
       return customProperties.get(key);
     },
     getOwnPropertyDescriptor(_, key) {
-      assertAmending(state);
+      assertDrafting(state);
 
       if (deletions.has(key)) {
         return undefined;
@@ -198,7 +198,7 @@ function createAmendment(state: VersionableState): object {
       return Reflect.getPrototypeOf(target);
     },
     has(_, key) {
-      assertAmending(state);
+      assertDrafting(state);
 
       if (key === 'commit' || key === 'rollback' || overlay.has(key)) {
         return true;
@@ -209,7 +209,7 @@ function createAmendment(state: VersionableState): object {
       return Reflect.has(target, key) || customProperties.has(key);
     },
     ownKeys() {
-      assertAmending(state);
+      assertDrafting(state);
 
       const keys = new Set(ownKeysCommitted(state).filter(key => !deletions.has(key)));
 
@@ -223,7 +223,7 @@ function createAmendment(state: VersionableState): object {
       return false;
     },
     set(_, key, value, receiver) {
-      assertAmending(state);
+      assertDrafting(state);
       assertNotProtected(key);
 
       const descriptor = deletions.has(key)
@@ -238,7 +238,7 @@ function createAmendment(state: VersionableState): object {
             return false;
           }
 
-          // Setters will be called with the amendment as "this", so they will write to the overlay.
+          // Setters will be called with the draft as "this", so they will write to the overlay.
           descriptor.set.call(receiver, value);
 
           return true;
@@ -253,49 +253,49 @@ function createAmendment(state: VersionableState): object {
       return true;
     },
     setPrototypeOf() {
-      throw new TypeError('Cannot modify prototype of an amendment.');
+      throw new TypeError('Cannot modify prototype of a draft.');
     }
   });
 }
 
 /**
- * Versionable object with 2 versions: committed and amending.
+ * Versionable object with 2 versions: committed and drafting.
  *
  * - Reading from the versionable object always returns the committed version (clean read).
- * - `amend()` returns an amendment, changes made to it are saved to an overlay and are only visible through the
- *   amendment (dirty read). The versionable object is not cloned.
+ * - `draft()` returns a draft, changes made to it are saved to an overlay and are only visible through the
+ *   draft (dirty read). The versionable object is not cloned.
  * - `commit()` applies the overlay to the committed version, every existing reference to the versionable object will
  *   see the changes. It returns the versionable object.
  * - `rollback()` discards the overlay and returns the versionable object.
  * - Properties outside of declared members (custom properties) are saved in a hash map.
- * - While amending, the versionable object is read-only.
- * - `amend()` cannot be modified, overridden, or deleted.
+ * - While drafting, the versionable object is read-only.
+ * - `draft()` cannot be modified, overridden, or deleted.
  * - Dangerous names (e.g. `__proto__`, `constructor`, `prototype`) cannot be set, defined, or deleted, and the
  *   prototype cannot be changed.
  *
  * Limitations:
  *
  * - Changes are shallow, nested objects are not versioned.
- * - Private members (`#member`) are not accessible through the amendment.
+ * - Private members (`#member`) are not accessible through the draft.
  */
 class Versionable {
   static {
-    Object.defineProperty(this.prototype, 'amend', { configurable: false, writable: false });
+    Object.defineProperty(this.prototype, 'draft', { configurable: false, writable: false });
   }
 
   readonly #state: VersionableState;
 
   constructor() {
-    if (Reflect.get(this, 'amend') !== Versionable.prototype.amend) {
-      throw new TypeError('amend() cannot be overridden.');
+    if (Reflect.get(this, 'draft') !== Versionable.prototype.draft) {
+      throw new TypeError('draft() cannot be overridden.');
     }
 
     const customProperties = new Map<string | symbol, unknown>();
-    const amend = () => this.amend();
+    const draft = () => this.draft();
     const proxy: Versionable = new Proxy(this, {
       defineProperty(target, key, descriptor) {
         assertNotProtected(key);
-        assertNotAmending(state, 'define property');
+        assertNotDrafting(state, 'define property');
 
         customProperties.delete(key);
 
@@ -303,7 +303,7 @@ class Versionable {
       },
       deleteProperty(target, key) {
         assertNotProtected(key);
-        assertNotAmending(state, 'delete property');
+        assertNotDrafting(state, 'delete property');
 
         if (Object.prototype.hasOwnProperty.call(target, key)) {
           return Reflect.deleteProperty(target, key);
@@ -314,9 +314,9 @@ class Versionable {
         return true;
       },
       get(target, key, receiver) {
-        if (key === 'amend') {
-          // "this" in prototype methods is the proxy, which does not have private members, route amend() to the target.
-          return amend;
+        if (key === 'draft') {
+          // "this" in prototype methods is the proxy, which does not have private members, route draft() to the target.
+          return draft;
         }
 
         return Reflect.has(target, key) ? Reflect.get(target, key, receiver) : customProperties.get(key);
@@ -332,7 +332,7 @@ class Versionable {
       },
       set(target, key, value, receiver) {
         assertNotProtected(key);
-        assertNotAmending(state, 'set property');
+        assertNotDrafting(state, 'set property');
 
         if (Reflect.has(target, key)) {
           return Reflect.set(target, key, value, receiver);
@@ -350,8 +350,8 @@ class Versionable {
     const state: VersionableState = (this.#state = {
       customProperties,
       deletions: new Set(),
-      amendment: undefined,
-      amending: false,
+      draft: undefined,
+      drafting: false,
       overlay: new Map(),
       proxy,
       target: this
@@ -361,26 +361,26 @@ class Versionable {
   }
 
   /**
-   * Starts amending and returns an amendment.
+   * Starts drafting and returns a draft.
    *
-   * Changes made to the amendment are saved to an overlay until `commit()` or `rollback()` is called.
+   * Changes made to the draft are saved to an overlay until `commit()` or `rollback()` is called.
    */
-  amend(): Amendment<this> {
+  draft(): Draft<this> {
     if (!(#state in this)) {
-      throw new TypeError('amend() must be called on a versionable object.');
+      throw new TypeError('draft() must be called on a versionable object.');
     }
 
     const state = this.#state;
 
-    if (state.amending) {
-      throw new TypeError('The versionable object is already being amended.');
+    if (state.drafting) {
+      throw new TypeError('The versionable object is already being drafted.');
     }
 
-    state.amending = true;
+    state.drafting = true;
 
-    // The amendment is reused across amendments to avoid creating a new object every time.
-    return (state.amendment ||= createAmendment(state)) as Amendment<this>;
+    // The draft is reused across drafts to avoid creating a new object every time.
+    return (state.draft ||= createDraft(state)) as Draft<this>;
   }
 }
 
-export { Versionable, type Amendment };
+export { Versionable, type Draft };

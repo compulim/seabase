@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { Versionable, type Amendment } from './Versionable.ts';
+import { Versionable, type Draft } from './Versionable.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
 
@@ -37,32 +37,30 @@ class SerializablePerson extends Person {
 type WithCustomProperties<T> = T & Record<string, unknown>;
 
 scenario(
-  'Versionable amend/commit/rollback',
+  'Versionable draft/commit/rollback',
   bdd => {
-    const amending = bdd
+    const drafting = bdd
       .given('a Person named John', () => ({ person: new Person('John') }))
 
-      .when('amend() is called and changes are made to the amendment', ({ person }) => {
-        const amendment = person.amend();
+      .when('draft() is called and changes are made to the draft', ({ person }) => {
+        const draft = person.draft();
 
-        amendment.name = 'Jane';
-        amendment.birthday();
+        draft.name = 'Jane';
+        draft.birthday();
 
-        return amendment;
+        return draft;
       })
 
       .then('the versionable object should be an instance of Person', ({ person }) => {
         expect(person).toBeInstanceOf(Person);
         expect(person).toBeInstanceOf(Versionable);
       })
-      .and('the amendment should be an instance of Person', (_, amendment) => expect(amendment).toBeInstanceOf(Person))
-      .and('should dirty read on the amendment', (_, amendment) => {
-        expect(amendment.name).toBe('Jane');
-        expect(amendment.age).toBe(1);
+      .and('the draft should be an instance of Person', (_, draft) => expect(draft).toBeInstanceOf(Person))
+      .and('should dirty read on the draft', (_, draft) => {
+        expect(draft.name).toBe('Jane');
+        expect(draft.age).toBe(1);
       })
-      .and('getters should dirty read on the amendment', (_, amendment) =>
-        expect(amendment.greeting).toBe('Hello, Jane.')
-      )
+      .and('getters should dirty read on the draft', (_, draft) => expect(draft.greeting).toBe('Hello, Jane.'))
       .and('should clean read on the versionable object', ({ person }) => {
         expect(person.name).toBe('John');
         expect(person.age).toBe(0);
@@ -74,29 +72,27 @@ scenario(
         }).toThrow(TypeError);
         expect(() => person.birthday()).toThrow(TypeError);
       })
-      .and('calling amend() again should throw', ({ person }) => expect(() => person.amend()).toThrow(TypeError))
-      .and('calling amend() on the amendment should throw', (_, amendment) =>
-        expect(() => amendment.amend()).toThrow(TypeError)
-      )
-      .and('should enumerate changes on the amendment', (_, amendment) =>
-        expect({ ...amendment }).toEqual({ age: 1, name: 'Jane' })
+      .and('calling draft() again should throw', ({ person }) => expect(() => person.draft()).toThrow(TypeError))
+      .and('calling draft() on the draft should throw', (_, draft) => expect(() => draft.draft()).toThrow(TypeError))
+      .and('should enumerate changes on the draft', (_, draft) =>
+        expect({ ...draft }).toEqual({ age: 1, name: 'Jane' })
       )
       .and('should enumerate committed values on the versionable object', ({ person }) =>
         expect({ ...person }).toEqual({ age: 0, name: 'John' })
       );
 
-    amending
-      .when('a setter is called on the amendment', (_, amendment) => {
-        amendment.nickname = 'JJ';
+    drafting
+      .when('a setter is called on the draft', (_, draft) => {
+        draft.nickname = 'JJ';
 
-        return amendment;
+        return draft;
       })
 
-      .then('should save changes from the setter to the overlay', (_, amendment) => expect(amendment.name).toBe('JJ'))
+      .then('should save changes from the setter to the overlay', (_, draft) => expect(draft.name).toBe('JJ'))
       .and('should clean read on the versionable object', ({ person }) => expect(person.name).toBe('John'));
 
-    amending
-      .when('commit() is called', (_, amendment) => ({ amendment, result: amendment.commit() }))
+    drafting
+      .when('commit() is called', (_, draft) => ({ draft, result: draft.commit() }))
 
       .then('should return the versionable object', ({ person }, { result }) => expect(result).toBe(person))
       .and('should apply changes to the versionable object', ({ person }) => {
@@ -104,23 +100,23 @@ scenario(
         expect(person.age).toBe(1);
         expect(person.greeting).toBe('Hello, Jane.');
       })
-      .and('the amendment should not be usable', (_, { amendment }) => {
-        expect(() => amendment.name).toThrow(TypeError);
+      .and('the draft should not be usable', (_, { draft }) => {
+        expect(() => draft.name).toThrow(TypeError);
         expect(() => {
-          amendment.name = 'Joe';
+          draft.name = 'Joe';
         }).toThrow(TypeError);
       })
 
-      .when('amend() is called again', ({ person }, { amendment }) => ({ amendment, nextAmendment: person.amend() }))
+      .when('draft() is called again', ({ person }, { draft }) => ({ draft, nextDraft: person.draft() }))
 
-      .then('should reuse the amendment', (_, { amendment, nextAmendment }) => expect(nextAmendment).toBe(amendment))
-      .and('should read committed values', (_, { nextAmendment }) => {
-        expect(nextAmendment.name).toBe('Jane');
-        expect(nextAmendment.age).toBe(1);
+      .then('should reuse the draft', (_, { draft, nextDraft }) => expect(nextDraft).toBe(draft))
+      .and('should read committed values', (_, { nextDraft }) => {
+        expect(nextDraft.name).toBe('Jane');
+        expect(nextDraft.age).toBe(1);
       });
 
-    amending
-      .when('rollback() is called', (_, amendment) => amendment.rollback())
+    drafting
+      .when('rollback() is called', (_, draft) => draft.rollback())
 
       .then('should return the versionable object', ({ person }, result) => expect(result).toBe(person))
       .and('should not apply changes to the versionable object', ({ person }) => {
@@ -128,11 +124,11 @@ scenario(
         expect(person.age).toBe(0);
       })
 
-      .when('amend() is called again', ({ person }) => person.amend())
+      .when('draft() is called again', ({ person }) => person.draft())
 
-      .then('should not have any changes', (_, amendment) => {
-        expect(amendment.name).toBe('John');
-        expect(amendment.age).toBe(0);
+      .then('should not have any changes', (_, draft) => {
+        expect(draft.name).toBe('John');
+        expect(draft.age).toBe(0);
       });
   },
   facility
@@ -144,24 +140,24 @@ scenario(
     bdd
       .given('a Person named John', () => ({ person: new Person('John') as WithCustomProperties<Person> }))
 
-      .when('a custom property is set on the amendment', ({ person }) => {
-        const amendment = person.amend() as WithCustomProperties<Amendment<Person>>;
+      .when('a custom property is set on the draft', ({ person }) => {
+        const draft = person.draft() as WithCustomProperties<Draft<Person>>;
 
-        amendment['hobby'] = 'chess';
+        draft['hobby'] = 'chess';
 
-        return amendment;
+        return draft;
       })
 
-      .then('should dirty read on the amendment', (_, amendment) => {
-        expect(amendment['hobby']).toBe('chess');
-        expect('hobby' in amendment).toBe(true);
+      .then('should dirty read on the draft', (_, draft) => {
+        expect(draft['hobby']).toBe('chess');
+        expect('hobby' in draft).toBe(true);
       })
       .and('should clean read on the versionable object', ({ person }) => {
         expect(person['hobby']).toBeUndefined();
         expect('hobby' in person).toBe(false);
       })
 
-      .when('commit() is called', (_, amendment) => amendment.commit())
+      .when('commit() is called', (_, draft) => draft.commit())
 
       .then('should apply the custom property to the versionable object', ({ person }) => {
         expect(person['hobby']).toBe('chess');
@@ -174,21 +170,21 @@ scenario(
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, hobby: 'chess', name: 'John' })
       )
 
-      .when('the custom property is deleted on the amendment', ({ person }) => {
-        const amendment = person.amend() as WithCustomProperties<Amendment<Person>>;
+      .when('the custom property is deleted on the draft', ({ person }) => {
+        const draft = person.draft() as WithCustomProperties<Draft<Person>>;
 
-        delete amendment['hobby'];
+        delete draft['hobby'];
 
-        return amendment;
+        return draft;
       })
 
-      .then('should be deleted on the amendment', (_, amendment) => {
-        expect(amendment['hobby']).toBeUndefined();
-        expect('hobby' in amendment).toBe(false);
+      .then('should be deleted on the draft', (_, draft) => {
+        expect(draft['hobby']).toBeUndefined();
+        expect('hobby' in draft).toBe(false);
       })
       .and('should not be deleted on the versionable object', ({ person }) => expect(person['hobby']).toBe('chess'))
 
-      .when('commit() is called', (_, amendment) => amendment.commit())
+      .when('commit() is called', (_, draft) => draft.commit())
 
       .then('should be deleted on the versionable object', ({ person }) => {
         expect(person['hobby']).toBeUndefined();
@@ -204,18 +200,18 @@ scenario(
     bdd
       .given('a Person named John', () => ({ person: new Person('John') }))
 
-      .when('a declared member is deleted on the amendment', ({ person }) => {
-        const amendment = person.amend() as Partial<Amendment<Person>> & Pick<Amendment<Person>, 'commit'>;
+      .when('a declared member is deleted on the draft', ({ person }) => {
+        const draft = person.draft() as Partial<Draft<Person>> & Pick<Draft<Person>, 'commit'>;
 
-        delete amendment.age;
+        delete draft.age;
 
-        return amendment;
+        return draft;
       })
 
-      .then('should be deleted on the amendment', (_, amendment) => expect(amendment.age).toBeUndefined())
+      .then('should be deleted on the draft', (_, draft) => expect(draft.age).toBeUndefined())
       .and('should not be deleted on the versionable object', ({ person }) => expect(person.age).toBe(0))
 
-      .when('commit() is called', (_, amendment) => amendment.commit())
+      .when('commit() is called', (_, draft) => draft.commit())
 
       .then('should be deleted on the versionable object', ({ person }) => expect('age' in person).toBe(false));
   },
@@ -230,13 +226,13 @@ scenario(
         person: new SerializablePerson('John') as WithCustomProperties<SerializablePerson>
       }))
 
-      .when('amend() is called and changes are made to the amendment', ({ person }) => {
-        const amendment = person.amend() as WithCustomProperties<Amendment<SerializablePerson>>;
+      .when('draft() is called and changes are made to the draft', ({ person }) => {
+        const draft = person.draft() as WithCustomProperties<Draft<SerializablePerson>>;
 
-        amendment.name = 'Jane';
-        amendment['hobby'] = 'chess';
+        draft.name = 'Jane';
+        draft['hobby'] = 'chess';
 
-        return amendment;
+        return draft;
       })
 
       .then('toJSON() on the versionable object should return committed values', ({ person }) =>
@@ -245,8 +241,8 @@ scenario(
       .and('JSON.parse(JSON.stringify()) on the versionable object should equal toJSON()', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual(person.toJSON())
       )
-      .and('toJSON() on the amendment should return dirty values', (_, amendment) =>
-        expect(amendment.toJSON()).toEqual({
+      .and('toJSON() on the draft should return dirty values', (_, draft) =>
+        expect(draft.toJSON()).toEqual({
           age: 0,
           greeting: 'Hello, Jane.',
           hobby: 'chess',
@@ -254,11 +250,11 @@ scenario(
           type: 'person'
         })
       )
-      .and('JSON.parse(JSON.stringify()) on the amendment should equal toJSON()', (_, amendment) =>
-        expect(JSON.parse(JSON.stringify(amendment))).toEqual(amendment.toJSON())
+      .and('JSON.parse(JSON.stringify()) on the draft should equal toJSON()', (_, draft) =>
+        expect(JSON.parse(JSON.stringify(draft))).toEqual(draft.toJSON())
       )
 
-      .when('commit() is called', (_, amendment) => amendment.commit())
+      .when('commit() is called', (_, draft) => draft.commit())
 
       .then('toJSON() on the versionable object should return committed values', ({ person }) =>
         expect(person.toJSON()).toEqual({
@@ -282,27 +278,27 @@ scenario(
     bdd
       .given('a Person named John', () => ({ person: new Person('John') as WithCustomProperties<Person> }))
 
-      .when('amend() is called and changes are made to the amendment', ({ person }) => {
-        const amendment = person.amend() as WithCustomProperties<Amendment<Person>>;
+      .when('draft() is called and changes are made to the draft', ({ person }) => {
+        const draft = person.draft() as WithCustomProperties<Draft<Person>>;
 
-        amendment.name = 'Jane';
-        amendment['hobby'] = 'chess';
+        draft.name = 'Jane';
+        draft['hobby'] = 'chess';
 
-        return amendment;
+        return draft;
       })
 
       .then('JSON.parse(JSON.stringify()) on the versionable object should return committed values', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, name: 'John' })
       )
-      .and('JSON.parse(JSON.stringify()) on the amendment should return dirty values', (_, amendment) =>
-        expect(JSON.parse(JSON.stringify(amendment))).toEqual({ age: 0, hobby: 'chess', name: 'Jane' })
+      .and('JSON.parse(JSON.stringify()) on the draft should return dirty values', (_, draft) =>
+        expect(JSON.parse(JSON.stringify(draft))).toEqual({ age: 0, hobby: 'chess', name: 'Jane' })
       )
-      .and('JSON.parse(JSON.stringify()) should equal spreading own properties', ({ person }, amendment) => {
+      .and('JSON.parse(JSON.stringify()) should equal spreading own properties', ({ person }, draft) => {
         expect(JSON.parse(JSON.stringify(person))).toEqual({ ...person });
-        expect(JSON.parse(JSON.stringify(amendment))).toEqual({ ...amendment });
+        expect(JSON.parse(JSON.stringify(draft))).toEqual({ ...draft });
       })
 
-      .when('commit() is called', (_, amendment) => amendment.commit())
+      .when('commit() is called', (_, draft) => draft.commit())
 
       .then('JSON.parse(JSON.stringify()) on the versionable object should return committed values', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, hobby: 'chess', name: 'Jane' })
@@ -312,65 +308,65 @@ scenario(
 );
 
 scenario(
-  'Versionable.amend() cannot be modified',
+  'Versionable.draft() cannot be modified',
   bdd => {
     bdd
       .given('a Person named John', () => ({ person: new Person('John') }))
 
       .when.oneOf<() => void>([
         [
-          'assigning amend on the versionable object',
+          'assigning draft on the versionable object',
           ({ person }) =>
             () => {
-              person.amend = () => person.amend();
+              person.draft = () => person.draft();
             }
         ],
         [
-          'defining amend on the versionable object',
+          'defining draft on the versionable object',
           ({ person }) =>
             () =>
-              Object.defineProperty(person, 'amend', { value: () => person.amend() })
+              Object.defineProperty(person, 'draft', { value: () => person.draft() })
         ],
         [
-          'deleting amend on the versionable object',
+          'deleting draft on the versionable object',
           ({ person }) =>
             () =>
-              delete (person as Partial<Person>).amend
+              delete (person as Partial<Person>).draft
         ],
         [
-          'assigning amend on the amendment',
+          'assigning draft on the draft',
           ({ person }) =>
             () => {
-              const amendment = person.amend();
+              const draft = person.draft();
 
               try {
-                (amendment as { amend: unknown }).amend = undefined;
+                (draft as { draft: unknown }).draft = undefined;
               } finally {
-                amendment.rollback();
+                draft.rollback();
               }
             }
         ],
         [
-          'assigning Versionable.prototype.amend',
+          'assigning Versionable.prototype.draft',
           () => () => {
-            Versionable.prototype.amend = function () {
-              return this.amend();
+            Versionable.prototype.draft = function () {
+              return this.draft();
             };
           }
         ]
       ])
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
-      .and('amend() should still work', ({ person }) => expect(person.amend().rollback()).toBe(person));
+      .and('draft() should still work', ({ person }) => expect(person.draft().rollback()).toBe(person));
 
     bdd.given
       .oneOf<() => Versionable>([
         [
-          'a subclass overriding amend()',
+          'a subclass overriding draft()',
           () => {
             class Overridden extends Versionable {
-              override amend(): Amendment<this> {
-                return super.amend();
+              override draft(): Draft<this> {
+                return super.draft();
               }
             }
 
@@ -378,11 +374,11 @@ scenario(
           }
         ],
         [
-          'a subclass declaring amend as a field',
+          'a subclass declaring draft as a field',
           () => {
             class Overridden extends Versionable {
               // @ts-expect-error: overriding method with a property.
-              amend = (() => undefined) as unknown as Versionable['amend'];
+              draft = (() => undefined) as unknown as Versionable['draft'];
             }
 
             return () => new Overridden();
@@ -427,41 +423,41 @@ scenario(
               delete (person as WithCustomProperties<Person>)[key]
         ],
         [
-          'setting it on the amendment',
+          'setting it on the draft',
           ({ key, person }) =>
             () => {
-              const amendment = person.amend();
+              const draft = person.draft();
 
               try {
-                (amendment as WithCustomProperties<Amendment<Person>>)[key] = {};
+                (draft as WithCustomProperties<Draft<Person>>)[key] = {};
               } finally {
-                amendment.rollback();
+                draft.rollback();
               }
             }
         ],
         [
-          'defining it on the amendment',
+          'defining it on the draft',
           ({ key, person }) =>
             () => {
-              const amendment = person.amend();
+              const draft = person.draft();
 
               try {
-                Object.defineProperty(amendment, key, { value: {} });
+                Object.defineProperty(draft, key, { value: {} });
               } finally {
-                amendment.rollback();
+                draft.rollback();
               }
             }
         ],
         [
-          'deleting it on the amendment',
+          'deleting it on the draft',
           ({ key, person }) =>
             () => {
-              const amendment = person.amend();
+              const draft = person.draft();
 
               try {
-                delete (amendment as WithCustomProperties<Amendment<Person>>)[key];
+                delete (draft as WithCustomProperties<Draft<Person>>)[key];
               } finally {
-                amendment.rollback();
+                draft.rollback();
               }
             }
         ]
@@ -488,15 +484,15 @@ scenario(
               Object.setPrototypeOf(person, {})
         ],
         [
-          'Object.setPrototypeOf() is called on the amendment',
+          'Object.setPrototypeOf() is called on the draft',
           ({ person }) =>
             () => {
-              const amendment = person.amend();
+              const draft = person.draft();
 
               try {
-                Object.setPrototypeOf(amendment, {});
+                Object.setPrototypeOf(draft, {});
               } finally {
-                amendment.rollback();
+                draft.rollback();
               }
             }
         ]

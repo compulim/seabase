@@ -538,3 +538,91 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Versionable with commit and rollback',
+  bdd => {
+    bdd.given
+      .oneOf<{ key: 'commit' | 'rollback'; person: WithCustomProperties<Person> }>(
+        (['commit', 'rollback'] as const).map(
+          key =>
+            [
+              `a Person and the key ${JSON.stringify(key)}`,
+              () => ({ key, person: new Person('John') as WithCustomProperties<Person> })
+            ] as const
+        )
+      )
+
+      .when.oneOf<() => unknown>([
+        [
+          'setting it on the versionable object',
+          ({ key, person }) =>
+            () =>
+              (person[key] = () => person)
+        ],
+        [
+          'defining it on the versionable object',
+          ({ key, person }) =>
+            () =>
+              Object.defineProperty(person, key, { value: () => person })
+        ],
+        [
+          'deleting it on the versionable object',
+          ({ key, person }) =>
+            () =>
+              delete person[key]
+        ]
+      ])
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('getting it should return undefined', ({ key, person }) => expect(person[key]).toBeUndefined())
+      .and('should not be in the versionable object', ({ key, person }) => expect(key in person).toBe(false))
+      .and('should not be enumerable on the versionable object', ({ key, person }) => {
+        expect(Object.keys(person)).not.toContain(key);
+        expect(Reflect.ownKeys(person)).not.toContain(key);
+        expect(Object.getOwnPropertyDescriptor(person, key)).toBeUndefined();
+        expect(JSON.parse(JSON.stringify(person))).not.toHaveProperty(key);
+      })
+      .and('should not be enumerable on the draft', ({ key, person }) => {
+        const draft = person.draft();
+
+        try {
+          expect(Object.keys(draft)).not.toContain(key);
+          expect(Reflect.ownKeys(draft)).not.toContain(key);
+          expect({ ...draft }).not.toHaveProperty(key);
+          expect(JSON.parse(JSON.stringify(draft))).not.toHaveProperty(key);
+        } finally {
+          draft.rollback();
+        }
+      });
+
+    bdd.given
+      .oneOf<() => Versionable>([
+        [
+          'a subclass declaring commit()',
+          () => {
+            class WithCommit extends Versionable {
+              commit(): void {}
+            }
+
+            return () => new WithCommit();
+          }
+        ],
+        [
+          'a subclass declaring rollback as a field',
+          () => {
+            class WithRollback extends Versionable {
+              rollback = () => undefined;
+            }
+
+            return () => new WithRollback();
+          }
+        ]
+      ])
+
+      .when('constructed', construct => () => construct())
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
+  },
+  facility
+);

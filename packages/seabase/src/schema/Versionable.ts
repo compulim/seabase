@@ -42,8 +42,12 @@ function assertNotProtected(key: string | symbol): void {
   }
 }
 
+function isDraftMethod(key: string | symbol): key is 'commit' | 'rollback' {
+  return key === 'commit' || key === 'rollback';
+}
+
 function assertNotDraftMethod(key: string | symbol): void {
-  if (key === 'commit' || key === 'rollback') {
+  if (isDraftMethod(key)) {
     throw new TypeError(`${key}() cannot be modified.`);
   }
 }
@@ -279,6 +283,8 @@ function createDraft(state: VersionableState): object {
  * - Properties outside of declared members (custom properties) are saved in a hash map.
  * - While drafting, the versionable object is read-only.
  * - `draft()`, and `commit()`/`rollback()` of the draft, cannot be modified, overridden, or deleted.
+ * - `commit` and `rollback` are reserved for the draft: they cannot be set on the versionable object, and reading them
+ *   from the versionable object returns `undefined`.
  * - Dangerous names (e.g. `__proto__`, `constructor`, `prototype`) cannot be set, defined, or deleted, and the
  *   prototype cannot be changed.
  *
@@ -297,6 +303,8 @@ class Versionable {
   constructor() {
     if (Reflect.get(this, 'draft') !== Versionable.prototype.draft) {
       throw new TypeError('draft() cannot be overridden.');
+    } else if ('commit' in this || 'rollback' in this) {
+      throw new TypeError('commit() and rollback() are reserved for the draft and cannot be declared.');
     }
 
     const customProperties = new Map<string | symbol, unknown>();
@@ -304,6 +312,7 @@ class Versionable {
     const proxy: Versionable = new Proxy(this, {
       defineProperty(target, key, descriptor) {
         assertNotProtected(key);
+        assertNotDraftMethod(key);
         assertNotDrafting(state, 'define property');
 
         customProperties.delete(key);
@@ -312,6 +321,7 @@ class Versionable {
       },
       deleteProperty(target, key) {
         assertNotProtected(key);
+        assertNotDraftMethod(key);
         assertNotDrafting(state, 'delete property');
 
         if (Object.prototype.hasOwnProperty.call(target, key)) {
@@ -326,21 +336,25 @@ class Versionable {
         if (key === 'draft') {
           // "this" in prototype methods is the proxy, which does not have private members, route draft() to the target.
           return draft;
+        } else if (isDraftMethod(key)) {
+          // commit() and rollback() are only available on the draft.
+          return undefined;
         }
 
         return Reflect.has(target, key) ? Reflect.get(target, key, receiver) : customProperties.get(key);
       },
       getOwnPropertyDescriptor(_, key) {
-        return getOwnPropertyDescriptorCommitted(state, key);
+        return isDraftMethod(key) ? undefined : getOwnPropertyDescriptorCommitted(state, key);
       },
       has(target, key) {
-        return Reflect.has(target, key) || customProperties.has(key);
+        return !isDraftMethod(key) && (Reflect.has(target, key) || customProperties.has(key));
       },
       ownKeys() {
-        return ownKeysCommitted(state);
+        return ownKeysCommitted(state).filter(key => !isDraftMethod(key));
       },
       set(target, key, value, receiver) {
         assertNotProtected(key);
+        assertNotDraftMethod(key);
         assertNotDrafting(state, 'set property');
 
         if (Reflect.has(target, key)) {

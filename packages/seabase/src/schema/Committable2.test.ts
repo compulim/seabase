@@ -9,6 +9,10 @@ type Person = { age: number; hobby?: string; name: string };
 
 type WithCustomProperties<T> = T & Record<string, unknown>;
 
+type Key = string | symbol;
+
+const symbolKey = Symbol('symbol key');
+
 scenario(
   'Committable2 draft/commit/rollback',
   bdd => {
@@ -190,6 +194,32 @@ scenario(
       })
 
       .then('should keep the new value', ({ person }) => expect(person.name).toBe('Jane'));
+
+    bdd
+      .given('a committable object with string keys', () => ({
+        committable: createCommittable2<Record<Key, unknown>>({ name: 'John', 2: 'two' })
+      }))
+
+      .when('integer-like, string and symbol keys are added on the draft', ({ committable }) => {
+        const committableDraft = draft(committable);
+
+        committableDraft[symbolKey] = 'symbol';
+        committableDraft['hobby'] = 'chess';
+        committableDraft['10'] = 'ten';
+        committableDraft['0'] = 'first';
+
+        return { committableDraft, draftKeys: Reflect.ownKeys(committableDraft) };
+      })
+
+      .then('should enumerate the draft in the same order as an ordinary object', (_, { draftKeys }) =>
+        expect(draftKeys).toEqual(['0', '2', '10', 'name', 'hobby', symbolKey])
+      )
+      .and('should enumerate in the same order after commit', (_, { committableDraft, draftKeys }) => {
+        const committable = commit(committableDraft);
+
+        expect(Reflect.ownKeys(committable)).toEqual(draftKeys);
+        expect(JSON.stringify(committable)).toBe('{"0":"first","2":"two","10":"ten","name":"John","hobby":"chess"}');
+      });
 
     bdd
       .given('a person with a property of value undefined', () => ({

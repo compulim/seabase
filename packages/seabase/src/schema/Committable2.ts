@@ -164,12 +164,27 @@ function createDraft(state: CommittableState): object {
       }
 
       const draftKeys = keys.filter(key => overlay.get(key) !== DELETED);
+      let hasNewKey = false;
 
       for (const [key, value] of overlay) {
-        value === DELETED || key in target || draftKeys.push(key);
+        if (value !== DELETED && !(key in target)) {
+          draftKeys.push(key);
+          hasNewKey = true;
+        }
       }
 
-      return draftKeys;
+      if (!hasNewKey) {
+        return draftKeys;
+      }
+
+      // Let the engine order the keys (integer-like keys first, then strings, then symbols) so the draft enumerates in the same order as after commit.
+      const ordered: Record<Key, true> = Object.create(null);
+
+      for (const key of draftKeys) {
+        ordered[key] = true;
+      }
+
+      return Reflect.ownKeys(ordered);
     },
     preventExtensions() {
       throw new TypeError('Cannot prevent extensions on a draft.');

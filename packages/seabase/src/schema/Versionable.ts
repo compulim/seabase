@@ -18,9 +18,27 @@ type VersionableState = {
   readonly target: object;
 };
 
+/** Names which could lead to prototype pollution or tampering with the object model. */
+const DANGEROUS_KEYS: ReadonlySet<string | symbol> = Object.freeze(
+  new Set<string | symbol>([
+    '__defineGetter__',
+    '__defineSetter__',
+    '__lookupGetter__',
+    '__lookupSetter__',
+    '__proto__',
+    'constructor',
+    'hasOwnProperty',
+    'isPrototypeOf',
+    'propertyIsEnumerable',
+    'prototype'
+  ])
+);
+
 function assertNotProtected(key: string | symbol): void {
   if (key === 'amend') {
     throw new TypeError('amend() cannot be modified.');
+  } else if (DANGEROUS_KEYS.has(key)) {
+    throw new TypeError(`Cannot modify property ${JSON.stringify(String(key))}.`);
   }
 }
 
@@ -235,7 +253,7 @@ function createAmendment(state: VersionableState): object {
       return true;
     },
     setPrototypeOf() {
-      return false;
+      throw new TypeError('Cannot modify prototype of an amendment.');
     }
   });
 }
@@ -252,6 +270,8 @@ function createAmendment(state: VersionableState): object {
  * - Properties outside of declared members (custom properties) are saved in a hash map.
  * - While amending, the versionable object is read-only.
  * - `amend()` cannot be modified, overridden, or deleted.
+ * - Dangerous names (e.g. `__proto__`, `constructor`, `prototype`) cannot be set, defined, or deleted, and the
+ *   prototype cannot be changed.
  *
  * Limitations:
  *
@@ -321,6 +341,9 @@ class Versionable {
         customProperties.set(key, value);
 
         return true;
+      },
+      setPrototypeOf() {
+        throw new TypeError('Cannot modify prototype of a versionable object.');
       }
     });
 

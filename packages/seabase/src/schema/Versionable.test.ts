@@ -396,3 +396,116 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Versionable with dangerous names',
+  bdd => {
+    bdd.given
+      .oneOf<{ key: string; person: Person }>(
+        ['__proto__', 'constructor', 'prototype', 'hasOwnProperty', '__defineGetter__'].map(
+          key => [`a Person and the key ${JSON.stringify(key)}`, () => ({ key, person: new Person('John') })] as const
+        )
+      )
+
+      .when.oneOf<() => void>([
+        [
+          'setting it on the versionable object',
+          ({ key, person }) =>
+            () =>
+              ((person as WithCustomProperties<Person>)[key] = {})
+        ],
+        [
+          'defining it on the versionable object',
+          ({ key, person }) =>
+            () =>
+              Object.defineProperty(person, key, { value: {} })
+        ],
+        [
+          'deleting it on the versionable object',
+          ({ key, person }) =>
+            () =>
+              delete (person as WithCustomProperties<Person>)[key]
+        ],
+        [
+          'setting it on the amendment',
+          ({ key, person }) =>
+            () => {
+              const amendment = person.amend();
+
+              try {
+                (amendment as WithCustomProperties<Amendment<Person>>)[key] = {};
+              } finally {
+                amendment.rollback();
+              }
+            }
+        ],
+        [
+          'defining it on the amendment',
+          ({ key, person }) =>
+            () => {
+              const amendment = person.amend();
+
+              try {
+                Object.defineProperty(amendment, key, { value: {} });
+              } finally {
+                amendment.rollback();
+              }
+            }
+        ],
+        [
+          'deleting it on the amendment',
+          ({ key, person }) =>
+            () => {
+              const amendment = person.amend();
+
+              try {
+                delete (amendment as WithCustomProperties<Amendment<Person>>)[key];
+              } finally {
+                amendment.rollback();
+              }
+            }
+        ]
+      ])
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should not change the prototype', ({ person }) => {
+        expect(Object.getPrototypeOf(person)).toBe(Person.prototype);
+        expect(person.constructor).toBe(Person);
+      })
+      .and('should not pollute Object.prototype', () => {
+        expect(Object.prototype).not.toHaveProperty('name');
+        expect(Object.getPrototypeOf(Object.prototype)).toBeNull();
+      });
+
+    bdd
+      .given('a Person named John', () => ({ person: new Person('John') }))
+
+      .when.oneOf<() => void>([
+        [
+          'Object.setPrototypeOf() is called on the versionable object',
+          ({ person }) =>
+            () =>
+              Object.setPrototypeOf(person, {})
+        ],
+        [
+          'Object.setPrototypeOf() is called on the amendment',
+          ({ person }) =>
+            () => {
+              const amendment = person.amend();
+
+              try {
+                Object.setPrototypeOf(amendment, {});
+              } finally {
+                amendment.rollback();
+              }
+            }
+        ]
+      ])
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should not change the prototype', ({ person }) =>
+        expect(Object.getPrototypeOf(person)).toBe(Person.prototype)
+      );
+  },
+  facility
+);

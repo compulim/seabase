@@ -34,21 +34,16 @@ const DANGEROUS_KEYS: ReadonlySet<string | symbol> = Object.freeze(
   ])
 );
 
-function assertNotProtected(key: string | symbol): void {
-  if (key === 'draft') {
-    throw new TypeError('draft() cannot be modified.');
-  } else if (DANGEROUS_KEYS.has(key)) {
-    throw new TypeError(`Cannot modify property ${JSON.stringify(String(key))}.`);
-  }
-}
+/** Methods provided by `Versionable` and `Draft`, which cannot be modified. */
+const RESERVED_METHODS: ReadonlySet<string | symbol> = Object.freeze(new Set(['commit', 'draft', 'rollback']));
 
 function isDraftMethod(key: string | symbol): key is 'commit' | 'rollback' {
   return key === 'commit' || key === 'rollback';
 }
 
-function assertNotDraftMethod(key: string | symbol): void {
-  if (isDraftMethod(key)) {
-    throw new TypeError(`${key}() cannot be modified.`);
+function assertNotProtected(key: string | symbol): void {
+  if (RESERVED_METHODS.has(key) || DANGEROUS_KEYS.has(key)) {
+    throw new TypeError(`Cannot modify property ${JSON.stringify(String(key))}.`);
   }
 }
 
@@ -153,7 +148,6 @@ function createDraft(state: VersionableState): object {
     defineProperty(_, key, descriptor) {
       assertDrafting(state);
       assertNotProtected(key);
-      assertNotDraftMethod(key);
 
       if ('get' in descriptor || 'set' in descriptor) {
         throw new TypeError('Accessor property cannot be defined on a draft.');
@@ -167,7 +161,6 @@ function createDraft(state: VersionableState): object {
     deleteProperty(_, key) {
       assertDrafting(state);
       assertNotProtected(key);
-      assertNotDraftMethod(key);
 
       overlay.delete(key);
       hasOwnCommitted(state, key) && deletions.add(key);
@@ -237,7 +230,6 @@ function createDraft(state: VersionableState): object {
     set(_, key, value, receiver) {
       assertDrafting(state);
       assertNotProtected(key);
-      assertNotDraftMethod(key);
 
       const descriptor = deletions.has(key)
         ? findPropertyDescriptor(Reflect.getPrototypeOf(target), key)
@@ -312,7 +304,6 @@ class Versionable {
     const proxy: Versionable = new Proxy(this, {
       defineProperty(target, key, descriptor) {
         assertNotProtected(key);
-        assertNotDraftMethod(key);
         assertNotDrafting(state, 'define property');
 
         customProperties.delete(key);
@@ -321,7 +312,6 @@ class Versionable {
       },
       deleteProperty(target, key) {
         assertNotProtected(key);
-        assertNotDraftMethod(key);
         assertNotDrafting(state, 'delete property');
 
         if (Object.prototype.hasOwnProperty.call(target, key)) {
@@ -354,7 +344,6 @@ class Versionable {
       },
       set(target, key, value, receiver) {
         assertNotProtected(key);
-        assertNotDraftMethod(key);
         assertNotDrafting(state, 'set property');
 
         if (Reflect.has(target, key)) {

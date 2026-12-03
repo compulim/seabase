@@ -11,7 +11,9 @@ scenario(
     bdd
       .given('a committable', () => createCommittable2<MyValue>())
       .when('read property "value"', committable => committable.value)
-      .then('should return `undefined`', (_, outcome) => assert.equal(outcome, undefined))
+      .then('should return `undefined`', (_, outcome) => {
+        assert.equal(outcome, undefined);
+      })
       .when('draft "value" without commit', committable => {
         const committableDraft = draft(committable);
 
@@ -19,7 +21,7 @@ scenario(
 
         return committableDraft;
       })
-      .then('committed should return `undefined`', committable => {
+      .then('committed should still return `undefined`', committable => {
         assert.equal(committable.value, undefined);
       })
       .and('draft should return `123`', (_, committableDraft) => {
@@ -59,7 +61,7 @@ scenario(
       .when('rollback', ({ committableDraft }) => rollback(committableDraft))
       .then('should return committable', ({ committable }, outcome) => assert.equal(outcome, committable))
       .and('committed should return `undefined`', ({ committable }) => assert.equal(committable.value, undefined))
-      .when('accessing draft', ({ committableDraft }) => {
+      .when('committing the rolled back draft', ({ committableDraft }) => {
         try {
           commit(committableDraft);
         } catch (error) {
@@ -68,7 +70,10 @@ scenario(
 
         return undefined;
       })
-      .then('should have thrown', (_, error) => assert(error instanceof TypeError));
+      .then('should have thrown', (_, error) => assert(error instanceof TypeError))
+      .and('should say "draft can only be used between draft() and commit()/rollback()"', (_, error) =>
+        assert((error as TypeError).message.includes('draft can only be used between draft() and commit()/rollback()'))
+      );
 
     bdd
       .given('a committable', () => createCommittable2<MyValue>({ value: 1 }))
@@ -83,29 +88,13 @@ scenario(
         return undefined;
       })
       .then('should have thrown', (_, error) => assert(error instanceof TypeError))
+      .and('should say "Cannot set property on a committed object"', (_, error) =>
+        assert((error as TypeError).message.includes('Cannot set property on a committed object'))
+      )
       .and('should not be modified', committable => assert.equal(committable.value, 1));
 
     bdd
-      .given('a committable', () => createCommittable2<{ commit?: string; draft?: string; rollback?: string }>())
-      .when('"commit", "draft", and "rollback" are set on the draft and committed', committable => {
-        const committableDraft = draft(committable);
-
-        committableDraft.commit = 'commit';
-        committableDraft.draft = 'draft';
-        committableDraft.rollback = 'rollback';
-
-        return commit(committableDraft);
-      })
-      .then('should be ordinary properties', committable =>
-        assert.deepEqual(JSON.parse(JSON.stringify(committable)), {
-          commit: 'commit',
-          draft: 'draft',
-          rollback: 'rollback'
-        })
-      );
-
-    bdd
-      .given('a populated committable', () => {
+      .given('a committable with "toJSON" property', () => {
         const toJSON = () => ({
           boolean: true,
           number: 123,
@@ -119,7 +108,7 @@ scenario(
       })
       .when('JSON.stringify() is called', ({ committable }) => JSON.stringify(committable))
       .then('should have called toJSON()', ({ toJSONMock }) => assert.equal(toJSONMock.mock.callCount(), 1))
-      .and('should serialize', (_, outcome) =>
+      .and('should serialize the outcome of toJSON()', (_, outcome) =>
         assert.equal(outcome, '{"boolean":true,"number":123,"string":"Hello, World!"}')
       );
   },

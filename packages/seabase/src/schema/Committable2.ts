@@ -61,15 +61,15 @@ function dataDescriptor(value: unknown, writable: boolean): PropertyDescriptor {
 
 /** Returns the value of the drafting version, or `DELETED` if the property does not exist. */
 function read({ overlay, target }: CommittableState, key: Key): unknown {
-  if (overlay.has(key)) {
-    return overlay.get(key);
-  }
-
-  // The target has no prototype, "in" only checks own properties.
-  return key in target ? target[key] : DELETED;
+  return overlay.has(key)
+    ? overlay.get(key)
+    : // The target has no prototype, "in" only checks own properties.
+      key in target
+      ? target[key]
+      : DELETED;
 }
 
-function readOnly(action: string): () => never {
+function createAssertDraftFailCallback(action: string): () => never {
   return () => {
     throw new TypeError(`Cannot ${action} on a committed object, use draft() instead.`);
   };
@@ -239,8 +239,8 @@ function createCommittable2<T extends object>(initial?: T | undefined): Committa
 
   // Only mutations, descriptors, and reads are trapped, other operations go directly to the target.
   const committed: object = new Proxy(target, {
-    defineProperty: readOnly('define property'),
-    deleteProperty: readOnly('delete property'),
+    defineProperty: createAssertDraftFailCallback('define property'),
+    deleteProperty: createAssertDraftFailCallback('delete property'),
     get(target, key, receiver) {
       // Objects inheriting from the committable object (e.g. Object.create(committable)) are not committable objects.
       return key !== INTERNALS ? target[key] : receiver === committed ? internals : undefined;
@@ -248,9 +248,9 @@ function createCommittable2<T extends object>(initial?: T | undefined): Committa
     getOwnPropertyDescriptor(target, key) {
       return key in target ? dataDescriptor(target[key], false) : undefined;
     },
-    preventExtensions: readOnly('prevent extensions'),
-    set: readOnly('set property'),
-    setPrototypeOf: readOnly('set prototype')
+    preventExtensions: createAssertDraftFailCallback('prevent extensions'),
+    set: createAssertDraftFailCallback('set property'),
+    setPrototypeOf: createAssertDraftFailCallback('set prototype')
   });
 
   const state: CommittableState = { committed, draft: undefined, drafting: false, overlay: new Map(), target };

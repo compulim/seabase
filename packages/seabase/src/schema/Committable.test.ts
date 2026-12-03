@@ -784,3 +784,140 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Committable with property attributes',
+  bdd => {
+    bdd
+      .given('a committable object with custom property', () => ({ committable: new Committable({ value: 1 }) }))
+
+      .when('Object.preventExtensions() is called', ({ committable }) => {
+        try {
+          Object.preventExtensions(committable);
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .and('should be extensible', ({ committable }) => expect(Object.isExtensible(committable)).toBe(true))
+      .and('should enumerate the custom property', ({ committable }) =>
+        expect(Object.keys(committable)).toEqual(['value'])
+      );
+
+    bdd
+      .given('a Person with a non-enumerable writable property "secret"', () => {
+        const person = new Person('John');
+
+        Object.defineProperty(person, 'secret', { configurable: true, enumerable: false, value: 'a', writable: true });
+
+        return { person: person as WithCustomProperties<Person> };
+      })
+
+      .when('"secret" is set on the draft', ({ person }) => {
+        const draft = person.draft();
+
+        draft['secret'] = 'b';
+
+        return draft;
+      })
+
+      .then('should dirty read on the draft', (_, draft) => expect(draft['secret']).toBe('b'))
+      .and('should not be enumerable on the draft', (_, draft) => {
+        expect(Object.keys(draft)).not.toContain('secret');
+        expect(JSON.parse(JSON.stringify(draft))).not.toHaveProperty('secret');
+      })
+
+      .when('commit() is called', (_, draft) => draft.commit())
+
+      .then('should commit the value', ({ person }) => expect(person['secret']).toBe('b'))
+      .and('should not be enumerable on the committable object', ({ person }) => {
+        expect(Object.keys(person)).not.toContain('secret');
+        expect(JSON.parse(JSON.stringify(person))).not.toHaveProperty('secret');
+      });
+
+    bdd
+      .given('a Person with a non-configurable property "id"', () => {
+        const person = new Person('John');
+
+        Object.defineProperty(person, 'id', { configurable: false, enumerable: true, value: 1, writable: true });
+
+        return { person: person as WithCustomProperties<Person> };
+      })
+
+      .when('"id" is deleted on the draft', ({ person }) => {
+        const draft = person.draft();
+
+        try {
+          delete draft['id'];
+        } catch (error) {
+          return { draft, error };
+        }
+
+        return { draft, error: undefined };
+      })
+
+      .then('should throw', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+      .and('should keep the property on the draft', (_, { draft }) => expect(draft['id']).toBe(1))
+
+      .when('commit() is called', (_, { draft }) => draft.commit())
+
+      .then('should keep the property on the committable object', ({ person }) => expect(person['id']).toBe(1));
+
+    for (const [name, descriptor] of [
+      ['non-enumerable', { configurable: true, enumerable: false, value: 3, writable: true }],
+      ['non-writable', { configurable: true, enumerable: true, value: 3, writable: false }],
+      ['non-configurable', { configurable: false, enumerable: true, value: 3, writable: true }]
+    ] as const) {
+      bdd
+        .given('a Person', () => ({ person: new Person('John') as WithCustomProperties<Person> }))
+
+        .when(`a ${name} property is defined on the draft`, ({ person }) => {
+          const draft = person.draft();
+
+          try {
+            Object.defineProperty(draft, 'extra', descriptor);
+          } catch (error) {
+            return { draft, error };
+          }
+
+          return { draft, error: undefined };
+        })
+
+        .then('should throw', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+        .and('should not save to the overlay', (_, { draft }) => expect('extra' in draft).toBe(false))
+
+        .when('commit() is called', (_, { draft }) => draft.commit())
+
+        .then('should not commit the property', ({ person }) => expect('extra' in person).toBe(false));
+    }
+
+    bdd
+      .given('a Person', () => ({ person: new Person('John') as WithCustomProperties<Person> }))
+
+      .when('a property is defined on the draft with default attributes', ({ person }) => {
+        const draft = person.draft();
+
+        Object.defineProperty(draft, 'extra', { configurable: true, enumerable: true, value: 3, writable: true });
+
+        return draft;
+      })
+
+      .then('should dirty read on the draft', (_, draft) => expect(draft['extra']).toBe(3))
+
+      .when('commit() is called', (_, draft) => draft.commit())
+
+      .then('should commit the property', ({ person }) => {
+        expect(person['extra']).toBe(3);
+        expect(Object.getOwnPropertyDescriptor(person, 'extra')).toEqual({
+          configurable: true,
+          enumerable: true,
+          value: 3,
+          writable: true
+        });
+      });
+  },
+  facility
+);

@@ -95,6 +95,11 @@ function getOwnPropertyDescriptorCommitted(
   return undefined;
 }
 
+/** Returns the own property descriptor of the committed version, unless it is deleted in the draft. */
+function getOwnDescriptorDrafting(state: CommittableState, key: string | symbol): PropertyDescriptor | undefined {
+  return state.deletions.has(key) ? undefined : getOwnPropertyDescriptorCommitted(state, key);
+}
+
 function assertNotDrafting(state: CommittableState, action: string): void {
   if (state.drafting) {
     throw new TypeError(
@@ -158,14 +163,36 @@ function createDraft(state: CommittableState): object {
         throw new TypeError('Accessor property cannot be defined on a draft.');
       }
 
-      deletions.delete(key);
-      overlay.set(key, descriptor.value);
+      // On commit, the value will be assigned to the committed version, attributes cannot be changed.
+      // Reject before modifying the overlay, so a failed operation will not be committed.
+      const existing = getOwnDescriptorDrafting(state, key);
+      const attributes = existing || { configurable: true, enumerable: true, writable: true };
+
+      if (
+        existing?.get ||
+        existing?.set ||
+        !attributes.writable ||
+        descriptor.configurable === false ||
+        (['enumerable', 'writable'] as const).some(name => name in descriptor && descriptor[name] !== attributes[name])
+      ) {
+        return false;
+      }
+
+      if ('value' in descriptor || !existing) {
+        deletions.delete(key);
+        overlay.set(key, descriptor.value);
+      }
 
       return true;
     },
     deleteProperty(_, key) {
       assertDrafting(state);
       assertNotProtected(key);
+
+      // Reject before modifying the overlay, non-configurable properties cannot be deleted on commit.
+      if (getOwnDescriptorDrafting(state, key)?.configurable === false) {
+        return false;
+      }
 
       overlay.delete(key);
       hasOwnCommitted(state, key) && deletions.add(key);
@@ -199,7 +226,15 @@ function createDraft(state: CommittableState): object {
       if (deletions.has(key)) {
         return undefined;
       } else if (overlay.has(key)) {
-        return { configurable: true, enumerable: true, value: overlay.get(key), writable: true };
+        const existing = getOwnPropertyDescriptorCommitted(state, key);
+
+        // Preserve enumerability of the committed property, so drafting a value will not expose hidden fields.
+        return {
+          configurable: true,
+          enumerable: existing ? !!existing.enumerable : true,
+          value: overlay.get(key),
+          writable: true
+        };
       }
 
       const descriptor = getOwnPropertyDescriptorCommitted(state, key);
@@ -375,6 +410,10 @@ class CommittableBase {
       },
       ownKeys() {
         return ownKeysCommitted(state).filter(key => !isDraftMethod(key));
+      },
+      preventExtensions() {
+        // Custom properties are not on the target, preventing extensions would break proxy invariants.
+        return false;
       },
       set(target, key, value, receiver) {
         assertNotProtected(key);

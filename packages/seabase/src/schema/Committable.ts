@@ -196,11 +196,7 @@ function createDraft(state: CommittableState): object {
     getOwnPropertyDescriptor(_, key) {
       assertDrafting(state);
 
-      if (key === 'commit') {
-        return { configurable: true, enumerable: true, value: commitFn, writable: false };
-      } else if (key === 'rollback') {
-        return { configurable: true, enumerable: true, value: rollbackFn, writable: false };
-      } else if (key === 'draft' || deletions.has(key)) {
+      if (deletions.has(key)) {
         return undefined;
       } else if (overlay.has(key)) {
         return { configurable: true, enumerable: true, value: overlay.get(key), writable: true };
@@ -236,10 +232,7 @@ function createDraft(state: CommittableState): object {
         keys.add(key);
       }
 
-      keys.delete('draft');
-
-      // commit() and rollback() are enumerable on the draft.
-      return [...Array.from(keys).filter(key => !isDraftMethod(key)), 'commit', 'rollback'];
+      return Array.from(keys);
     },
     preventExtensions() {
       return false;
@@ -297,8 +290,7 @@ function createDraft(state: CommittableState): object {
  * - `commit` and `rollback` are reserved for the draft: they cannot be set on the committable object, and reading them
  *   from the committable object returns `undefined`.
  * - `draft` is reserved for the committable object: reading it from the draft returns `undefined`.
- * - `draft()` is an enumerable own property of the committable object, `commit()`/`rollback()` are enumerable own
- *   properties of the draft. `JSON.stringify()` skips them as they are functions.
+ * - `draft()`, `commit()`, and `rollback()` are not enumerable.
  * - Dangerous names (e.g. `__proto__`, `constructor`, `prototype`) cannot be set, defined, or deleted, and the
  *   prototype cannot be changed.
  *
@@ -376,19 +368,13 @@ class CommittableBase {
         return Reflect.has(target, key) ? Reflect.get(target, key, receiver) : customProperties.get(key);
       },
       getOwnPropertyDescriptor(_, key) {
-        if (key === 'draft') {
-          // Proxy invariant: properties which do not exist on the target must be reported as configurable.
-          return { configurable: true, enumerable: true, value: draft, writable: false };
-        }
-
         return isDraftMethod(key) ? undefined : getOwnPropertyDescriptorCommitted(state, key);
       },
       has(target, key) {
         return !isDraftMethod(key) && (Reflect.has(target, key) || customProperties.has(key));
       },
       ownKeys() {
-        // draft() is enumerable on the committable object.
-        return [...ownKeysCommitted(state).filter(key => key !== 'draft' && !isDraftMethod(key)), 'draft'];
+        return ownKeysCommitted(state).filter(key => !isDraftMethod(key));
       },
       set(target, key, value, receiver) {
         assertNotProtected(key);

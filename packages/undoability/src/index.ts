@@ -1,1 +1,1 @@
-export { commit, createUndoable, rollback, type Undoable } from './createUndoable.ts';
+export { commitSymbol, createUndoable, rollbackSymbol, type Undoable } from './createUndoable.ts';

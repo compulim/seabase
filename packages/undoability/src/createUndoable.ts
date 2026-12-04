@@ -1,39 +1,42 @@
-// Type-only tag, it does not exist at runtime. It prevents a plain object from being passed as an undoable.
-declare const undoableTag: unique symbol;
+/**
+ * Commits all changes made since the last commit or rollback, returns `true` if there were changes, otherwise, `false`.
+ *
+ * The symbol is shared via the global registry, so multiple copies of this package and other libraries can implement
+ * or consume the same protocol.
+ */
+const commitSymbol: unique symbol = Symbol.for('undoability.commit');
 
-/** Undoable version of the object, read-writeable, use `commit()` or `rollback()` to save or undo changes. */
-type Undoable<T extends object = object> = T & { readonly [undoableTag]: T };
+/**
+ * Discards all changes made since the last commit or rollback, returns `true` if there were changes, otherwise, `false`.
+ *
+ * The symbol is shared via the global registry, so multiple copies of this package and other libraries can implement
+ * or consume the same protocol.
+ */
+const rollbackSymbol: unique symbol = Symbol.for('undoability.rollback');
+
+/** Undoable version of the object, read-writeable, use `[commitSymbol]()` or `[rollbackSymbol]()` to save or undo changes. */
+type Undoable<T extends object = object> = T & {
+  readonly [commitSymbol]: () => boolean;
+  readonly [rollbackSymbol]: () => boolean;
+};
 
 type Key = string | symbol;
 
 type UndoableState = {
-  /** Changes made since the last `commit()` or `rollback()`, `DELETED` marks a deletion. */
+  /** Changes made since the last commit or rollback, `DELETED` marks a deletion. */
   readonly overlay: Map<Key, unknown>;
   /** Committed values, it has no prototype and only contains own enumerable data properties. */
   readonly target: Record<Key, unknown>;
 };
 
-/** Operations of an undoable object, exposed via `INTERNALS`. */
-type UndoableInternals = { readonly commit: () => boolean; readonly rollback: () => boolean };
-
 /** Marks a deleted property in the overlay, also returned by `read()` when the property does not exist. */
 const DELETED = Symbol('DELETED');
-
-/**
- * Exposes operations of undoable objects.
- *
- * State is kept in closures of each object, not in a module-level store, so multiple copies of this package can work
- * on objects created by each other. The symbol is shared via the global registry and versioned by the protocol.
- *
- * The operations are bound to the object and are the same as the exported functions, they do not reveal the state.
- */
-const INTERNALS = Symbol.for('@compulim/undoability/createUndoable/internals@1');
 
 /** Name which could lead to prototype pollution when the object is copied by userland (e.g. `Object.assign()`). */
 const PROTO_KEY = '__proto__';
 
 function assertKey(key: Key): void {
-  if (key === PROTO_KEY || key === INTERNALS) {
+  if (key === PROTO_KEY || key === commitSymbol || key === rollbackSymbol) {
     throw new TypeError(`Cannot modify property ${JSON.stringify(String(key))}.`);
   }
 }
@@ -80,7 +83,10 @@ function commitUndoable(state: UndoableState): boolean {
  * Creates an undoable object, own enumerable properties of `initial` will become the committed values.
  *
  * - The undoable object is a read-writeable object without prototype, all properties are own enumerable data properties.
- * - Reads are dirty, changes are saved to an overlay until `commit()` or `rollback()` is called.
+ * - Reads are dirty, changes are saved to an overlay until `[commitSymbol]()` or `[rollbackSymbol]()` is called.
+ * - Operations are exposed as `[commitSymbol]` and `[rollbackSymbol]`, they are not own properties of the object.
+ * - State is kept in closures of each object, not in a module-level store, so multiple copies of this package can work
+ *   on objects created by each other.
  * - The values are copied (shallowly) from `initial`, getters are evaluated once, `initial` is not referenced afterward.
  */
 function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> {
@@ -98,10 +104,8 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
 
   const overlay = new Map<Key, unknown>();
 
-  const internals: UndoableInternals = Object.freeze({
-    commit: () => commitUndoable(state),
-    rollback: () => rollbackUndoable(state)
-  });
+  const commit = () => commitUndoable(state);
+  const rollback = () => rollbackUndoable(state);
 
   // All property operations are trapped and routed to the overlay or the committed values, the target is never modified
   // by the proxy, so all properties on the target stay configurable and satisfy proxy invariants.
@@ -129,9 +133,9 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
       return true;
     },
     get(_, key, receiver) {
-      if (key === INTERNALS) {
+      if (key === commitSymbol || key === rollbackSymbol) {
         // Objects inheriting from the undoable object (e.g. Object.create(undoable)) are not undoable objects.
-        return receiver === undoable ? internals : undefined;
+        return receiver === undoable ? (key === commitSymbol ? commit : rollback) : undefined;
       }
 
       if (overlay.has(key)) {
@@ -148,7 +152,8 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
       return value === DELETED ? undefined : dataDescriptor(value);
     },
     has(_, key) {
-      return read(state, key) !== DELETED;
+      // Operations are reported as non-own properties, so `commitSymbol in object` can detect the protocol.
+      return key === commitSymbol || key === rollbackSymbol || read(state, key) !== DELETED;
     },
     ownKeys() {
       const keys = Reflect.ownKeys(target);
@@ -200,37 +205,4 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
   return undoable as Undoable<T>;
 }
 
-function getInternals(object: unknown, name: keyof UndoableInternals): () => boolean {
-  const internals = (
-    object as { [INTERNALS]?: Partial<Record<keyof UndoableInternals, unknown>> } | null | undefined
-  )?.[INTERNALS];
-  const fn = internals?.[name];
-
-  if (typeof fn !== 'function') {
-    throw new TypeError('The argument must be an undoable object returned by createUndoable().');
-  }
-
-  return fn as () => boolean;
-}
-
-/**
- * Commits all changes in the overlay.
- *
- * After commit, `rollback()` will not undo the committed changes.
- *
- * @returns `true` if there were changes to commit, otherwise, `false`.
- */
-function commit<T extends object>(undoable: Undoable<T>): boolean {
-  return getInternals(undoable, 'commit')();
-}
-
-/**
- * Discards all changes made since the last `commit()` or `rollback()`.
- *
- * @returns `true` if there were changes to discard, otherwise, `false`.
- */
-function rollback<T extends object>(undoable: Undoable<T>): boolean {
-  return getInternals(undoable, 'rollback')();
-}
-
-export { commit, createUndoable, rollback, type Undoable };
+export { commitSymbol, createUndoable, rollbackSymbol, type Undoable };

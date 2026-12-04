@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import { commit, createUndoable, rollback } from './createUndoable.ts';
+import { commitSymbol, createUndoable, rollbackSymbol } from './createUndoable.ts';
 
 scenario(
   'Golden stories',
@@ -20,18 +20,18 @@ scenario(
       .then('should dirty read `123`', undoable => {
         assert.equal(undoable.value, 123);
       })
-      .when('committed', undoable => commit(undoable))
+      .when('committed', undoable => undoable[commitSymbol]())
       .then('should return `123`', undoable => {
         assert.equal(undoable.value, 123);
       })
       .and('commit() should return `true`', (_, outcome) => {
         assert.equal(outcome, true);
       })
-      .when('commit again', undoable => commit(undoable))
+      .when('commit again', undoable => undoable[commitSymbol]())
       .then('commit() should return `false`', (_, outcome) => {
         assert.equal(outcome, false);
       })
-      .when('rollback after commit', undoable => rollback(undoable))
+      .when('rollback after commit', undoable => undoable[rollbackSymbol]())
       .then('rollback() should return `false`', (_, outcome) => {
         assert.equal(outcome, false);
       })
@@ -46,7 +46,7 @@ scenario(
 
         return undoable;
       })
-      .when('rollback', undoable => rollback(undoable))
+      .when('rollback', undoable => undoable[rollbackSymbol]())
       .then('rollback() should return `true`', (_, outcome) => assert.equal(outcome, true))
       .and('should return the original value', undoable => assert.equal(undoable.value, 1));
 
@@ -56,7 +56,7 @@ scenario(
         delete undoable.value;
       })
       .then('should be deleted', undoable => assert.equal('value' in undoable, false))
-      .when('rollback', undoable => rollback(undoable))
+      .when('rollback', undoable => undoable[rollbackSymbol]())
       .then('should be restored', undoable => assert.equal(undoable.value, 1));
 
     bdd

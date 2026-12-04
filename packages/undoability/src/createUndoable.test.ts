@@ -228,7 +228,7 @@ scenario(
         return Object.keys(undoable);
       })
 
-      .then('should keep the original position', (_, keys) => expect(keys).toEqual(['a', 'b', 'c']))
+      .then('should move to the end, same as an ordinary object', (_, keys) => expect(keys).toEqual(['a', 'c', 'b']))
       .and('should enumerate in the same order after commit', ({ undoable }, keys) => {
         expect(undoable[commitSymbol]()).toBe(true);
         expect(Object.keys(undoable)).toEqual(keys);

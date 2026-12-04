@@ -23,6 +23,8 @@ type Undoable<T extends object = object> = T & {
 type Key = string | symbol;
 
 type UndoableState = {
+  /** Committed keys which were deleted and then re-added since the last commit or rollback, they enumerate last. */
+  readonly moved: Set<Key>;
   /** Changes made since the last commit or rollback, `DELETED` marks a deletion. */
   readonly overlay: Map<Key, unknown>;
   /** Committed values, it has no prototype and only contains own enumerable data properties. */
@@ -56,12 +58,24 @@ function read({ overlay, target }: UndoableState, key: Key): unknown {
       : DELETED;
 }
 
+/** Writes the dirty value, a deleted property which is re-added will be enumerated last, same as a plain object. */
+function write({ moved, overlay }: UndoableState, key: Key, value: unknown): void {
+  if (overlay.get(key) === DELETED) {
+    // Only committed keys are marked as `DELETED`, re-inserting into the overlay moves the key to the end.
+    overlay.delete(key);
+    moved.add(key);
+  }
+
+  overlay.set(key, value);
+}
+
 /** Returns `true` if there were changes to discard, otherwise, `false`. */
-function rollbackUndoable({ overlay }: UndoableState): boolean {
+function rollbackUndoable({ moved, overlay }: UndoableState): boolean {
   if (!overlay.size) {
     return false;
   }
 
+  moved.clear();
   overlay.clear();
 
   return true;
@@ -69,11 +83,14 @@ function rollbackUndoable({ overlay }: UndoableState): boolean {
 
 /** Returns `true` if there were changes to commit, otherwise, `false`. */
 function commitUndoable(state: UndoableState): boolean {
-  const { overlay, target } = state;
+  const { moved, overlay, target } = state;
 
   for (const [key, value] of overlay) {
+    // Moved keys are deleted before assignment, so they are enumerated in the same order as the dirty object.
+    (value === DELETED || moved.has(key)) && delete target[key];
+
     // The target has no prototype and no setters, assignments always create or update own data properties.
-    value === DELETED ? delete target[key] : (target[key] = value);
+    value === DELETED || (target[key] = value);
   }
 
   return rollbackUndoable(state);
@@ -102,6 +119,7 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
     }
   }
 
+  const moved = new Set<Key>();
   const overlay = new Map<Key, unknown>();
 
   const commit = () => commitUndoable(state);
@@ -120,7 +138,7 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
       }
 
       if ('value' in descriptor || read(state, key) === DELETED) {
-        overlay.set(key, descriptor.value);
+        write(state, key, descriptor.value);
       }
 
       return true;
@@ -162,11 +180,11 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
         return keys;
       }
 
-      const dirtyKeys = keys.filter(key => overlay.get(key) !== DELETED);
+      const dirtyKeys = keys.filter(key => overlay.get(key) !== DELETED && !moved.has(key));
       let hasNewKey = false;
 
       for (const [key, value] of overlay) {
-        if (value !== DELETED && !(key in target)) {
+        if (value !== DELETED && (moved.has(key) || !(key in target))) {
           dirtyKeys.push(key);
           hasNewKey = true;
         }
@@ -191,7 +209,7 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
     set(_, key, value) {
       assertKey(key);
 
-      overlay.set(key, value);
+      write(state, key, value);
 
       return true;
     },
@@ -200,7 +218,7 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
     }
   });
 
-  const state: UndoableState = { overlay, target };
+  const state: UndoableState = { moved, overlay, target };
 
   return undoable as Undoable<T>;
 }

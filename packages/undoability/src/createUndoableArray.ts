@@ -8,34 +8,26 @@ type UndoableArray<T> = T[] & {
   readonly [Symbol.restore]: () => boolean;
 };
 
-/** Array index (as number), or non-index property key. */
-type Key = number | string | symbol;
-
 type UndoableArrayState = {
   /** Length of the array at the last checkpoint or restore. */
   checkpointLength: number;
   /** Lowest length since the last checkpoint or restore, elements at or above it are saved when they were truncated. */
   floor: number;
-  /** Existing indices below `floor` in ascending order, taken on the first large truncation since the last checkpoint or restore. */
+  /** Existing indices in ascending order, taken on the first large truncation since the last checkpoint or restore. */
   indices: number[] | undefined;
-  /** Checkpointed values of keys which were changed since the last checkpoint or restore, `ABSENT` marks a hole or a new property. */
-  readonly saved: Map<Key, unknown>;
-  /** Checkpointed non-index keys in order, only taken when a checkpointed non-index property is deleted. */
-  snapshot: readonly (string | symbol)[] | undefined;
-  /** The dirty array, which is the proxy target, it has no accessor properties and all properties except `length` are configurable. */
-  readonly target: Record<Key, unknown> & unknown[];
+  /** Checkpointed values of elements which were changed since the last checkpoint or restore, `ABSENT` marks a hole. */
+  readonly saved: Map<number, unknown>;
+  /** The dirty array, which is the proxy target, it only has elements and `length`, all elements are data properties. */
+  readonly target: unknown[];
 };
 
-/** Marks a property which did not exist when checkpointed. */
+/** Marks an element which was a hole when checkpointed. */
 const ABSENT = globalThis.Symbol('ABSENT');
 
 /** Maximum number of truncated indices to check one by one, otherwise, existing indices are used to skip holes. */
 const DENSE_TRUNCATION_LIMIT = 1024;
 
 const MAX_ARRAY_LENGTH = 4294967295;
-
-/** Name which could lead to prototype pollution when the array is copied by userland (e.g. `Object.assign()`). */
-const PROTO_KEY = '__proto__';
 
 const { hasOwn } = Object;
 
@@ -65,78 +57,59 @@ function toIndex(key: string | symbol): number {
   return index < MAX_ARRAY_LENGTH ? index : -1;
 }
 
-function assertKey(key: string | symbol): void {
-  if (key === PROTO_KEY || key === Symbol.checkpoint || key === Symbol.restore) {
-    throw new TypeError(`Cannot modify property ${JSON.stringify(String(key))}.`);
-  }
-}
-
-/** Saves the checkpointed value of the key before it is changed, does nothing if it was already saved. */
-function save({ saved, target }: UndoableArrayState, key: Key): void {
-  saved.has(key) || saved.set(key, hasOwn(target, key) ? target[key] : ABSENT);
-}
-
-/** Saves the checkpointed value of the property before it is changed, elements appended after the checkpoint are not saved. */
-function saveProperty(state: UndoableArrayState, key: string | symbol): void {
+/** Returns the array index of the key, throws if the key is not an array index. */
+function assertIndex(key: string | symbol): number {
   const index = toIndex(key);
 
   if (index === -1) {
-    save(state, key);
-  } else if (index < state.checkpointLength) {
-    save(state, index);
+    throw new TypeError(
+      `Cannot modify property ${JSON.stringify(String(key))}, only elements and "length" can be modified.`
+    );
   }
+
+  return index;
 }
 
-/** Saves elements which will be removed by setting the length of the array to `length`. */
-function saveTruncation(state: UndoableArrayState, length: number): void {
+/** Saves the checkpointed value of the element before it is changed, elements appended after the checkpoint are not saved. */
+function save({ checkpointLength, saved, target }: UndoableArrayState, index: number): void {
+  index < checkpointLength && !saved.has(index) && saved.set(index, hasOwn(target, index) ? target[index] : ABSENT);
+}
+
+/** Converts the length once, and saves elements which will be removed by setting the length of the array to it. */
+function saveTruncation(state: UndoableArrayState, value: unknown): number {
+  const length = +(value as number);
   const { floor, saved, target } = state;
 
-  if (length >= floor) {
-    // Elements at or above the floor were either saved, holes, or appended after the checkpoint.
-    return;
+  // Elements at or above the floor were either saved, holes, or appended after the checkpoint.
+  // Invalid length is left to the array to throw `RangeError`.
+  if (length >>> 0 !== length || length >= floor) {
+    return length;
   }
+
+  const saveElement = (index: number) =>
+    index < floor && hasOwn(target, index) && !saved.has(index) && saved.set(index, target[index]);
 
   if (floor - length <= DENSE_TRUNCATION_LIMIT) {
     for (let index = length; index < floor; index++) {
-      hasOwn(target, index) && !saved.has(index) && saved.set(index, target[index]);
+      saveElement(index);
     }
   } else {
     // Sparse arrays could have a large length with few elements, use existing indices to skip holes. The indices are
     // enumerated once per checkpoint, and each truncation only consumes the truncated range, so repeated truncations
-    // do not rescan the surviving elements.
-    // Indices filled after enumeration are either saved by the traps or appended after the checkpoint.
-    const indices = (state.indices ||= Object.keys(target)
-      .map(toIndex)
-      .filter(index => index !== -1 && index < floor));
+    // do not rescan the surviving elements. Indices filled after enumeration are saved by the traps.
+    const indices = (state.indices ||= Object.keys(target).map(Number));
 
-    for (let index = indices.pop(); typeof index !== 'undefined'; index = indices.pop()) {
-      if (index < length) {
-        indices.push(index);
-        break;
-      }
-
-      index < floor && hasOwn(target, index) && !saved.has(index) && saved.set(index, target[index]);
+    while (indices.length && (indices[indices.length - 1] as number) >= length) {
+      saveElement(indices.pop() as number);
     }
   }
 
   state.floor = length;
+
+  return length;
 }
 
-/** Takes a snapshot of checkpointed non-index keys in order, so the order can be restored after deletion and re-adding. */
-function takeSnapshot(state: UndoableArrayState): void {
-  const { saved, target } = state;
-
-  // No checkpointed non-index properties were deleted yet, all of them are still own properties in their original order.
-  state.snapshot = Reflect.ownKeys(target).filter(
-    key => key !== 'length' && toIndex(key) === -1 && saved.get(key) !== ABSENT
-  );
-}
-
-function defineDataProperty(target: object, key: Key, value: unknown): void {
-  Object.defineProperty(target, key, { configurable: true, enumerable: true, value, writable: true });
-}
-
-/** Copies elements of an array, holes are kept, `Symbol.isConcatSpreadable` of the array is ignored. */
+/** Copies elements of an array, holes are kept, `Symbol.isConcatSpreadable` and non-index properties are ignored. */
 function copyArray(array: readonly unknown[]): unknown[] {
   if (typeof (array as unknown as Record<symbol, unknown>)[globalThis.Symbol.isConcatSpreadable] === 'undefined') {
     // Fast path: `concat()` keeps holes, unlike spread and `Array.from()`.
@@ -164,7 +137,6 @@ function reset(state: UndoableArrayState): void {
   state.saved.clear();
   state.checkpointLength = state.floor = state.target.length;
   state.indices = undefined;
-  state.snapshot = undefined;
 }
 
 /** Returns `true` if there were changes to discard, otherwise, `false`. */
@@ -173,25 +145,16 @@ function restoreUndoableArray(state: UndoableArrayState): boolean {
     return false;
   }
 
-  const { checkpointLength, saved, snapshot, target } = state;
+  const { checkpointLength, saved, target } = state;
 
   // Removes appended elements, or re-grows truncated array with holes, truncated elements were saved.
   target.length = checkpointLength;
 
-  for (const [key, value] of saved) {
-    // Defines instead of assigns, so inherited setters or read-only properties (e.g. `Symbol.unscopables`) are not involved.
-    value === ABSENT ? delete target[key] : defineDataProperty(target, key, value);
-  }
-
-  if (snapshot) {
-    // Re-adding deleted non-index properties would change their order, re-add all of them in the checkpointed order.
-    const values = snapshot.map(key => target[key]);
-
-    for (const key of snapshot) {
-      delete target[key];
-    }
-
-    snapshot.forEach((key, index) => defineDataProperty(target, key, values[index]));
+  for (const [index, value] of saved) {
+    // Defines instead of assigns, so inherited setters (if any) are not involved.
+    value === ABSENT
+      ? delete target[index]
+      : Object.defineProperty(target, index, { configurable: true, enumerable: true, value, writable: true });
   }
 
   reset(state);
@@ -219,7 +182,9 @@ function checkpointUndoableArray(state: UndoableArrayState): boolean {
  *   `[Symbol.checkpoint]()` or `[Symbol.restore]()` is called.
  * - Only the original values of changed elements are saved, the cost of checkpoint and restore is proportional to the
  *   number of changes, elements appended after the last checkpoint are not saved.
- * - Properties must be configurable, enumerable, and writable data properties, `length` cannot be made non-writable,
+ * - Only elements and `length` can be modified, setting or defining other properties (e.g. `array.value`,
+ *   `array[Symbol.iterator]`) throws `TypeError`. Non-index properties of `initial` are not copied.
+ * - Elements must be configurable, enumerable, and writable data properties, `length` cannot be made non-writable,
  *   the array cannot be made non-extensible (e.g. `Object.freeze()`), and the prototype cannot be changed.
  * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]` on a per-array frozen prototype which inherits
  *   from `Array.prototype`, they are not own properties of the array.
@@ -227,16 +192,13 @@ function checkpointUndoableArray(state: UndoableArrayState): boolean {
  *   on arrays created by each other.
  */
 function createUndoableArray<T>(initial?: Iterable<T> | ArrayLike<T> | null | undefined): UndoableArray<T> {
-  const target = (
-    Array.isArray(initial) ? copyArray(initial) : Array.from(initial || [])
-  ) as UndoableArrayState['target'];
+  const target = Array.isArray(initial) ? copyArray(initial) : Array.from(initial || []);
 
   const state: UndoableArrayState = {
     checkpointLength: target.length,
     floor: target.length,
     indices: undefined,
     saved: new Map(),
-    snapshot: undefined,
     target
   };
 
@@ -248,30 +210,22 @@ function createUndoableArray<T>(initial?: Iterable<T> | ArrayLike<T> | null | un
           throw new TypeError('Cannot make length of an undoable array non-writable.');
         }
 
-        if (!('value' in descriptor)) {
-          return Reflect.defineProperty(target, key, descriptor);
-        }
-
-        // Converts once, so the value saved for truncation is the same as the value applied to the array.
-        const length = +descriptor.value;
-
-        length >>> 0 === length && saveTruncation(state, length);
-
-        // Invalid length will throw `RangeError`.
-        return Reflect.defineProperty(target, key, { ...descriptor, value: length });
+        return 'value' in descriptor
+          ? Reflect.defineProperty(target, key, { ...descriptor, value: saveTruncation(state, descriptor.value) })
+          : Reflect.defineProperty(target, key, descriptor);
       }
 
-      assertKey(key);
+      const index = assertIndex(key);
 
       if ('get' in descriptor || 'set' in descriptor) {
         throw new TypeError('Accessor property is not supported, only data property can be defined.');
       } else if ((['configurable', 'enumerable', 'writable'] as const).some(name => descriptor[name] === false)) {
-        throw new TypeError('Property must be configurable, enumerable, and writable.');
+        throw new TypeError('Element must be configurable, enumerable, and writable.');
       }
 
-      saveProperty(state, key);
+      save(state, index);
 
-      // Unspecified attributes default to `true`, so all properties remain restorable.
+      // Unspecified attributes default to `true`, so all elements remain restorable.
       return Reflect.defineProperty(target, key, {
         configurable: true,
         enumerable: true,
@@ -280,13 +234,10 @@ function createUndoableArray<T>(initial?: Iterable<T> | ArrayLike<T> | null | un
       });
     },
     deleteProperty(_, key) {
-      if (key !== 'length' && hasOwn(target, key)) {
-        if (!state.snapshot && toIndex(key) === -1 && state.saved.get(key) !== ABSENT) {
-          takeSnapshot(state);
-        }
+      const index = toIndex(key);
 
-        saveProperty(state, key);
-      }
+      // Non-index properties other than `length` never exist, deleting them is no-op.
+      index === -1 || save(state, index);
 
       return Reflect.deleteProperty(target, key);
     },
@@ -300,19 +251,12 @@ function createUndoableArray<T>(initial?: Iterable<T> | ArrayLike<T> | null | un
       }
 
       if (key === 'length') {
-        // Converts once, so the value saved for truncation is the same as the value applied to the array.
-        const length = +value;
-
-        length >>> 0 === length && saveTruncation(state, length);
-
-        // Invalid length will throw `RangeError`.
-        return Reflect.set(target, key, length);
+        return Reflect.set(target, key, saveTruncation(state, value));
       }
 
-      assertKey(key);
-      saveProperty(state, key);
+      save(state, assertIndex(key));
 
-      // Fast path: own properties are data properties and inherited setters are not involved. Otherwise, forward the
+      // Fast path: own elements are data properties and inherited setters are not involved. Otherwise, forward the
       // receiver, so writes made by inherited setters (if any) go through the traps.
       return hasOwn(target, key) || !(key in target)
         ? Reflect.set(target, key, value)
@@ -329,25 +273,23 @@ function createUndoableArray<T>(initial?: Iterable<T> | ArrayLike<T> | null | un
     }
   }
 
-  const methods = {
-    [Symbol.checkpoint](this: unknown): boolean {
-      assertReceiver(this);
+  // Same as `Array.prototype`, methods are not enumerable.
+  const descriptors: PropertyDescriptorMap = {
+    [Symbol.checkpoint]: {
+      value: function checkpoint(this: unknown): boolean {
+        assertReceiver(this);
 
-      return checkpointUndoableArray(state);
+        return checkpointUndoableArray(state);
+      }
     },
-    [Symbol.restore](this: unknown): boolean {
-      assertReceiver(this);
+    [Symbol.restore]: {
+      value: function restore(this: unknown): boolean {
+        assertReceiver(this);
 
-      return restoreUndoableArray(state);
+        return restoreUndoableArray(state);
+      }
     }
   };
-
-  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(methods);
-
-  for (const key of Reflect.ownKeys(descriptors)) {
-    // Same as `Array.prototype`, methods are not enumerable.
-    (descriptors[key] as PropertyDescriptor).enumerable = false;
-  }
 
   // Operations are placed on a per-array frozen prototype, so the array itself has no extra own properties.
   Object.setPrototypeOf(target, Object.freeze(Object.create(Array.prototype, descriptors)));

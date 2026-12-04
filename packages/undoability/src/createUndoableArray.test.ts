@@ -6,7 +6,7 @@ import * as Symbol from './symbol.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
 
-/** Copies all own properties (including holes and non-index properties) in order. */
+/** Copies all own properties (including holes) in order. */
 function cloneArray<T>(array: readonly T[]): T[] {
   const clone: T[] = [];
 
@@ -186,32 +186,46 @@ scenario(
   'UndoableArray with non-index properties',
   bdd => {
     bdd
-      .given('an array with properties "a" and "b"', () => {
-        const array = createUndoableArray([1]);
+      .given('an undoable array', () => ({ array: createUndoableArray([1, 2]) }))
 
-        Object.assign(array, { a: 1, b: 2 });
-        array[Symbol.checkpoint]();
+      .when('it is read', () => {})
 
-        return { array };
+      .then('should throw on setting non-index property', ({ array }) =>
+        expect(() => ((array as unknown as Record<string, unknown>)['value'] = 123)).toThrow(TypeError)
+      )
+      .and('should throw on setting non-canonical index', ({ array }) => {
+        expect(() => ((array as unknown as Record<string, unknown>)['01'] = 123)).toThrow(TypeError);
+        expect(() => ((array as unknown as Record<string, unknown>)['-1'] = 123)).toThrow(TypeError);
+        expect(() => ((array as unknown as Record<string, unknown>)['4294967295'] = 123)).toThrow(TypeError);
       })
-
-      .when('"a" is deleted and re-added, "c" is added, then restore() is called', ({ array }) => {
-        const record = array as unknown as Record<string, number>;
-
-        delete record['a'];
-        record['c'] = 3;
-        record['a'] = 10;
-
-        expect(Object.keys(array)).toEqual(['0', 'b', 'c', 'a']);
-
-        return array[Symbol.restore]();
-      })
-
-      .then('should restore values and order', ({ array }) => {
-        const expected = Object.assign([1], { a: 1, b: 2 });
-
-        expectSameAsArray(array, expected);
+      .and('should throw on setting symbol property', ({ array }) =>
+        expect(() => ((array as unknown as Record<symbol, unknown>)[globalThis.Symbol.iterator] = 123)).toThrow(
+          TypeError
+        )
+      )
+      .and('should throw on defining non-index property', ({ array }) =>
+        expect(() => Object.defineProperty(array, 'value', { value: 123 })).toThrow(TypeError)
+      )
+      .and('should throw on Object.assign() with non-index property', ({ array }) =>
+        expect(() => Object.assign(array, { value: 123 })).toThrow(TypeError)
+      )
+      .and('should throw on setting operations', ({ array }) =>
+        expect(() => ((array as unknown as Record<symbol, unknown>)[Symbol.checkpoint] = () => true)).toThrow(TypeError)
+      )
+      .and('should allow deleting non-existent non-index property', ({ array }) =>
+        expect(delete (array as unknown as Record<string, unknown>)['value']).toBe(true)
+      )
+      .and('should not be dirty after failed attempts', ({ array }) => {
+        expect(array[Symbol.restore]()).toBe(false);
+        expectSameAsArray(array, [1, 2]);
       });
+
+    bdd
+      .given('an array with non-index properties', () => Object.assign([1, 2], { value: 123 }))
+
+      .when('an undoable array is created from it', initial => createUndoableArray(initial))
+
+      .then('should only copy elements', (_, array) => expectSameAsArray(array, [1, 2]));
   },
   facility
 );
@@ -312,33 +326,6 @@ scenario(
       .and('should restore all elements', ({ array, initial }) => expectSameAsArray(array, initial));
 
     bdd
-      .given('an array with own Symbol.unscopables', () => {
-        const array = createUndoableArray([1]);
-        const unscopables = Object.create(null);
-
-        Object.defineProperty(array, globalThis.Symbol.unscopables, { value: unscopables });
-        array[Symbol.checkpoint]();
-
-        return { array, unscopables };
-      })
-
-      .when('own Symbol.unscopables is deleted and restore() is called', ({ array }) => {
-        delete (array as unknown as Record<symbol, unknown>)[globalThis.Symbol.unscopables];
-
-        return array[Symbol.restore]();
-      })
-
-      .then('should return true', (_, result) => expect(result).toBe(true))
-      .and('should restore the own property over the read-only inherited property', ({ array, unscopables }) =>
-        expect(Object.getOwnPropertyDescriptor(array, globalThis.Symbol.unscopables)).toEqual({
-          configurable: true,
-          enumerable: true,
-          value: unscopables,
-          writable: true
-        })
-      );
-
-    bdd
       .given('a sparse array with Symbol.isConcatSpreadable', () => {
         // eslint-disable-next-line no-sparse-arrays
         const initial = [1, , 3] as number[];
@@ -363,13 +350,13 @@ scenario(
       });
 
     bdd
-      .given('an inherited setter on the prototype which writes to the array', () => {
+      .given('an inherited index setter on the prototype which writes to the array', () => {
         const array = createUndoableArray([1, 2]);
         const prototype = Object.getPrototypeOf(array);
         const parent = Object.getPrototypeOf(prototype);
 
         // The per-array prototype is frozen, so the setter is defined on `Array.prototype` and removed afterward.
-        Object.defineProperty(parent, 'firstElement', {
+        Object.defineProperty(parent, 5, {
           configurable: true,
           set(this: number[], value: number) {
             this[0] = value;
@@ -381,13 +368,13 @@ scenario(
 
       .when('the setter is invoked and restore() is called', ({ array, parent }) => {
         try {
-          (array as unknown as Record<string, number>)['firstElement'] = 10;
+          array[5] = 10;
 
           expect(array[0]).toBe(10);
 
           return array[Symbol.restore]();
         } finally {
-          delete parent.firstElement;
+          delete parent[5];
         }
       })
 
@@ -462,13 +449,9 @@ scenario(
           } else if (operation < 15) {
             apply(array => array.fill(value, index >> 1, index));
           } else if (operation < 16) {
-            const key = ['a', 'b', 'c'][index % 3] as string;
-
-            apply(array => ((array as unknown as Record<string, number>)[key] = value));
+            apply(array => ((array as unknown as Record<string, number>)[`${index}`] = value));
           } else if (operation < 17) {
-            const key = ['a', 'b', 'c'][index % 3] as string;
-
-            apply(array => delete (array as unknown as Record<string, number>)[key]);
+            apply(array => (array.length = index + 5));
           } else if (operation < 18) {
             apply(array => Object.defineProperty(array, 'length', { value: index }));
           } else if (operation < 19) {

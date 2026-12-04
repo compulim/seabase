@@ -243,6 +243,9 @@ function measureTime(op: () => unknown): number {
   return (elapsed * 1000) / count;
 }
 
+// Allocations below this are within the noise of process.memoryUsage() and treated as constant.
+const MEMORY_FLOOR_BYTES = 64;
+
 /** Returns approximated bytes allocated per operation, the young generation should be large enough to avoid GC. */
 function measureAllocation(op: () => unknown): number | undefined {
   collectGarbage();
@@ -289,10 +292,28 @@ function measureRetained(count: number, create: () => unknown): number {
   return retained;
 }
 
-/** Estimates the exponent "k" in O(n^k) using least squares regression on log-log scale. */
-function estimateComplexity(sizes: readonly number[], times: readonly number[]): string {
-  const xs = sizes.map(Math.log);
-  const ys = times.map(Math.log);
+/**
+ * Estimates the exponent "k" in O(n^k) using least squares regression on log-log scale.
+ *
+ * Unmeasured values (`undefined`) are skipped. Values are clamped to `floor` to avoid noise from near-zero measurements.
+ */
+function estimateComplexity(
+  sizes: readonly number[],
+  values: readonly (number | undefined)[],
+  floor: number = Number.MIN_VALUE
+): string {
+  const points = sizes.flatMap((size, index) => {
+    const value = values[index];
+
+    return typeof value === 'number' ? [[Math.log(size), Math.log(Math.max(value, floor))] as const] : [];
+  });
+
+  if (points.length < 2) {
+    return 'n/a';
+  }
+
+  const xs = points.map(([x]) => x);
+  const ys = points.map(([, y]) => y);
   const meanX = xs.reduce((sum, x) => sum + x, 0) / xs.length;
   const meanY = ys.reduce((sum, y) => sum + y, 0) / ys.length;
   let numerator = 0;
@@ -338,6 +359,9 @@ function main(): void {
   for (const scenario of scenarios) {
     const rows: Record<string, Record<string, string>> = {};
     const times = new Map<Implementation, number[]>(implementations.map(implementation => [implementation, []]));
+    const allocations = new Map<Implementation, (number | undefined)[]>(
+      implementations.map(implementation => [implementation, []])
+    );
 
     for (const size of SIZES) {
       const row: Record<string, string> = {};
@@ -345,11 +369,13 @@ function main(): void {
       for (const implementation of implementations) {
         const { op, teardown } = scenario.setup(implementation, size);
         const time = measureTime(op);
+        const allocation = measureAllocation(op);
 
         row[`${implementation.name} µs/op`] = formatMicroseconds(time);
-        row[`${implementation.name} alloc/op`] = formatBytes(measureAllocation(op));
+        row[`${implementation.name} alloc/op`] = formatBytes(allocation);
 
         times.get(implementation)?.push(time);
+        allocations.get(implementation)?.push(allocation);
         teardown?.();
       }
 
@@ -360,6 +386,11 @@ function main(): void {
 
     for (const implementation of implementations) {
       complexityRow[`${implementation.name} µs/op`] = estimateComplexity(SIZES, times.get(implementation) || []);
+      complexityRow[`${implementation.name} alloc/op`] = estimateComplexity(
+        SIZES,
+        allocations.get(implementation) || [],
+        MEMORY_FLOOR_BYTES
+      );
     }
 
     rows['Complexity'] = complexityRow;
@@ -369,6 +400,13 @@ function main(): void {
   }
 
   const memoryRows: Record<string, Record<string, string>> = {};
+  const retainedBytes = new Map<string, number[]>();
+  const record = (column: string, bytes: number): string => {
+    retainedBytes.has(column) || retainedBytes.set(column, []);
+    retainedBytes.get(column)?.push(bytes);
+
+    return formatBytes(bytes);
+  };
 
   for (const size of SIZES) {
     const initial = createInitial(size);
@@ -377,7 +415,8 @@ function main(): void {
     const row: Record<string, string> = {};
 
     for (const implementation of implementations) {
-      row[`${implementation.name} committed`] = formatBytes(
+      row[`${implementation.name} committed`] = record(
+        `${implementation.name} committed`,
         measureRetained(count, () => implementation.create(initial))
       );
 
@@ -385,7 +424,8 @@ function main(): void {
       let index = 0;
 
       // Retained memory of N pending changes, excluding the object itself.
-      row[`${implementation.name} N pending changes`] = formatBytes(
+      row[`${implementation.name} N pending changes`] = record(
+        `${implementation.name} N pending changes`,
         measureRetained(count, () => {
           const object = objects[index++] as Bag;
 
@@ -400,6 +440,14 @@ function main(): void {
 
     memoryRows[`N = ${size}`] = row;
   }
+
+  const memoryComplexityRow: Record<string, string> = {};
+
+  for (const [column, bytes] of retainedBytes) {
+    memoryComplexityRow[column] = estimateComplexity(SIZES, bytes, MEMORY_FLOOR_BYTES);
+  }
+
+  memoryRows['Complexity'] = memoryComplexityRow;
 
   console.log('Retained memory per instance');
   console.table(memoryRows);

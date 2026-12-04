@@ -33,10 +33,9 @@ scenario(
       });
 
     bdd
-      .given('an undoable with value 123', () => {
-        const undoable = createUndoable<MyValue>({ value: 1 });
-
-        undoable.value = 123;
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .and('assigned with value 2', undoable => {
+        undoable.value = 2;
 
         return undoable;
       })
@@ -45,7 +44,7 @@ scenario(
       .and('should return the original value', undoable => assert.equal(undoable.value, 1));
 
     bdd
-      .given('an undoable', () => createUndoable<MyValue>({ value: 1 }))
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
       .when('deleting property "value" without commit', undoable => {
         delete undoable.value;
       })
@@ -54,7 +53,7 @@ scenario(
       .then('should be restored', undoable => assert.equal(undoable.value, 1));
 
     bdd
-      .given('an undoable', () => createUndoable<MyValue>({ value: 1 }))
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
       .when('defining a getter', undoable => {
         try {
           Object.defineProperty(undoable, 'value', { get: () => 2 });

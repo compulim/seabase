@@ -357,6 +357,234 @@ scenario(
   facility
 );
 
+/** Asserts all read members of the undoable set behave the same as the reference `Set`, including iteration order. */
+function expectSameAsSet(undoableSet: Set<number>, reference: Set<number>): void {
+  const other = new Set([0, 2, 4, 6, 8]);
+
+  for (let value = -1; value <= 10; value++) {
+    expect(undoableSet.has(value)).toBe(reference.has(value));
+  }
+
+  expect(undoableSet.size).toBe(reference.size);
+  expect([...undoableSet]).toEqual([...reference]);
+  expect(Array.from(undoableSet[globalThis.Symbol.iterator]())).toEqual([...reference]);
+  expect(Array.from(undoableSet.entries())).toEqual(Array.from(reference.entries()));
+  expect(Array.from(undoableSet.keys())).toEqual(Array.from(reference.keys()));
+  expect(Array.from(undoableSet.values())).toEqual(Array.from(reference.values()));
+
+  const forEachCalls: unknown[][] = [];
+
+  undoableSet.forEach((value, key, set) => forEachCalls.push([value, key, set === undoableSet]));
+
+  expect(forEachCalls).toEqual([...reference].map(value => [value, value, true]));
+
+  // Undoable set as `this`.
+  expect([...undoableSet.union(other)]).toEqual([...reference.union(other)]);
+  expect([...undoableSet.intersection(other)]).toEqual([...reference.intersection(other)]);
+  expect([...undoableSet.difference(other)]).toEqual([...reference.difference(other)]);
+  expect([...undoableSet.symmetricDifference(other)]).toEqual([...reference.symmetricDifference(other)]);
+  expect(undoableSet.isSubsetOf(other)).toBe(reference.isSubsetOf(other));
+  expect(undoableSet.isSupersetOf(other)).toBe(reference.isSupersetOf(other));
+  expect(undoableSet.isDisjointFrom(other)).toBe(reference.isDisjointFrom(other));
+
+  // Undoable set as argument.
+  expect([...other.union(undoableSet)]).toEqual([...other.union(reference)]);
+  expect([...other.intersection(undoableSet)]).toEqual([...other.intersection(reference)]);
+  expect([...other.difference(undoableSet)]).toEqual([...other.difference(reference)]);
+  expect([...other.symmetricDifference(undoableSet)]).toEqual([...other.symmetricDifference(reference)]);
+  expect(other.isSubsetOf(undoableSet)).toBe(other.isSubsetOf(reference));
+  expect(other.isSupersetOf(undoableSet)).toBe(other.isSupersetOf(reference));
+  expect(other.isDisjointFrom(undoableSet)).toBe(other.isDisjointFrom(reference));
+
+  // Copies.
+  expect([...new Set(undoableSet)]).toEqual([...reference]);
+  expect(Array.from(undoableSet)).toEqual(Array.from(reference));
+}
+
+scenario(
+  'UndoableSet reads dirty changes like a mutable Set',
+  bdd => {
+    bdd
+      .given('an undoable set and a reference Set of 1, 2, 3', () => ({
+        reference: new Set([1, 2, 3]),
+        undoableSet: createUndoableSet([1, 2, 3])
+      }))
+
+      .when('a new value is added', ({ reference, undoableSet }) => {
+        reference.add(4);
+        undoableSet.add(4);
+      })
+
+      .then('should read the same as the reference Set', ({ reference, undoableSet }) => {
+        expect([...undoableSet]).toEqual([1, 2, 3, 4]);
+        expectSameAsSet(undoableSet, reference);
+      })
+
+      .when('a checkpointed value is deleted', ({ reference, undoableSet }) => {
+        reference.delete(2);
+        undoableSet.delete(2);
+      })
+
+      .then('should read the same as the reference Set', ({ reference, undoableSet }) => {
+        expect([...undoableSet]).toEqual([1, 3, 4]);
+        expectSameAsSet(undoableSet, reference);
+      })
+
+      .when('the deleted value is re-added', ({ reference, undoableSet }) => {
+        reference.add(2);
+        undoableSet.add(2);
+      })
+
+      .then('should enumerate the re-added value last', ({ reference, undoableSet }) => {
+        expect([...undoableSet]).toEqual([1, 3, 4, 2]);
+        expectSameAsSet(undoableSet, reference);
+      })
+
+      .when('the first value is deleted and re-added', ({ reference, undoableSet }) => {
+        reference.delete(1);
+        reference.add(1);
+        undoableSet.delete(1);
+        undoableSet.add(1);
+      })
+
+      .then('should enumerate the re-added value last', ({ reference, undoableSet }) => {
+        expect([...undoableSet]).toEqual([3, 4, 2, 1]);
+        expectSameAsSet(undoableSet, reference);
+      })
+
+      .when('checkpoint() is called', ({ undoableSet }) => undoableSet[Symbol.checkpoint]())
+
+      .then('should keep the dirty order', ({ reference, undoableSet }) => {
+        expect([...undoableSet]).toEqual([3, 4, 2, 1]);
+        expectSameAsSet(undoableSet, reference);
+      })
+
+      .when('more changes are made', ({ reference, undoableSet }) => {
+        for (const set of [reference, undoableSet]) {
+          set.delete(4);
+          set.add(5);
+          set.add(4);
+          set.delete(3);
+        }
+      })
+
+      .then('should read the same as the reference Set', ({ reference, undoableSet }) => {
+        expect([...undoableSet]).toEqual([2, 1, 5, 4]);
+        expectSameAsSet(undoableSet, reference);
+      })
+
+      .when('restore() is called', ({ undoableSet }) => undoableSet[Symbol.restore]())
+
+      .then('should read the same as the checkpointed Set', ({ undoableSet }) => {
+        expect([...undoableSet]).toEqual([3, 4, 2, 1]);
+        expectSameAsSet(undoableSet, new Set([3, 4, 2, 1]));
+      })
+
+      .when('clear() is called', ({ undoableSet }) => undoableSet.clear())
+
+      .then('should read the same as an empty Set', ({ undoableSet }) => expectSameAsSet(undoableSet, new Set()))
+
+      .when('values are added after clear()', ({ undoableSet }) => {
+        undoableSet.add(4);
+        undoableSet.add(7);
+      })
+
+      .then('should read the same as the reference Set', ({ undoableSet }) => {
+        expect([...undoableSet]).toEqual([4, 7]);
+        expectSameAsSet(undoableSet, new Set([4, 7]));
+      })
+
+      .when('restore() is called after clear()', ({ undoableSet }) => undoableSet[Symbol.restore]())
+
+      .then('should restore the checkpointed order', ({ undoableSet }) => {
+        expect([...undoableSet]).toEqual([3, 4, 2, 1]);
+        expectSameAsSet(undoableSet, new Set([3, 4, 2, 1]));
+      });
+
+    bdd
+      .given('an undoable set of 1, 2, 3 with a live iterator', () => {
+        const undoableSet = createUndoableSet([1, 2, 3]);
+
+        return { iterator: undoableSet.values(), undoableSet };
+      })
+
+      .when('values are changed while iterating', ({ iterator, undoableSet }) => {
+        const values = [iterator.next().value];
+
+        undoableSet.delete(2);
+        undoableSet.add(4);
+        undoableSet.add(1);
+
+        for (const value of iterator) {
+          values.push(value);
+        }
+
+        return values;
+      })
+
+      .then('should see dirty changes like a mutable Set', (_, values) => {
+        const reference = new Set([1, 2, 3]);
+        const iterator = reference.values();
+        const expected = [iterator.next().value];
+
+        reference.delete(2);
+        reference.add(4);
+        reference.add(1);
+
+        for (const value of iterator) {
+          expected.push(value);
+        }
+
+        expect(values).toEqual(expected);
+        expect(values).toEqual([1, 3, 4]);
+      });
+
+    bdd
+      .given('an undoable set and a reference Set', () => ({
+        reference: new Set<number>([0, 1, 2, 3, 4]),
+        undoableSet: createUndoableSet<number>([0, 1, 2, 3, 4])
+      }))
+
+      .when('random changes, checkpoints and restores are made', ({ reference, undoableSet }) => {
+        // Deterministic pseudo-random sequence (linear congruential generator).
+        let seed = 1;
+        const random = (max: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % max;
+        let checkpointed = [...reference];
+
+        for (let step = 0; step < 1_000; step++) {
+          const operation = random(20);
+          const value = random(10);
+
+          if (operation < 8) {
+            reference.add(value);
+            undoableSet.add(value);
+          } else if (operation < 16) {
+            expect(undoableSet.delete(value)).toBe(reference.delete(value));
+          } else if (operation < 17) {
+            reference.clear();
+            undoableSet.clear();
+          } else if (operation < 19) {
+            undoableSet[Symbol.checkpoint]();
+            checkpointed = [...reference];
+          } else {
+            undoableSet[Symbol.restore]();
+            reference.clear();
+            checkpointed.forEach(value => reference.add(value));
+          }
+
+          expect([...undoableSet]).toEqual([...reference]);
+        }
+
+        expectSameAsSet(undoableSet, reference);
+      })
+
+      .then('should always read the same as the reference Set', ({ reference, undoableSet }) =>
+        expectSameAsSet(undoableSet, reference)
+      );
+  },
+  facility
+);
+
 // Loading another copy of the module, similar to loading 2 versions of the package.
 const anotherCopy: typeof import('./createUndoableSet.ts') = await import(
   new URL('./createUndoableSet.ts?another-copy', import.meta.url).href

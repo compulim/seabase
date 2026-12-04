@@ -12,6 +12,10 @@
     }
   },
   "main": "./dist/index.js",
+  "files": [
+    "./*.js",
+    "./dist/"
+  ],
   "scripts": {
     "benchmark": "node --expose-gc --max-semi-space-size=64 ./src/createUndoable.benchmark.ts",
     "build": "tsup",

@@ -1,4 +1,5 @@
 import { createUndoable, type Undoable } from './createUndoable.ts';
+import { createUndoableObject, type UndoableObject } from './createUndoableObject.ts';
 import { measureRetained, printHeader, runRetainedMemory, runScenarios, type Scenario } from './helper.benchmark.ts';
 import * as Symbol from './symbol.ts';
 
@@ -26,6 +27,12 @@ const implementations: readonly Implementation[] = [
     create: initial => createUndoable(initial) as Bag,
     commit: object => ((object as Undoable<Bag>)[Symbol.checkpoint](), object),
     rollback: object => ((object as Undoable<Bag>)[Symbol.restore](), object)
+  },
+  {
+    name: 'createUndoableObject',
+    create: initial => createUndoableObject(initial) as Bag,
+    commit: object => ((object as UndoableObject<Bag>)[Symbol.checkpoint](), object),
+    rollback: object => ((object as UndoableObject<Bag>)[Symbol.restore](), object)
   },
   {
     // Baseline: mutable object with a snapshot by shallow cloning, the identity of the object changes on every rollback.
@@ -151,6 +158,38 @@ const scenarios: readonly Scenario<Implementation>[] = [
     }
   },
   {
+    name: 'Set all N properties → rollback',
+    setup: (implementation, size) => {
+      const keys = Object.keys(createInitial(size));
+      let object = implementation.create(createInitial(size));
+      let value = 0;
+
+      return {
+        op: () => {
+          for (const key of keys) {
+            object[key] = value++;
+          }
+
+          return (object = implementation.rollback(object));
+        }
+      };
+    }
+  },
+  {
+    name: 'Delete 1 → rollback',
+    setup: (implementation, size) => {
+      let object = implementation.create(createInitial(size));
+
+      return {
+        op: () => {
+          delete object['k0'];
+
+          return (object = implementation.rollback(object));
+        }
+      };
+    }
+  },
+  {
     name: 'Delete 1 → commit → add 1 → commit',
     setup: (implementation, size) => {
       let object = implementation.create(createInitial(size));
@@ -165,6 +204,14 @@ const scenarios: readonly Scenario<Implementation>[] = [
           return (object = implementation.commit(object));
         }
       };
+    }
+  },
+  {
+    name: 'Object.keys() (no pending change)',
+    setup: (implementation, size) => {
+      const object = implementation.create(createInitial(size));
+
+      return { op: () => Object.keys(object) };
     }
   },
   {
@@ -188,9 +235,31 @@ const scenarios: readonly Scenario<Implementation>[] = [
     }
   },
   {
+    name: 'Object.keys() (1 pending deletion)',
+    setup: (implementation, size) => {
+      const object = implementation.create(createInitial(size));
+
+      delete object['k0'];
+
+      return { op: () => Object.keys(object) };
+    }
+  },
+  {
     name: 'JSON.stringify() (no pending change)',
     setup: (implementation, size) => {
       const object = implementation.create(createInitial(size));
+
+      return { op: () => JSON.stringify(object) };
+    }
+  },
+  {
+    name: 'JSON.stringify() (N pending changes)',
+    setup: (implementation, size) => {
+      const object = implementation.create(createInitial(size));
+
+      for (const key of Object.keys(object)) {
+        object[key] = -1;
+      }
 
       return { op: () => JSON.stringify(object) };
     }

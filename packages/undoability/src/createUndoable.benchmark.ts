@@ -1,4 +1,5 @@
-import { commitSymbol, createUndoable, rollbackSymbol, type Undoable } from './createUndoable.ts';
+import { createUndoable, type Undoable } from './createUndoable.ts';
+import * as Symbol from './symbol.ts';
 
 // Run with "npm run benchmark", environment variables:
 // - BENCHMARK_DURATION_MS: duration of each measurement, defaults to 150.
@@ -32,8 +33,8 @@ const implementations: readonly Implementation[] = [
   {
     name: 'createUndoable',
     create: initial => createUndoable(initial) as Bag,
-    commit: object => ((object as Undoable<Bag>)[commitSymbol](), object),
-    rollback: object => ((object as Undoable<Bag>)[rollbackSymbol](), object)
+    commit: object => ((object as Undoable<Bag>)[Symbol.checkpoint](), object),
+    rollback: object => ((object as Undoable<Bag>)[Symbol.restore](), object)
   },
   {
     // Baseline: mutable object with a snapshot by shallow cloning, the identity of the object changes on every rollback.

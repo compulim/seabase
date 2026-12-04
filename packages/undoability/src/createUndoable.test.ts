@@ -1,7 +1,8 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { commitSymbol, createUndoable, rollbackSymbol, type Undoable } from './createUndoable.ts';
+import { createUndoable, type Undoable } from './createUndoable.ts';
+import * as Symbol from './symbol.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
 
@@ -11,10 +12,10 @@ type WithCustomProperties<T> = T & Record<string, unknown>;
 
 type Key = string | symbol;
 
-const symbolKey = Symbol('symbol key');
+const symbolKey = globalThis.Symbol('symbol key');
 
 scenario(
-  'Undoable commit/rollback',
+  'Undoable checkpoint/restore',
   bdd => {
     const changing = bdd
       .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
@@ -34,7 +35,7 @@ scenario(
       .and('should enumerate changes', ({ person }) => expect({ ...person }).toEqual({ age: 1, name: 'Jane' }));
 
     changing
-      .when('commit() is called', ({ person }) => person[commitSymbol]())
+      .when('checkpoint() is called', ({ person }) => person[Symbol.checkpoint]())
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should keep the changes', ({ person }) => {
@@ -42,7 +43,7 @@ scenario(
         expect(person.age).toBe(1);
       })
 
-      .when('rollback() is called after commit', ({ person }) => person[rollbackSymbol]())
+      .when('restore() is called after checkpoint', ({ person }) => person[Symbol.restore]())
 
       .then('should return false', (_, result) => expect(result).toBe(false))
       .and('should be no-op', ({ person }) => {
@@ -51,15 +52,15 @@ scenario(
         expect({ ...person }).toEqual({ age: 1, name: 'Jane' });
       })
 
-      .when('further changes are made and rollback() is called', ({ person }) => {
+      .when('further changes are made and restore() is called', ({ person }) => {
         person.name = 'Joe';
         person.hobby = 'chess';
 
-        return person[rollbackSymbol]();
+        return person[Symbol.restore]();
       })
 
       .then('should return true', (_, result) => expect(result).toBe(true))
-      .and('should undo changes made since the last commit', ({ person }) => {
+      .and('should undo changes made since the last checkpoint', ({ person }) => {
         expect(person.name).toBe('Jane');
         expect(person.age).toBe(1);
         expect('hobby' in person).toBe(false);
@@ -67,7 +68,7 @@ scenario(
       });
 
     changing
-      .when('rollback() is called', ({ person }) => person[rollbackSymbol]())
+      .when('restore() is called', ({ person }) => person[Symbol.restore]())
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should undo the changes', ({ person }) => {
@@ -75,7 +76,7 @@ scenario(
         expect(person.age).toBe(0);
       })
 
-      .when('commit() is called after rollback', ({ person }) => person[commitSymbol]())
+      .when('checkpoint() is called after restore', ({ person }) => person[Symbol.checkpoint]())
 
       .then('should return false', (_, result) => expect(result).toBe(false))
       .and('should keep the initial values', ({ person }) => {
@@ -91,11 +92,11 @@ scenario(
     bdd
       .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
 
-      .when('commit() and rollback() are called multiple times without changes', ({ person }) => [
-        person[commitSymbol](),
-        person[commitSymbol](),
-        person[rollbackSymbol](),
-        person[rollbackSymbol]()
+      .when('checkpoint() and restore() are called multiple times without changes', ({ person }) => [
+        person[Symbol.checkpoint](),
+        person[Symbol.checkpoint](),
+        person[Symbol.restore](),
+        person[Symbol.restore]()
       ])
 
       .then('should always return false', (_, results) => expect(results).toEqual([false, false, false, false]))
@@ -120,7 +121,7 @@ scenario(
         expect(Object.keys(person)).toEqual(['age', 'name', 'hobby']);
       })
 
-      .when('commit() is called', ({ person }) => person[commitSymbol]())
+      .when('checkpoint() is called', ({ person }) => person[Symbol.checkpoint]())
 
       .then('should keep the property', ({ person }) => {
         expect(person.hobby).toBe('chess');
@@ -140,17 +141,17 @@ scenario(
         expect(Object.getOwnPropertyDescriptor(person, 'hobby')).toBeUndefined();
       })
 
-      .when('rollback() is called', ({ person }) => person[rollbackSymbol]())
+      .when('restore() is called', ({ person }) => person[Symbol.restore]())
 
       .then('should restore the deleted property', ({ person }) => {
         expect(person.hobby).toBe('chess');
         expect(Object.keys(person)).toEqual(['age', 'name', 'hobby']);
       })
 
-      .when('the property is deleted and commit() is called', ({ person }) => {
+      .when('the property is deleted and checkpoint() is called', ({ person }) => {
         delete person.hobby;
 
-        return person[commitSymbol]();
+        return person[Symbol.checkpoint]();
       })
 
       .then('should be deleted', ({ person }) => {
@@ -159,7 +160,7 @@ scenario(
         expect(Object.keys(person)).toEqual(['age', 'name']);
       })
 
-      .when('rollback() is called after commit', ({ person }) => person[rollbackSymbol]())
+      .when('restore() is called after checkpoint', ({ person }) => person[Symbol.restore]())
 
       .then('should not restore the deleted property', ({ person }) => expect('hobby' in person).toBe(false));
 
@@ -170,7 +171,7 @@ scenario(
         person.hobby = 'chess';
         delete person.hobby;
 
-        return person[commitSymbol]();
+        return person[Symbol.checkpoint]();
       })
 
       .then('should not add the property', ({ person }) => expect('hobby' in person).toBe(false));
@@ -184,7 +185,7 @@ scenario(
         delete person.name;
         person.name = 'Jane';
 
-        return (person as Undoable<Person>)[commitSymbol]();
+        return (person as Undoable<Person>)[Symbol.checkpoint]();
       })
 
       .then('should keep the new value', ({ person }) => {
@@ -209,8 +210,8 @@ scenario(
       .then('should enumerate in the same order as an ordinary object', (_, keys) =>
         expect(keys).toEqual(['0', '2', '10', 'name', 'hobby', symbolKey])
       )
-      .and('should enumerate in the same order after commit', ({ undoable }, keys) => {
-        undoable[commitSymbol]();
+      .and('should enumerate in the same order after checkpoint', ({ undoable }, keys) => {
+        undoable[Symbol.checkpoint]();
 
         expect(Reflect.ownKeys(undoable)).toEqual(keys);
         expect(JSON.stringify(undoable)).toBe('{"0":"first","2":"two","10":"ten","name":"John","hobby":"chess"}');
@@ -229,8 +230,8 @@ scenario(
       })
 
       .then('should move to the end, same as an ordinary object', (_, keys) => expect(keys).toEqual(['a', 'c', 'b']))
-      .and('should enumerate in the same order after commit', ({ undoable }, keys) => {
-        expect(undoable[commitSymbol]()).toBe(true);
+      .and('should enumerate in the same order after checkpoint', ({ undoable }, keys) => {
+        expect(undoable[Symbol.checkpoint]()).toBe(true);
         expect(Object.keys(undoable)).toEqual(keys);
       });
 
@@ -288,7 +289,7 @@ scenario(
         expect(JSON.parse(JSON.stringify(person))).toEqual(person.toJSON())
       )
 
-      .when('rollback() is called', ({ person }) => person[rollbackSymbol]())
+      .when('restore() is called', ({ person }) => person[Symbol.restore]())
 
       .then('JSON.parse(JSON.stringify()) should return committed values', ({ person }) =>
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, name: 'John', type: 'person' })
@@ -302,7 +303,7 @@ scenario(
   bdd => {
     bdd.given
       .oneOf<{ key: string; person: Undoable<WithCustomProperties<Person>> }>(
-        ['commit', 'constructor', 'hasOwnProperty', 'prototype', 'rollback', 'toString'].map(
+        ['checkpoint', 'commit', 'constructor', 'hasOwnProperty', 'prototype', 'restore', 'rollback', 'toString'].map(
           key =>
             [
               `a person and the key ${JSON.stringify(key)}`,
@@ -318,7 +319,7 @@ scenario(
       .when('it is set and committed', ({ key, person }) => {
         person[key] = 'value';
 
-        return person[commitSymbol]();
+        return person[Symbol.checkpoint]();
       })
 
       .then('should be an ordinary property', ({ key, person }) => {
@@ -326,15 +327,15 @@ scenario(
         expect(Object.keys(person)).toEqual(['age', 'name', key]);
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, name: 'John', [key]: 'value' });
       })
-      .and('commit() and rollback() should still work', ({ person }) => {
+      .and('checkpoint() and restore() should still work', ({ person }) => {
         person.age = 1;
 
-        expect(person[rollbackSymbol]()).toBe(true);
+        expect(person[Symbol.restore]()).toBe(true);
         expect(person.age).toBe(0);
 
         person.age = 2;
 
-        expect(person[commitSymbol]()).toBe(true);
+        expect(person[Symbol.checkpoint]()).toBe(true);
         expect(person.age).toBe(2);
       });
   },
@@ -381,7 +382,7 @@ scenario(
       .and('should not change the prototype', ({ person }) => expect(Object.getPrototypeOf(person)).toBeNull())
       .and('should not have "polluted"', ({ person }) => expect(person['polluted']).toBeUndefined())
       .and('should not save to the overlay', ({ person }) => {
-        person[commitSymbol]();
+        person[Symbol.checkpoint]();
 
         expect(Reflect.ownKeys(person)).toEqual(['age', 'name']);
       })
@@ -446,7 +447,7 @@ scenario(
         .then('should throw TypeError', (_, error) => expect(error).toBeInstanceOf(TypeError))
         .and('should not save to the overlay', ({ person }) => expect('extra' in person).toBe(false))
 
-        .when('commit() is called', ({ person }) => person[commitSymbol]())
+        .when('checkpoint() is called', ({ person }) => person[Symbol.checkpoint]())
 
         .then('should not commit the property', ({ person }) => expect('extra' in person).toBe(false));
     }
@@ -461,7 +462,7 @@ scenario(
         Object.defineProperty(person, 'name', {});
         Object.defineProperty(person, 'empty', {});
 
-        return person[commitSymbol]();
+        return person[Symbol.checkpoint]();
       })
 
       .then('should commit as an ordinary property', ({ person }) => {
@@ -507,7 +508,7 @@ scenario(
       .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
       .and('should dirty read', ({ person }) => expect({ ...person }).toEqual({ age: 0, hobby: 'chess', name: 'Jane' }))
 
-      .when('rollback() is called', ({ person }) => person[rollbackSymbol]())
+      .when('restore() is called', ({ person }) => person[Symbol.restore]())
 
       .then('should undo the changes', ({ person }) => expect({ ...person }).toEqual({ age: 0, name: 'John' }));
   },
@@ -525,8 +526,8 @@ scenario(
       ])
 
       .when('getting the operations', object => [
-        (object as Partial<Undoable>)[commitSymbol],
-        (object as Partial<Undoable>)[rollbackSymbol]
+        (object as Partial<Undoable>)[Symbol.checkpoint],
+        (object as Partial<Undoable>)[Symbol.restore]
       ])
 
       .then('should not have the operations', (_, operations) => expect(operations).toEqual([undefined, undefined]));
@@ -537,7 +538,7 @@ scenario(
 scenario(
   'Undoable with initial values',
   bdd => {
-    const symbol = Symbol('symbol');
+    const symbol = globalThis.Symbol('symbol');
 
     bdd
       .given('an initial object', () => {
@@ -583,7 +584,7 @@ scenario(
       })
       .and('should not modify the initial object', ({ initial }, undoable) => {
         undoable.age = 99;
-        undoable[commitSymbol]();
+        undoable[Symbol.checkpoint]();
 
         expect(initial.age).toBe(18);
       })
@@ -591,7 +592,7 @@ scenario(
         undoable[symbol] = 'changed';
 
         expect(undoable[symbol]).toBe('changed');
-        expect(undoable[rollbackSymbol]()).toBe(true);
+        expect(undoable[Symbol.restore]()).toBe(true);
         expect(undoable[symbol]).toBe('symbol');
       });
 
@@ -607,7 +608,7 @@ scenario(
       .and('should commit', (_, undoable) => {
         undoable.value = 1;
 
-        expect(undoable[commitSymbol]()).toBe(true);
+        expect(undoable[Symbol.checkpoint]()).toBe(true);
         expect(undoable.value).toBe(1);
       });
   },
@@ -627,19 +628,19 @@ scenario(
       })
 
       .then('the symbols should be registered in the global symbol registry', () => {
-        expect(commitSymbol).toBe(Symbol.for('undoability.commit'));
-        expect(rollbackSymbol).toBe(Symbol.for('undoability.rollback'));
+        expect(Symbol.checkpoint).toBe(globalThis.Symbol.for('undoability.checkpoint'));
+        expect(Symbol.restore).toBe(globalThis.Symbol.for('undoability.restore'));
       })
       .and('the operations should be functions', ({ person }) => {
-        expect(typeof person[commitSymbol]).toBe('function');
-        expect(typeof person[rollbackSymbol]).toBe('function');
+        expect(typeof person[Symbol.checkpoint]).toBe('function');
+        expect(typeof person[Symbol.restore]).toBe('function');
       })
       .and('the operations should be detectable with "in"', ({ person }) => {
-        expect(commitSymbol in person).toBe(true);
-        expect(rollbackSymbol in person).toBe(true);
+        expect(Symbol.checkpoint in person).toBe(true);
+        expect(Symbol.restore in person).toBe(true);
       })
       .and('the operations should not be own properties', ({ person }) => {
-        for (const symbol of [commitSymbol, rollbackSymbol]) {
+        for (const symbol of [Symbol.checkpoint, Symbol.restore]) {
           expect(Reflect.ownKeys(person)).not.toContain(symbol);
           expect(Object.getOwnPropertyDescriptor(person, symbol)).toBeUndefined();
           expect(Object.getOwnPropertySymbols({ ...person })).not.toContain(symbol);
@@ -648,23 +649,23 @@ scenario(
         expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, name: 'Jane' });
       })
       .and('setting, defining, or deleting the operations should throw', ({ person }) => {
-        for (const symbol of [commitSymbol, rollbackSymbol]) {
+        for (const symbol of [Symbol.checkpoint, Symbol.restore]) {
           expect(() => ((person as Record<symbol, unknown>)[symbol] = () => false)).toThrow(TypeError);
           expect(() => Object.defineProperty(person, symbol, { value: () => false })).toThrow(TypeError);
           expect(() => delete (person as Record<symbol, unknown>)[symbol]).toThrow(TypeError);
         }
       })
       .and('the operations should work when detached from the object', ({ person }) => {
-        const rollback = person[rollbackSymbol];
+        const restore = person[Symbol.restore];
 
-        expect(rollback()).toBe(true);
+        expect(restore()).toBe(true);
         expect(person.name).toBe('John');
       });
 
     bdd.given
       .oneOf<object>([
-        ['an initial object with the commit symbol', () => ({ [commitSymbol]: () => false })],
-        ['an initial object with the rollback symbol', () => ({ [rollbackSymbol]: () => false })]
+        ['an initial object with the checkpoint symbol', () => ({ [Symbol.checkpoint]: () => false })],
+        ['an initial object with the restore symbol', () => ({ [Symbol.restore]: () => false })]
       ])
 
       .when('an undoable object is created with the initial object', initial => () => createUndoable(initial))
@@ -679,6 +680,10 @@ const anotherCopy: typeof import('./createUndoable.ts') = await import(
   new URL('./createUndoable.ts?another-copy', import.meta.url).href
 );
 
+const anotherCopySymbol: typeof import('./symbol.ts') = await import(
+  new URL('./symbol.ts?another-copy', import.meta.url).href
+);
+
 scenario(
   'Undoable with multiple copies of the module',
   bdd => {
@@ -687,28 +692,28 @@ scenario(
         person: anotherCopy.createUndoable<Person>({ age: 0, name: 'John' })
       }))
 
-      .when('commit() is called', ({ person }) => {
+      .when('checkpoint() is called', ({ person }) => {
         person.name = 'Jane';
 
-        return person[commitSymbol]();
+        return person[Symbol.checkpoint]();
       })
 
       .then('another copy should be a different module instance', () => {
         expect(anotherCopy.createUndoable).not.toBe(createUndoable);
-        expect(anotherCopy.commitSymbol).toBe(commitSymbol);
-        expect(anotherCopy.rollbackSymbol).toBe(rollbackSymbol);
+        expect(anotherCopySymbol.checkpoint).toBe(Symbol.checkpoint);
+        expect(anotherCopySymbol.restore).toBe(Symbol.restore);
       })
       .and('should return true', (_, result) => expect(result).toBe(true))
-      .and('should commit the changes', ({ person }) => expect(person.name).toBe('Jane'))
+      .and('should checkpoint the changes', ({ person }) => expect(person.name).toBe('Jane'))
 
-      .when('rollback() is called', ({ person }) => {
+      .when('restore() is called', ({ person }) => {
         person.name = 'Joe';
 
-        return person[rollbackSymbol]();
+        return person[Symbol.restore]();
       })
 
       .then('should return true', (_, result) => expect(result).toBe(true))
-      .and('should rollback the changes', ({ person }) => expect(person.name).toBe('Jane'));
+      .and('should restore the changes', ({ person }) => expect(person.name).toBe('Jane'));
   },
   facility
 );

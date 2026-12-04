@@ -13,6 +13,10 @@
       "default": "./dist/index.js"
     }
   },
+  "files": [
+    "./*.js",
+    "./dist/"
+  ],
   "scripts": {
     "benchmark": "node --expose-gc --max-semi-space-size=64 ./src/createCommittable.benchmark.ts",
     "build": "tsup",

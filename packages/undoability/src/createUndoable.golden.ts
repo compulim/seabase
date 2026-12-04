@@ -122,6 +122,22 @@ scenario(
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false))
       .when('commit', undoable => undoable[commitSymbol]())
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
+
+    // Reflect.ownKeys() order.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<{ one?: number; two?: number }>({ one: 1, two: 2 }))
+      .and('property "one" is deleted', undoable => {
+        delete undoable.one;
+
+        return undoable;
+      })
+      .and('property "one" is re-added', undoable => {
+        undoable.one = 10;
+
+        return undoable;
+      })
+      .when('Reflect.ownKeys() is called', undoable => Reflect.ownKeys(undoable))
+      .then('should return ["two", "one"]', (_, outcome) => assert.deepEqual(outcome, ['two', 'one']));
   },
   { afterEach, beforeEach, describe, it }
 );

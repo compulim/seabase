@@ -118,7 +118,8 @@ function copyArray(array: readonly unknown[]): unknown[] {
 
   const copy: unknown[] = [];
 
-  for (const key of Object.keys(array)) {
+  // Non-enumerable elements are copied too, same as `concat()`.
+  for (const key of Object.getOwnPropertyNames(array)) {
     const index = toIndex(key);
 
     index === -1 || (copy[index] = array[index]);

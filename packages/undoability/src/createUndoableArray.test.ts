@@ -350,6 +350,20 @@ scenario(
       });
 
     bdd
+      .given('an array with a non-enumerable element and Symbol.isConcatSpreadable of false', () => {
+        const initial: number[] = [];
+
+        Object.defineProperty(initial, 0, { value: 42 });
+        (initial as unknown as Record<symbol, unknown>)[globalThis.Symbol.isConcatSpreadable] = false;
+
+        return { initial };
+      })
+
+      .when('an undoable array is created from it', ({ initial }) => createUndoableArray(initial))
+
+      .then('should copy the non-enumerable element', (_, array) => expectSameAsArray(array, [42]));
+
+    bdd
       .given('an inherited index setter on the prototype which writes to the array', () => {
         const array = createUndoableArray([1, 2]);
         const prototype = Object.getPrototypeOf(array);

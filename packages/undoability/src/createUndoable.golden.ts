@@ -85,7 +85,7 @@ scenario(
     // Repeated commit.
     bdd
       .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
-      .when('commit() is called', undoable => undoable[commitSymbol]())
+      .when('commit', undoable => undoable[commitSymbol]())
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
 
     bdd
@@ -95,17 +95,17 @@ scenario(
 
         return undoable;
       })
-      .when('commit() is called', undoable => undoable[commitSymbol]())
+      .when('commit', undoable => undoable[commitSymbol]())
       .then('should return `true`', (_, outcome) => assert.equal(outcome, true))
-      .when('commit() is called again', undoable => undoable[commitSymbol]())
+      .when('commit again', undoable => undoable[commitSymbol]())
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false))
-      .when('rollback() is called', undoable => undoable[rollbackSymbol]())
+      .when('rollback', undoable => undoable[rollbackSymbol]())
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
 
     // Repeated rollback.
     bdd
       .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
-      .when('rollback() is called', undoable => undoable[rollbackSymbol]())
+      .when('rollback', undoable => undoable[rollbackSymbol]())
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
 
     bdd
@@ -115,12 +115,12 @@ scenario(
 
         return undoable;
       })
-      .when('rollback() is called', undoable => undoable[rollbackSymbol]())
+      .when('rollback', undoable => undoable[rollbackSymbol]())
       .then('should return `true`', (_, outcome) => assert.equal(outcome, true))
       .and('should have value of 1', undoable => assert.equal(undoable.value, 1))
-      .when('rollback() is called again', undoable => undoable[rollbackSymbol]())
+      .when('rollback again', undoable => undoable[rollbackSymbol]())
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false))
-      .when('commit() is called', undoable => undoable[commitSymbol]())
+      .when('commit', undoable => undoable[commitSymbol]())
       .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
   },
   { afterEach, beforeEach, describe, it }

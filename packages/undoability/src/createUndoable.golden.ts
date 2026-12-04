@@ -1,0 +1,90 @@
+import { scenario } from '@testduet/given-when-then';
+import assert from 'node:assert';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
+import { commit, createUndoable, rollback } from './createUndoable.ts';
+
+scenario(
+  'Golden stories',
+  bdd => {
+    type MyValue = { value?: number | undefined };
+
+    bdd
+      .given('an undoable', () => createUndoable<MyValue>())
+      .when('read property "value"', undoable => undoable.value)
+      .then('should return `undefined`', (_, outcome) => {
+        assert.equal(outcome, undefined);
+      })
+      .when('set "value" without commit', undoable => {
+        undoable.value = 123;
+      })
+      .then('should dirty read `123`', undoable => {
+        assert.equal(undoable.value, 123);
+      })
+      .when('committed', undoable => commit(undoable))
+      .then('should return `123`', undoable => {
+        assert.equal(undoable.value, 123);
+      })
+      .and('commit() should return the undoable', (undoable, outcome) => {
+        assert.equal(undoable, outcome);
+      })
+      .when('rollback after commit', undoable => rollback(undoable))
+      .then('should be no-op and still return `123`', undoable => {
+        assert.equal(undoable.value, 123);
+      });
+
+    bdd
+      .given('an undoable with value 123', () => {
+        const undoable = createUndoable<MyValue>({ value: 1 });
+
+        undoable.value = 123;
+
+        return undoable;
+      })
+      .when('rollback', undoable => rollback(undoable))
+      .then('should return the undoable', (undoable, outcome) => assert.equal(outcome, undoable))
+      .and('should return the original value', undoable => assert.equal(undoable.value, 1));
+
+    bdd
+      .given('an undoable', () => createUndoable<MyValue>({ value: 1 }))
+      .when('deleting property "value" without commit', undoable => {
+        delete undoable.value;
+      })
+      .then('should be deleted', undoable => assert.equal('value' in undoable, false))
+      .when('rollback', undoable => rollback(undoable))
+      .then('should be restored', undoable => assert.equal(undoable.value, 1));
+
+    bdd
+      .given('an undoable', () => createUndoable<MyValue>({ value: 1 }))
+      .when('defining a getter', undoable => {
+        try {
+          Object.defineProperty(undoable, 'value', { get: () => 2 });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should have thrown', (_, error) => assert(error instanceof TypeError))
+      .and('should not be modified', undoable => assert.equal(undoable.value, 1));
+
+    bdd
+      .given('an undoable with "toJSON" property', () => {
+        const toJSON = () => ({
+          boolean: true,
+          number: 123,
+          string: 'Hello, World!'
+        });
+        const toJSONMock = mock.fn(toJSON);
+
+        const undoable = createUndoable({ toJSON: toJSONMock as typeof toJSON });
+
+        return { toJSONMock, undoable };
+      })
+      .when('JSON.stringify() is called', ({ undoable }) => JSON.stringify(undoable))
+      .then('should have called toJSON()', ({ toJSONMock }) => assert.equal(toJSONMock.mock.callCount(), 1))
+      .and('should serialize the outcome of toJSON()', (_, outcome) =>
+        assert.equal(outcome, '{"boolean":true,"number":123,"string":"Hello, World!"}')
+      );
+  },
+  { afterEach, beforeEach, describe, it }
+);

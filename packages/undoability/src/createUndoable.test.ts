@@ -1,0 +1,686 @@
+import { scenario } from '@testduet/given-when-then';
+import { expect } from 'expect';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { commit, createUndoable, rollback, type Undoable } from './createUndoable.ts';
+
+const facility = { afterEach, beforeEach, describe, it };
+
+type Person = { age: number; hobby?: string; name: string };
+
+type WithCustomProperties<T> = T & Record<string, unknown>;
+
+type Key = string | symbol;
+
+const symbolKey = Symbol('symbol key');
+
+scenario(
+  'Undoable commit/rollback',
+  bdd => {
+    const changing = bdd
+      .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
+
+      .when('changes are made to the undoable object', ({ person }) => {
+        person.name = 'Jane';
+        person.age++;
+      })
+
+      .then('the undoable object should be a plain object without prototype', ({ person }) =>
+        expect(Object.getPrototypeOf(person)).toBeNull()
+      )
+      .and('should dirty read', ({ person }) => {
+        expect(person.name).toBe('Jane');
+        expect(person.age).toBe(1);
+      })
+      .and('should enumerate changes', ({ person }) => expect({ ...person }).toEqual({ age: 1, name: 'Jane' }));
+
+    changing
+      .when('commit() is called', ({ person }) => commit(person))
+
+      .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should keep the changes', ({ person }) => {
+        expect(person.name).toBe('Jane');
+        expect(person.age).toBe(1);
+      })
+
+      .when('rollback() is called after commit', ({ person }) => rollback(person))
+
+      .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should be no-op', ({ person }) => {
+        expect(person.name).toBe('Jane');
+        expect(person.age).toBe(1);
+        expect({ ...person }).toEqual({ age: 1, name: 'Jane' });
+      })
+
+      .when('further changes are made and rollback() is called', ({ person }) => {
+        person.name = 'Joe';
+        person.hobby = 'chess';
+
+        return rollback(person);
+      })
+
+      .then('should undo changes made since the last commit', ({ person }) => {
+        expect(person.name).toBe('Jane');
+        expect(person.age).toBe(1);
+        expect('hobby' in person).toBe(false);
+        expect({ ...person }).toEqual({ age: 1, name: 'Jane' });
+      });
+
+    changing
+      .when('rollback() is called', ({ person }) => rollback(person))
+
+      .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should undo the changes', ({ person }) => {
+        expect(person.name).toBe('John');
+        expect(person.age).toBe(0);
+      })
+
+      .when('commit() is called after rollback', ({ person }) => commit(person))
+
+      .then('should keep the initial values', ({ person }) => {
+        expect(person.name).toBe('John');
+        expect(person.age).toBe(0);
+      })
+      .and('the undoable object should be still writable', ({ person }) => {
+        person.name = 'Jane';
+
+        expect(person.name).toBe('Jane');
+      });
+
+    bdd
+      .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
+
+      .when('commit() and rollback() are called multiple times without changes', ({ person }) => {
+        commit(person);
+        commit(person);
+        rollback(person);
+        rollback(person);
+      })
+
+      .then('should not change anything', ({ person }) => expect({ ...person }).toEqual({ age: 0, name: 'John' }));
+  },
+  facility
+);
+
+scenario(
+  'Undoable adding and deleting properties',
+  bdd => {
+    bdd
+      .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
+
+      .when('a property is added', ({ person }) => {
+        person.hobby = 'chess';
+      })
+
+      .then('should dirty read', ({ person }) => {
+        expect(person.hobby).toBe('chess');
+        expect('hobby' in person).toBe(true);
+        expect(Object.keys(person)).toEqual(['age', 'name', 'hobby']);
+      })
+
+      .when('commit() is called', ({ person }) => commit(person))
+
+      .then('should keep the property', ({ person }) => {
+        expect(person.hobby).toBe('chess');
+        expect('hobby' in person).toBe(true);
+        expect(Object.keys(person)).toEqual(['age', 'name', 'hobby']);
+        expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, hobby: 'chess', name: 'John' });
+      })
+
+      .when('the property is deleted', ({ person }) => {
+        delete person.hobby;
+      })
+
+      .then('should be deleted', ({ person }) => {
+        expect(person.hobby).toBeUndefined();
+        expect('hobby' in person).toBe(false);
+        expect(Object.keys(person)).toEqual(['age', 'name']);
+        expect(Object.getOwnPropertyDescriptor(person, 'hobby')).toBeUndefined();
+      })
+
+      .when('rollback() is called', ({ person }) => rollback(person))
+
+      .then('should restore the deleted property', ({ person }) => {
+        expect(person.hobby).toBe('chess');
+        expect(Object.keys(person)).toEqual(['age', 'name', 'hobby']);
+      })
+
+      .when('the property is deleted and commit() is called', ({ person }) => {
+        delete person.hobby;
+
+        return commit(person);
+      })
+
+      .then('should be deleted', ({ person }) => {
+        expect(person.hobby).toBeUndefined();
+        expect('hobby' in person).toBe(false);
+        expect(Object.keys(person)).toEqual(['age', 'name']);
+      })
+
+      .when('rollback() is called after commit', ({ person }) => rollback(person))
+
+      .then('should not restore the deleted property', ({ person }) => expect('hobby' in person).toBe(false));
+
+    bdd
+      .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
+
+      .when('a property is added then deleted', ({ person }) => {
+        person.hobby = 'chess';
+        delete person.hobby;
+
+        return commit(person);
+      })
+
+      .then('should not add the property', ({ person }) => expect('hobby' in person).toBe(false));
+
+    bdd
+      .given('a person named John', () => ({
+        person: createUndoable<Person>({ age: 0, name: 'John' }) as Partial<Undoable<Person>>
+      }))
+
+      .when('a property is deleted then set again', ({ person }) => {
+        delete person.name;
+        person.name = 'Jane';
+
+        return commit(person as Undoable<Person>);
+      })
+
+      .then('should keep the new value', ({ person }) => {
+        expect(person.name).toBe('Jane');
+        expect(Object.keys(person)).toEqual(['age', 'name']);
+      });
+
+    bdd
+      .given('an undoable object with string keys', () => ({
+        undoable: createUndoable<Record<Key, unknown>>({ name: 'John', 2: 'two' })
+      }))
+
+      .when('integer-like, string and symbol keys are added', ({ undoable }) => {
+        undoable[symbolKey] = 'symbol';
+        undoable['hobby'] = 'chess';
+        undoable['10'] = 'ten';
+        undoable['0'] = 'first';
+
+        return Reflect.ownKeys(undoable);
+      })
+
+      .then('should enumerate in the same order as an ordinary object', (_, keys) =>
+        expect(keys).toEqual(['0', '2', '10', 'name', 'hobby', symbolKey])
+      )
+      .and('should enumerate in the same order after commit', ({ undoable }, keys) => {
+        commit(undoable);
+
+        expect(Reflect.ownKeys(undoable)).toEqual(keys);
+        expect(JSON.stringify(undoable)).toBe('{"0":"first","2":"two","10":"ten","name":"John","hobby":"chess"}');
+      });
+
+    bdd
+      .given('an undoable object with keys "a", "b", "c"', () => ({
+        undoable: createUndoable<Record<string, unknown>>({ a: 1, b: 2, c: 3 })
+      }))
+
+      .when('"b" is deleted then added again', ({ undoable }) => {
+        delete undoable['b'];
+        undoable['b'] = 4;
+
+        return Object.keys(undoable);
+      })
+
+      .then('should keep the original position', (_, keys) => expect(keys).toEqual(['a', 'b', 'c']))
+      .and('should enumerate in the same order after commit', ({ undoable }, keys) =>
+        expect(Object.keys(commit(undoable))).toEqual(keys)
+      );
+
+    bdd
+      .given('a person with a property of value undefined', () => ({
+        // Partial does not add `undefined`.
+        person: createUndoable<{ [P in keyof Person]?: Person[P] | undefined }>({ name: undefined })
+      }))
+
+      .when('enumerating the undoable object', ({ person }) => Object.keys(person))
+
+      .then('the property should exist', ({ person }, keys) => {
+        expect('name' in person).toBe(true);
+        expect(keys).toEqual(['name']);
+      })
+
+      .when('setting another property to undefined', ({ person }) => {
+        person.age = undefined;
+
+        return Object.keys(person);
+      })
+
+      .then('the property should exist', ({ person }, keys) => {
+        expect('age' in person).toBe(true);
+        expect(keys).toEqual(['name', 'age']);
+      });
+  },
+  facility
+);
+
+scenario(
+  'Undoable with toJSON() declared in userland',
+  bdd => {
+    type SerializablePerson = Person & { toJSON(this: Person): object };
+
+    bdd
+      .given('a serializable person named John', () => ({
+        person: createUndoable<SerializablePerson>({
+          age: 0,
+          name: 'John',
+          toJSON() {
+            return { ...this, toJSON: undefined, type: 'person' };
+          }
+        })
+      }))
+
+      .when('changes are made to the undoable object', ({ person }) => {
+        person.name = 'Jane';
+      })
+
+      .then('toJSON() should return dirty values', ({ person }) =>
+        expect(person.toJSON()).toEqual({ age: 0, name: 'Jane', type: 'person' })
+      )
+      .and('JSON.parse(JSON.stringify()) should equal toJSON()', ({ person }) =>
+        expect(JSON.parse(JSON.stringify(person))).toEqual(person.toJSON())
+      )
+
+      .when('rollback() is called', ({ person }) => rollback(person))
+
+      .then('JSON.parse(JSON.stringify()) should return committed values', ({ person }) =>
+        expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, name: 'John', type: 'person' })
+      );
+  },
+  facility
+);
+
+scenario(
+  'Undoable without reserved names',
+  bdd => {
+    bdd.given
+      .oneOf<{ key: string; person: Undoable<WithCustomProperties<Person>> }>(
+        ['commit', 'constructor', 'hasOwnProperty', 'prototype', 'rollback', 'toString'].map(
+          key =>
+            [
+              `a person and the key ${JSON.stringify(key)}`,
+              () => ({ key, person: createUndoable<WithCustomProperties<Person>>({ age: 0, name: 'John' }) })
+            ] as const
+        )
+      )
+
+      .when('getting it', ({ key, person }) => person[key])
+
+      .then('should return undefined', (_, value) => expect(value).toBeUndefined())
+
+      .when('it is set and committed', ({ key, person }) => {
+        person[key] = 'value';
+
+        return commit(person);
+      })
+
+      .then('should be an ordinary property', ({ key, person }) => {
+        expect(person[key]).toBe('value');
+        expect(Object.keys(person)).toEqual(['age', 'name', key]);
+        expect(JSON.parse(JSON.stringify(person))).toEqual({ age: 0, name: 'John', [key]: 'value' });
+      })
+      .and('commit() and rollback() should still work', ({ person }) => {
+        person.age = 1;
+
+        expect(rollback(person)).toBe(person);
+        expect(person.age).toBe(0);
+
+        person.age = 2;
+
+        expect(commit(person)).toBe(person);
+        expect(person.age).toBe(2);
+      });
+  },
+  facility
+);
+
+scenario(
+  'Undoable with dangerous names',
+  bdd => {
+    bdd
+      .given('a person named John', () => ({
+        person: createUndoable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+      }))
+
+      .when.oneOf<() => void>([
+        [
+          'setting "__proto__"',
+          ({ person }) =>
+            () => {
+              person['__proto__'] = { polluted: true };
+            }
+        ],
+        [
+          'defining "__proto__"',
+          ({ person }) =>
+            () =>
+              Object.defineProperty(person, '__proto__', { value: { polluted: true } })
+        ],
+        [
+          'deleting "__proto__"',
+          ({ person }) =>
+            () =>
+              delete person['__proto__']
+        ],
+        [
+          'Object.setPrototypeOf() is called',
+          ({ person }) =>
+            () =>
+              Object.setPrototypeOf(person, { polluted: true })
+        ]
+      ])
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should not change the prototype', ({ person }) => expect(Object.getPrototypeOf(person)).toBeNull())
+      .and('should not have "polluted"', ({ person }) => expect(person['polluted']).toBeUndefined())
+      .and('should not save to the overlay', ({ person }) => {
+        commit(person);
+
+        expect(Reflect.ownKeys(person)).toEqual(['age', 'name']);
+      })
+      .and('should not pollute Object.prototype', () => expect('polluted' in {}).toBe(false));
+
+    bdd
+      .given('an initial object with "__proto__"', () => JSON.parse('{"__proto__":{"polluted":true}}'))
+
+      .when('an undoable object is created with the initial object', initial => () => createUndoable(initial))
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should not pollute the prototype', () => expect('polluted' in {}).toBe(false));
+  },
+  facility
+);
+
+scenario(
+  'Undoable property values are always reproducible',
+  bdd => {
+    bdd
+      .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
+
+      .when('getting the property descriptor', ({ person }) => Object.getOwnPropertyDescriptor(person, 'name'))
+
+      .then('should be an enumerable writable data property', (_, descriptor) =>
+        expect(descriptor).toEqual({ configurable: true, enumerable: true, value: 'John', writable: true })
+      )
+
+      .when('getting the property descriptor of a changed property', ({ person }) => {
+        person.name = 'Jane';
+
+        return Object.getOwnPropertyDescriptor(person, 'name');
+      })
+
+      .then('should be an enumerable writable data property with the dirty value', (_, descriptor) =>
+        expect(descriptor).toEqual({ configurable: true, enumerable: true, value: 'Jane', writable: true })
+      );
+
+    for (const [name, descriptor] of [
+      ['a getter', { configurable: true, enumerable: true, get: () => 1 }],
+      ['a setter', { configurable: true, enumerable: true, set: () => {} }],
+      ['a non-enumerable property', { configurable: true, enumerable: false, value: 1, writable: true }],
+      ['a non-writable property', { configurable: true, enumerable: true, value: 1, writable: false }],
+      ['a non-configurable property', { configurable: false, enumerable: true, value: 1, writable: true }],
+      ['a property with default attributes', { value: 1, writable: false }]
+    ] as const) {
+      bdd
+        .given('a person named John', () => ({
+          person: createUndoable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+        }))
+
+        .when(`${name} is defined`, ({ person }) => {
+          try {
+            Object.defineProperty(person, 'extra', descriptor);
+          } catch (error) {
+            return error;
+          }
+
+          return undefined;
+        })
+
+        .then('should throw TypeError', (_, error) => expect(error).toBeInstanceOf(TypeError))
+        .and('should not save to the overlay', ({ person }) => expect('extra' in person).toBe(false))
+
+        .when('commit() is called', ({ person }) => commit(person))
+
+        .then('should not commit the property', ({ person }) => expect('extra' in person).toBe(false));
+    }
+
+    bdd
+      .given('a person named John', () => ({
+        person: createUndoable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+      }))
+
+      .when('a data property is defined without attributes', ({ person }) => {
+        Object.defineProperty(person, 'extra', { value: 1 });
+        Object.defineProperty(person, 'name', {});
+        Object.defineProperty(person, 'empty', {});
+
+        return commit(person);
+      })
+
+      .then('should commit as an ordinary property', ({ person }) => {
+        expect(person['extra']).toBe(1);
+        expect(person['name']).toBe('John');
+        expect('empty' in person).toBe(true);
+        expect(person['empty']).toBeUndefined();
+        expect(Object.keys(person)).toEqual(['age', 'name', 'extra', 'empty']);
+      });
+
+    bdd
+      .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
+
+      .when.oneOf<() => unknown>([
+        [
+          'Object.preventExtensions() is called',
+          ({ person }) =>
+            () =>
+              Object.preventExtensions(person)
+        ],
+        [
+          'Object.freeze() is called',
+          ({ person }) =>
+            () =>
+              Object.freeze(person)
+        ],
+        [
+          'Object.seal() is called',
+          ({ person }) =>
+            () =>
+              Object.seal(person)
+        ]
+      ])
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should still be extensible', ({ person }) => expect(Object.isExtensible(person)).toBe(true));
+
+    bdd
+      .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
+
+      .when('Object.assign() is called', ({ person }) => Object.assign(person, { hobby: 'chess', name: 'Jane' }))
+
+      .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should dirty read', ({ person }) => expect({ ...person }).toEqual({ age: 0, hobby: 'chess', name: 'Jane' }))
+
+      .when('rollback() is called', ({ person }) => rollback(person))
+
+      .then('should undo the changes', ({ person }) => expect({ ...person }).toEqual({ age: 0, name: 'John' }));
+  },
+  facility
+);
+
+scenario(
+  'Undoable with invalid arguments',
+  bdd => {
+    bdd.given
+      .oneOf<object>([
+        ['a plain object', () => ({})],
+        ['an undoable object from Object.create()', () => Object.create(createUndoable({}))],
+        ['a copy of an undoable object', () => ({ ...createUndoable({ value: 1 }) })]
+      ])
+
+      .when.oneOf<() => unknown>([
+        ['commit() is called', object => () => commit(object as Undoable)],
+        ['rollback() is called', object => () => rollback(object as Undoable)]
+      ])
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
+  },
+  facility
+);
+
+scenario(
+  'Undoable with initial values',
+  bdd => {
+    const symbol = Symbol('symbol');
+
+    bdd
+      .given('an initial object', () => {
+        let getterCalls = 0;
+        const initial = {
+          age: 18,
+          get computed() {
+            return ++getterCalls;
+          },
+          name: 'John',
+          [symbol]: 'symbol'
+        };
+
+        Object.defineProperty(initial, 'hidden', { enumerable: false, value: 'hidden' });
+
+        return { initial };
+      })
+
+      .when('an undoable object is created with the initial object', ({ initial }) => createUndoable(initial))
+
+      .then('should have the initial values', (_, undoable) => {
+        expect(undoable.age).toBe(18);
+        expect(undoable.name).toBe('John');
+        expect(undoable[symbol]).toBe('symbol');
+      })
+      .and('should evaluate getters once as data properties', (_, undoable) => {
+        expect(undoable.computed).toBe(1);
+        expect(undoable.computed).toBe(1);
+        expect(Object.getOwnPropertyDescriptor(undoable, 'computed')).toHaveProperty('value', 1);
+      })
+      .and('should not have non-enumerable properties of the initial object', (_, undoable) =>
+        expect('hidden' in undoable).toBe(false)
+      )
+      .and('should enumerate the initial values', (_, undoable) => {
+        expect(Object.keys(undoable)).toEqual(['age', 'computed', 'name']);
+        expect(Reflect.ownKeys(undoable)).toEqual(['age', 'computed', 'name', symbol]);
+        expect(JSON.parse(JSON.stringify(undoable))).toEqual({ age: 18, computed: 1, name: 'John' });
+      })
+      .and('should not reference the initial object', ({ initial }, undoable) => {
+        initial.name = 'Jane';
+
+        expect(undoable.name).toBe('John');
+      })
+      .and('should not modify the initial object', ({ initial }, undoable) => {
+        undoable.age = 99;
+        commit(undoable);
+
+        expect(initial.age).toBe(18);
+      })
+      .and('should undo symbol keys', (_, undoable) => {
+        undoable[symbol] = 'changed';
+
+        expect(undoable[symbol]).toBe('changed');
+        expect(rollback(undoable)).toBe(undoable);
+        expect(undoable[symbol]).toBe('symbol');
+      });
+
+    bdd
+      .given('no initial object', () => ({}))
+
+      .when('an undoable object is created', () => createUndoable<{ value?: number }>())
+
+      .then('should be empty', (_, undoable) => {
+        expect(Reflect.ownKeys(undoable)).toEqual([]);
+        expect(JSON.stringify(undoable)).toBe('{}');
+      })
+      .and('should commit', (_, undoable) => {
+        undoable.value = 1;
+
+        expect(commit(undoable).value).toBe(1);
+      });
+  },
+  facility
+);
+
+scenario(
+  'Undoable internals',
+  bdd => {
+    const internals = Symbol.for('@compulim/undoability/createUndoable/internals@1');
+
+    bdd
+      .given('a person named John', () => ({
+        person: createUndoable<WithCustomProperties<Person>>({ age: 0, name: 'John' })
+      }))
+
+      .when('a change is made', ({ person }) => {
+        person.name = 'Jane';
+      })
+
+      .then('the internals should not be visible', ({ person }) => {
+        expect(internals in person).toBe(false);
+        expect(Reflect.ownKeys(person)).not.toContain(internals);
+        expect(Object.getOwnPropertyDescriptor(person, internals)).toBeUndefined();
+        expect(Object.getOwnPropertySymbols({ ...person })).not.toContain(internals);
+      })
+      .and('setting, defining, or deleting the internals should throw', ({ person }) => {
+        expect(() => ((person as Record<symbol, unknown>)[internals] = {})).toThrow(TypeError);
+        expect(() => Object.defineProperty(person, internals, { value: {} })).toThrow(TypeError);
+        expect(() => delete (person as Record<symbol, unknown>)[internals]).toThrow(TypeError);
+      })
+      .and('the internals should be frozen', ({ person }) =>
+        expect(Object.isFrozen((person as Record<symbol, unknown>)[internals])).toBe(true)
+      );
+
+    bdd
+      .given('an initial object with the internals symbol', () => ({ [internals]: { commit: () => ({}) } }))
+
+      .when('an undoable object is created with the initial object', initial => () => createUndoable(initial))
+
+      .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
+  },
+  facility
+);
+
+// Loading another copy of the module, similar to loading 2 versions of the package.
+const anotherCopy: typeof import('./createUndoable.ts') = await import(
+  new URL('./createUndoable.ts?another-copy', import.meta.url).href
+);
+
+scenario(
+  'Undoable with multiple copies of the module',
+  bdd => {
+    bdd
+      .given('a person created by another copy of the module', () => ({
+        person: anotherCopy.createUndoable<Person>({ age: 0, name: 'John' })
+      }))
+
+      .when('commit() of this copy is called', ({ person }) => {
+        person.name = 'Jane';
+
+        return commit(person);
+      })
+
+      .then('another copy should be a different module instance', () => {
+        expect(anotherCopy.createUndoable).not.toBe(createUndoable);
+        expect(anotherCopy.commit).not.toBe(commit);
+      })
+      .and('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should commit the changes', ({ person }) => expect(person.name).toBe('Jane'))
+
+      .when('rollback() of this copy is called', ({ person }) => {
+        person.name = 'Joe';
+
+        return rollback(person);
+      })
+
+      .then('should rollback the changes', ({ person }) => expect(person.name).toBe('Jane'));
+  },
+  facility
+);

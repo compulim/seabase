@@ -11,33 +11,19 @@ scenario(
     bdd
       .given('an undoable', () => createUndoable<MyValue>())
       .when('read property "value"', undoable => undoable.value)
-      .then('should return `undefined`', (_, outcome) => {
-        assert.equal(outcome, undefined);
-      })
+      .then('should return `undefined`', (_, outcome) => assert.equal(outcome, undefined))
       .when('set "value" without commit', undoable => {
         undoable.value = 123;
       })
-      .then('should dirty read `123`', undoable => {
-        assert.equal(undoable.value, 123);
-      })
+      .then('should dirty read `123`', undoable => assert.equal(undoable.value, 123))
       .when('committed', undoable => undoable[commitSymbol]())
-      .then('should return `123`', undoable => {
-        assert.equal(undoable.value, 123);
-      })
-      .and('commit() should return `true`', (_, outcome) => {
-        assert.equal(outcome, true);
-      })
+      .then('should return `123`', undoable => assert.equal(undoable.value, 123))
+      .and('commit() should return `true`', (_, outcome) => assert.equal(outcome, true))
       .when('commit again', undoable => undoable[commitSymbol]())
-      .then('commit() should return `false`', (_, outcome) => {
-        assert.equal(outcome, false);
-      })
+      .then('commit() should return `false`', (_, outcome) => assert.equal(outcome, false))
       .when('rollback after commit', undoable => undoable[rollbackSymbol]())
-      .then('rollback() should return `false`', (_, outcome) => {
-        assert.equal(outcome, false);
-      })
-      .and('should be no-op and still return `123`', undoable => {
-        assert.equal(undoable.value, 123);
-      });
+      .then('rollback() should return `false`', (_, outcome) => assert.equal(outcome, false))
+      .and('should be no-op and still return `123`', undoable => assert.equal(undoable.value, 123));
 
     bdd
       .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
@@ -48,7 +34,11 @@ scenario(
       })
       .when('rollback', undoable => undoable[rollbackSymbol]())
       .then('rollback() should return `true`', (_, outcome) => assert.equal(outcome, true))
-      .and('should return the original value', undoable => assert.equal(undoable.value, 1));
+      .and('should return the original value', undoable => assert.equal(undoable.value, 1))
+      .when('rollback again', undoable => undoable[rollbackSymbol]())
+      .then('rollback() should return `false`', (_, outcome) => assert.equal(outcome, false))
+      .when('commit is called', undoable => undoable[rollbackSymbol]())
+      .then('commit() should return `false`', (_, outcome) => assert.equal(outcome, false));
 
     bdd
       .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
@@ -91,6 +81,47 @@ scenario(
       .and('should serialize the outcome of toJSON()', (_, outcome) =>
         assert.equal(outcome, '{"boolean":true,"number":123,"string":"Hello, World!"}')
       );
+
+    // Repeated commit.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .when('commit() is called', undoable => undoable[commitSymbol]())
+      .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
+
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .and('value is set to 2', undoable => {
+        undoable.value = 2;
+
+        return undoable;
+      })
+      .when('commit() is called', undoable => undoable[commitSymbol]())
+      .then('should return `true`', (_, outcome) => assert.equal(outcome, true))
+      .when('commit() is called again', undoable => undoable[commitSymbol]())
+      .then('should return `false`', (_, outcome) => assert.equal(outcome, false))
+      .when('rollback() is called', undoable => undoable[rollbackSymbol]())
+      .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
+
+    // Repeated rollback.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .when('rollback() is called', undoable => undoable[rollbackSymbol]())
+      .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
+
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .and('value is set to 2', undoable => {
+        undoable.value = 2;
+
+        return undoable;
+      })
+      .when('rollback() is called', undoable => undoable[rollbackSymbol]())
+      .then('should return `true`', (_, outcome) => assert.equal(outcome, true))
+      .and('should have value of 1', undoable => assert.equal(undoable.value, 1))
+      .when('rollback() is called again', undoable => undoable[rollbackSymbol]())
+      .then('should return `false`', (_, outcome) => assert.equal(outcome, false))
+      .when('commit() is called', undoable => undoable[commitSymbol]())
+      .then('should return `false`', (_, outcome) => assert.equal(outcome, false));
   },
   { afterEach, beforeEach, describe, it }
 );

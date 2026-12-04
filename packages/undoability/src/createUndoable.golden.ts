@@ -24,11 +24,18 @@ scenario(
       .then('should return `123`', undoable => {
         assert.equal(undoable.value, 123);
       })
-      .and('commit() should return the undoable', (undoable, outcome) => {
-        assert.equal(undoable, outcome);
+      .and('commit() should return `true`', (_, outcome) => {
+        assert.equal(outcome, true);
+      })
+      .when('commit again', undoable => commit(undoable))
+      .then('commit() should return `false`', (_, outcome) => {
+        assert.equal(outcome, false);
       })
       .when('rollback after commit', undoable => rollback(undoable))
-      .then('should be no-op and still return `123`', undoable => {
+      .then('rollback() should return `false`', (_, outcome) => {
+        assert.equal(outcome, false);
+      })
+      .and('should be no-op and still return `123`', undoable => {
         assert.equal(undoable.value, 123);
       });
 
@@ -40,7 +47,7 @@ scenario(
         return undoable;
       })
       .when('rollback', undoable => rollback(undoable))
-      .then('should return the undoable', (undoable, outcome) => assert.equal(outcome, undoable))
+      .then('rollback() should return `true`', (_, outcome) => assert.equal(outcome, true))
       .and('should return the original value', undoable => assert.equal(undoable.value, 1));
 
     bdd

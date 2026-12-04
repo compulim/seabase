@@ -36,7 +36,7 @@ scenario(
     changing
       .when('commit() is called', ({ person }) => commit(person))
 
-      .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should keep the changes', ({ person }) => {
         expect(person.name).toBe('Jane');
         expect(person.age).toBe(1);
@@ -44,7 +44,7 @@ scenario(
 
       .when('rollback() is called after commit', ({ person }) => rollback(person))
 
-      .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .then('should return false', (_, result) => expect(result).toBe(false))
       .and('should be no-op', ({ person }) => {
         expect(person.name).toBe('Jane');
         expect(person.age).toBe(1);
@@ -58,7 +58,8 @@ scenario(
         return rollback(person);
       })
 
-      .then('should undo changes made since the last commit', ({ person }) => {
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should undo changes made since the last commit', ({ person }) => {
         expect(person.name).toBe('Jane');
         expect(person.age).toBe(1);
         expect('hobby' in person).toBe(false);
@@ -68,7 +69,7 @@ scenario(
     changing
       .when('rollback() is called', ({ person }) => rollback(person))
 
-      .then('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should undo the changes', ({ person }) => {
         expect(person.name).toBe('John');
         expect(person.age).toBe(0);
@@ -76,7 +77,8 @@ scenario(
 
       .when('commit() is called after rollback', ({ person }) => commit(person))
 
-      .then('should keep the initial values', ({ person }) => {
+      .then('should return false', (_, result) => expect(result).toBe(false))
+      .and('should keep the initial values', ({ person }) => {
         expect(person.name).toBe('John');
         expect(person.age).toBe(0);
       })
@@ -89,14 +91,15 @@ scenario(
     bdd
       .given('a person named John', () => ({ person: createUndoable<Person>({ age: 0, name: 'John' }) }))
 
-      .when('commit() and rollback() are called multiple times without changes', ({ person }) => {
-        commit(person);
-        commit(person);
-        rollback(person);
-        rollback(person);
-      })
+      .when('commit() and rollback() are called multiple times without changes', ({ person }) => [
+        commit(person),
+        commit(person),
+        rollback(person),
+        rollback(person)
+      ])
 
-      .then('should not change anything', ({ person }) => expect({ ...person }).toEqual({ age: 0, name: 'John' }));
+      .then('should always return false', (_, results) => expect(results).toEqual([false, false, false, false]))
+      .and('should not change anything', ({ person }) => expect({ ...person }).toEqual({ age: 0, name: 'John' }));
   },
   facility
 );
@@ -226,9 +229,10 @@ scenario(
       })
 
       .then('should keep the original position', (_, keys) => expect(keys).toEqual(['a', 'b', 'c']))
-      .and('should enumerate in the same order after commit', ({ undoable }, keys) =>
-        expect(Object.keys(commit(undoable))).toEqual(keys)
-      );
+      .and('should enumerate in the same order after commit', ({ undoable }, keys) => {
+        expect(commit(undoable)).toBe(true);
+        expect(Object.keys(undoable)).toEqual(keys);
+      });
 
     bdd
       .given('a person with a property of value undefined', () => ({
@@ -325,12 +329,12 @@ scenario(
       .and('commit() and rollback() should still work', ({ person }) => {
         person.age = 1;
 
-        expect(rollback(person)).toBe(person);
+        expect(rollback(person)).toBe(true);
         expect(person.age).toBe(0);
 
         person.age = 2;
 
-        expect(commit(person)).toBe(person);
+        expect(commit(person)).toBe(true);
         expect(person.age).toBe(2);
       });
   },
@@ -587,7 +591,7 @@ scenario(
         undoable[symbol] = 'changed';
 
         expect(undoable[symbol]).toBe('changed');
-        expect(rollback(undoable)).toBe(undoable);
+        expect(rollback(undoable)).toBe(true);
         expect(undoable[symbol]).toBe('symbol');
       });
 
@@ -603,7 +607,8 @@ scenario(
       .and('should commit', (_, undoable) => {
         undoable.value = 1;
 
-        expect(commit(undoable).value).toBe(1);
+        expect(commit(undoable)).toBe(true);
+        expect(undoable.value).toBe(1);
       });
   },
   facility
@@ -671,7 +676,7 @@ scenario(
         expect(anotherCopy.createUndoable).not.toBe(createUndoable);
         expect(anotherCopy.commit).not.toBe(commit);
       })
-      .and('should return the undoable object', ({ person }, result) => expect(result).toBe(person))
+      .and('should return true', (_, result) => expect(result).toBe(true))
       .and('should commit the changes', ({ person }) => expect(person.name).toBe('Jane'))
 
       .when('rollback() of this copy is called', ({ person }) => {
@@ -680,7 +685,8 @@ scenario(
         return rollback(person);
       })
 
-      .then('should rollback the changes', ({ person }) => expect(person.name).toBe('Jane'));
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should rollback the changes', ({ person }) => expect(person.name).toBe('Jane'));
   },
   facility
 );

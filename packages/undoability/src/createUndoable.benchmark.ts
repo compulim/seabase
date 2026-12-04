@@ -32,8 +32,8 @@ const implementations: readonly Implementation[] = [
   {
     name: 'createUndoable',
     create: initial => createUndoable(initial) as Bag,
-    commit: object => commit(object as Undoable<Bag>) as Bag,
-    rollback: object => rollback(object as Undoable<Bag>) as Bag
+    commit: object => (commit(object as Undoable<Bag>), object),
+    rollback: object => (rollback(object as Undoable<Bag>), object)
   },
   {
     // Baseline: mutable object with a snapshot by shallow cloning, the identity of the object changes on every rollback.

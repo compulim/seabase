@@ -11,11 +11,10 @@ type UndoableState = {
   readonly overlay: Map<Key, unknown>;
   /** Committed values, it has no prototype and only contains own enumerable data properties. */
   readonly target: Record<Key, unknown>;
-  readonly undoable: object;
 };
 
 /** Operations of an undoable object, exposed via `INTERNALS`. */
-type UndoableInternals = { readonly commit: () => object; readonly rollback: () => object };
+type UndoableInternals = { readonly commit: () => boolean; readonly rollback: () => boolean };
 
 /** Marks a deleted property in the overlay, also returned by `read()` when the property does not exist. */
 const DELETED = Symbol('DELETED');
@@ -54,13 +53,19 @@ function read({ overlay, target }: UndoableState, key: Key): unknown {
       : DELETED;
 }
 
-function rollbackUndoable(state: UndoableState): object {
-  state.overlay.clear();
+/** Returns `true` if there were changes to discard, otherwise, `false`. */
+function rollbackUndoable({ overlay }: UndoableState): boolean {
+  if (!overlay.size) {
+    return false;
+  }
 
-  return state.undoable;
+  overlay.clear();
+
+  return true;
 }
 
-function commitUndoable(state: UndoableState): object {
+/** Returns `true` if there were changes to commit, otherwise, `false`. */
+function commitUndoable(state: UndoableState): boolean {
   const { overlay, target } = state;
 
   for (const [key, value] of overlay) {
@@ -190,12 +195,12 @@ function createUndoable<T extends object>(initial?: T | undefined): Undoable<T> 
     }
   });
 
-  const state: UndoableState = { overlay, target, undoable };
+  const state: UndoableState = { overlay, target };
 
   return undoable as Undoable<T>;
 }
 
-function getInternals(object: unknown, name: keyof UndoableInternals): () => object {
+function getInternals(object: unknown, name: keyof UndoableInternals): () => boolean {
   const internals = (
     object as { [INTERNALS]?: Partial<Record<keyof UndoableInternals, unknown>> } | null | undefined
   )?.[INTERNALS];
@@ -205,21 +210,27 @@ function getInternals(object: unknown, name: keyof UndoableInternals): () => obj
     throw new TypeError('The argument must be an undoable object returned by createUndoable().');
   }
 
-  return fn as () => object;
+  return fn as () => boolean;
 }
 
 /**
- * Commits all changes in the overlay and returns the undoable object.
+ * Commits all changes in the overlay.
  *
  * After commit, `rollback()` will not undo the committed changes.
+ *
+ * @returns `true` if there were changes to commit, otherwise, `false`.
  */
-function commit<T extends object>(undoable: Undoable<T>): Undoable<T> {
-  return getInternals(undoable, 'commit')() as Undoable<T>;
+function commit<T extends object>(undoable: Undoable<T>): boolean {
+  return getInternals(undoable, 'commit')();
 }
 
-/** Discards all changes made since the last `commit()` or `rollback()` and returns the undoable object. */
-function rollback<T extends object>(undoable: Undoable<T>): Undoable<T> {
-  return getInternals(undoable, 'rollback')() as Undoable<T>;
+/**
+ * Discards all changes made since the last `commit()` or `rollback()`.
+ *
+ * @returns `true` if there were changes to discard, otherwise, `false`.
+ */
+function rollback<T extends object>(undoable: Undoable<T>): boolean {
+  return getInternals(undoable, 'rollback')();
 }
 
 export { commit, createUndoable, rollback, type Undoable };

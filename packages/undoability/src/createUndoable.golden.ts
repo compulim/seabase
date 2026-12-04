@@ -125,7 +125,7 @@ scenario(
 
     // Reflect.ownKeys() order.
     bdd
-      .given('an undoable with value 1', () => createUndoable<{ one?: number; two?: number }>({ one: 1, two: 2 }))
+      .given('an undoable with 2 properties', () => createUndoable<{ one?: number; two?: number }>({ one: 1, two: 2 }))
       .and('property "one" is deleted', undoable => {
         delete undoable.one;
 
@@ -138,6 +138,94 @@ scenario(
       })
       .when('Reflect.ownKeys() is called', undoable => Reflect.ownKeys(undoable))
       .then('should return ["two", "one"]', (_, outcome) => assert.deepEqual(outcome, ['two', 'one']));
+
+    // Object.seal() should throw.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .when('Object.seal() is called', undoable => {
+        try {
+          Object.seal(undoable);
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert(outcome instanceof TypeError))
+      .and('should say "Cannot prevent extensions on an undoable object"', (_, outcome) =>
+        assert.equal((outcome as TypeError).message.startsWith('Cannot prevent extensions on an undoable object'), true)
+      );
+
+    // Object.freeze() should throw.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .when('Object.freeze() is called', undoable => {
+        try {
+          Object.freeze(undoable);
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert(outcome instanceof TypeError))
+      .and('should say "Cannot prevent extensions on an undoable object"', (_, outcome) =>
+        // Object.freeze() will do Object.seal() first.
+        assert.equal((outcome as TypeError).message.startsWith('Cannot prevent extensions on an undoable object'), true)
+      );
+
+    // Object.defineProperty() with a getter should throw.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .when('Object.defineProperty() is called with a getter', undoable => {
+        try {
+          Object.defineProperty(undoable, 'value', {
+            get() {
+              return 2;
+            }
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert(outcome instanceof TypeError))
+      .and('should say "Accessor property is not supported"', (_, outcome) =>
+        assert.equal((outcome as TypeError).message.startsWith('Accessor property is not supported'), true)
+      );
+
+    // Object.defineProperty() with read-only should throw as we currently not supporting it.
+    // We could support it in future.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .when('Object.defineProperty() is called with a read-only value', undoable => {
+        try {
+          Object.defineProperty(undoable, 'value', { value: 1, writable: false });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert(outcome instanceof TypeError))
+      .and('should say "Property must be configurable, enumerable, and writable"', (_, outcome) =>
+        assert.equal(
+          (outcome as TypeError).message.startsWith('Property must be configurable, enumerable, and writable'),
+          true
+        )
+      );
+
+    // Object.defineProperty() with new value should work.
+    bdd
+      .given('an undoable with value 1', () => createUndoable<MyValue>({ value: 1 }))
+      .when('Object.defineProperty() is called with a new value of 2', undoable =>
+        Object.defineProperty(undoable, 'value', { value: 2, writable: true })
+      )
+      .then('should return 2', undoable => assert.equal(undoable.value, 2))
+      .when('rollback', undoable => undoable[rollbackSymbol]())
+      .then('rollback() should return true', (_, outcome) => assert.equal(outcome, true))
+      .and('should return 1', undoable => assert.equal(undoable.value, 1));
   },
   { afterEach, beforeEach, describe, it }
 );

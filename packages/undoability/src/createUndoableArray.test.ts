@@ -243,6 +243,23 @@ scenario(
       .and('should throw RangeError on invalid length', ({ array }) =>
         expect(() => (array.length = -1)).toThrow(RangeError)
       )
+      .and('should save truncated elements when length is defined with changing valueOf()', ({ array }) => {
+        let count = 0;
+
+        Object.defineProperty(array, 'length', { value: { valueOf: () => (count++ ? 0 : 10) } });
+
+        expect(array).toHaveLength(10);
+        expect(array[Symbol.restore]()).toBe(true);
+        expectSameAsArray(array, [1, 2]);
+      })
+      .and('should not truncate when length is set with changing valueOf() starting invalid', ({ array }) => {
+        let count = 0;
+
+        expect(
+          () => ((array as unknown as Record<string, unknown>)['length'] = { valueOf: () => (count++ ? 0 : 1.5) })
+        ).toThrow(RangeError);
+        expectSameAsArray(array, [1, 2]);
+      })
       .and('should throw when operations are called on another receiver', ({ array }) =>
         expect(() => array[Symbol.checkpoint].call([])).toThrow(TypeError)
       )

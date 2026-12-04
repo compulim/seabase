@@ -214,13 +214,17 @@ function createUndoableArray<T>(initial?: Iterable<T> | ArrayLike<T> | null | un
           throw new TypeError('Cannot make length of an undoable array non-writable.');
         }
 
-        if ('value' in descriptor) {
-          const length = +descriptor.value;
-
-          length >>> 0 === length && saveTruncation(state, length);
+        if (!('value' in descriptor)) {
+          return Reflect.defineProperty(target, key, descriptor);
         }
 
-        return Reflect.defineProperty(target, key, descriptor);
+        // Converts once, so the value saved for truncation is the same as the value applied to the array.
+        const length = +descriptor.value;
+
+        length >>> 0 === length && saveTruncation(state, length);
+
+        // Invalid length will throw `RangeError`.
+        return Reflect.defineProperty(target, key, { ...descriptor, value: length });
       }
 
       assertKey(key);
@@ -262,16 +266,13 @@ function createUndoableArray<T>(initial?: Iterable<T> | ArrayLike<T> | null | un
       }
 
       if (key === 'length') {
+        // Converts once, so the value saved for truncation is the same as the value applied to the array.
         const length = +value;
 
-        if (length >>> 0 === length) {
-          saveTruncation(state, length);
+        length >>> 0 === length && saveTruncation(state, length);
 
-          return Reflect.set(target, key, length);
-        }
-
-        // Invalid length, the array will throw `RangeError`.
-        return Reflect.set(target, key, value);
+        // Invalid length will throw `RangeError`.
+        return Reflect.set(target, key, length);
       }
 
       assertKey(key);

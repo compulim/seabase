@@ -1,0 +1,389 @@
+import { scenario } from '@testduet/given-when-then';
+import { expect } from 'expect';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { createUndoableArray } from './createUndoableArray.ts';
+import * as Symbol from './symbol.ts';
+
+const facility = { afterEach, beforeEach, describe, it };
+
+/** Copies all own properties (including holes and non-index properties) in order. */
+function cloneArray<T>(array: readonly T[]): T[] {
+  const clone: T[] = [];
+
+  for (const key of Reflect.ownKeys(array)) {
+    key === 'length' || ((clone as unknown as Record<PropertyKey, unknown>)[key] = Reflect.get(array, key));
+  }
+
+  clone.length = array.length;
+
+  return clone;
+}
+
+function expectSameAsArray(actual: readonly unknown[], expected: readonly unknown[]): void {
+  expect(Array.isArray(actual)).toBe(true);
+  expect(actual).toHaveLength(expected.length);
+  expect(Reflect.ownKeys(actual)).toEqual(Reflect.ownKeys(expected));
+  expect(Object.keys(actual)).toEqual(Object.keys(expected));
+  expect([...actual]).toEqual([...expected]);
+
+  for (const key of Reflect.ownKeys(expected)) {
+    expect(Reflect.getOwnPropertyDescriptor(actual, key)).toEqual(Reflect.getOwnPropertyDescriptor(expected, key));
+  }
+}
+
+scenario(
+  'UndoableArray checkpoint/restore',
+  bdd => {
+    const changing = bdd
+      .given('an array of 1, 2, 3', () => ({ array: createUndoableArray([1, 2, 3]) }))
+
+      .when('elements are changed, pushed, and popped', ({ array }) => {
+        array[0] = 10;
+        array.push(4, 5);
+        array.pop();
+      })
+
+      .then('should be an array', ({ array }) => {
+        expect(Array.isArray(array)).toBe(true);
+        expect(array).toBeInstanceOf(Array);
+        expect(Object.prototype.toString.call(array)).toBe('[object Array]');
+      })
+      .and('should dirty read', ({ array }) => {
+        expect(array[0]).toBe(10);
+        expect(array).toHaveLength(4);
+        expect([...array]).toEqual([10, 2, 3, 4]);
+        expect(array.map(value => value * 2)).toEqual([20, 4, 6, 8]);
+        expect(JSON.stringify(array)).toBe('[10,2,3,4]');
+      });
+
+    changing
+      .when('checkpoint() is called', ({ array }) => array[Symbol.checkpoint]())
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should keep the changes', ({ array }) => expect([...array]).toEqual([10, 2, 3, 4]))
+
+      .when('restore() is called after checkpoint', ({ array }) => array[Symbol.restore]())
+
+      .then('should return false', (_, result) => expect(result).toBe(false))
+      .and('should be no-op', ({ array }) => expect([...array]).toEqual([10, 2, 3, 4]))
+
+      .when('further changes are made and restore() is called', ({ array }) => {
+        array.shift();
+        array.splice(1, 1, 7, 8, 9);
+        array.sort();
+
+        return array[Symbol.restore]();
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should undo changes made since the last checkpoint', ({ array }) =>
+        expectSameAsArray(array, [10, 2, 3, 4])
+      );
+
+    changing
+      .when('restore() is called', ({ array }) => array[Symbol.restore]())
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should undo the changes', ({ array }) => expectSameAsArray(array, [1, 2, 3]))
+
+      .when('checkpoint() is called after restore', ({ array }) => array[Symbol.checkpoint]())
+
+      .then('should return false', (_, result) => expect(result).toBe(false));
+
+    bdd
+      .given('an array of 1, 2, 3', () => ({ array: createUndoableArray([1, 2, 3]) }))
+
+      .when('an element is pushed and popped', ({ array }) => {
+        array.push(4);
+        array.pop();
+
+        return [array[Symbol.checkpoint](), array[Symbol.restore]()];
+      })
+
+      .then('should have no changes', (_, result) => expect(result).toEqual([false, false]));
+  },
+  facility
+);
+
+scenario(
+  'UndoableArray with holes',
+  bdd => {
+    bdd
+      .given('a sparse array', () => {
+        // eslint-disable-next-line no-sparse-arrays
+        const initial = [1, , 3];
+
+        return { array: createUndoableArray(initial), initial };
+      })
+
+      .when('it is read', () => {})
+
+      .then('should keep holes', ({ array, initial }) => {
+        expect(1 in array).toBe(false);
+        expectSameAsArray(array, initial);
+      })
+
+      .when('holes are filled and elements are deleted, then restore() is called', ({ array }) => {
+        array[1] = 2;
+        delete array[0];
+
+        return array[Symbol.restore]();
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      // eslint-disable-next-line no-sparse-arrays
+      .and('should restore the holes', ({ array }) => expectSameAsArray(array, [1, , 3]));
+
+    bdd
+      .given('an array of 0, 1, 2, 3', () => ({ array: createUndoableArray([0, 1, 2, 3]) }))
+
+      .when('length is truncated and grown, then elements are set', ({ array }) => {
+        array.length = 1;
+        array.length = 4;
+        array[3] = 30;
+      })
+
+      .then('should dirty read with holes', ({ array }) => {
+        const expected = [0];
+
+        expected[3] = 30;
+
+        expectSameAsArray(array, expected);
+      })
+
+      .when('restore() is called', ({ array }) => array[Symbol.restore]())
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should restore truncated elements', ({ array }) => expectSameAsArray(array, [0, 1, 2, 3]));
+
+    bdd
+      .given('a sparse array with large length', () => {
+        const initial: number[] = [];
+
+        initial[0] = 0;
+        initial[1_000_000] = 1;
+        initial[2_000_000] = 2;
+
+        return { array: createUndoableArray(initial), initial };
+      })
+
+      .when('length is set to 1 and restore() is called', ({ array }) => {
+        array.length = 1;
+
+        return array[Symbol.restore]();
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should restore elements', ({ array, initial }) => {
+        expect(Object.keys(array)).toEqual(['0', '1000000', '2000000']);
+        expectSameAsArray(array, initial);
+      });
+  },
+  facility
+);
+
+scenario(
+  'UndoableArray with non-index properties',
+  bdd => {
+    bdd
+      .given('an array with properties "a" and "b"', () => {
+        const array = createUndoableArray([1]);
+
+        Object.assign(array, { a: 1, b: 2 });
+        array[Symbol.checkpoint]();
+
+        return { array };
+      })
+
+      .when('"a" is deleted and re-added, "c" is added, then restore() is called', ({ array }) => {
+        const record = array as unknown as Record<string, number>;
+
+        delete record['a'];
+        record['c'] = 3;
+        record['a'] = 10;
+
+        expect(Object.keys(array)).toEqual(['0', 'b', 'c', 'a']);
+
+        return array[Symbol.restore]();
+      })
+
+      .then('should restore values and order', ({ array }) => {
+        const expected = Object.assign([1], { a: 1, b: 2 });
+
+        expectSameAsArray(array, expected);
+      });
+  },
+  facility
+);
+
+scenario(
+  'UndoableArray with unsupported operations',
+  bdd => {
+    bdd
+      .given('an undoable array', () => ({ array: createUndoableArray([1, 2]) }))
+
+      .when('unsupported operations are made', () => {})
+
+      .then('should throw on Object.freeze()', ({ array }) => expect(() => Object.freeze(array)).toThrow(TypeError))
+      .and('should throw on Object.setPrototypeOf()', ({ array }) =>
+        expect(() => Object.setPrototypeOf(array, null)).toThrow(TypeError)
+      )
+      .and('should throw on defining accessor', ({ array }) =>
+        expect(() => Object.defineProperty(array, 0, { get: () => 1 })).toThrow(TypeError)
+      )
+      .and('should throw on defining non-configurable property', ({ array }) =>
+        expect(() => Object.defineProperty(array, 0, { configurable: false, value: 1 })).toThrow(TypeError)
+      )
+      .and('should throw on making length non-writable', ({ array }) =>
+        expect(() => Object.defineProperty(array, 'length', { writable: false })).toThrow(TypeError)
+      )
+      .and('should throw on setting __proto__', ({ array }) =>
+        expect(() => ((array as unknown as Record<string, unknown>)['__proto__'] = [])).toThrow(TypeError)
+      )
+      .and('should throw RangeError on invalid length', ({ array }) =>
+        expect(() => (array.length = -1)).toThrow(RangeError)
+      )
+      .and('should throw when operations are called on another receiver', ({ array }) =>
+        expect(() => array[Symbol.checkpoint].call([])).toThrow(TypeError)
+      )
+      .and('should not have operations as own properties', ({ array }) => {
+        expect(Reflect.ownKeys(array)).toEqual(['0', '1', 'length']);
+        expect(Symbol.checkpoint in array).toBe(true);
+      })
+      .and(
+        'should define properties with default attributes as configurable, enumerable, and writable',
+        ({ array }) => {
+          Object.defineProperty(array, 2, { value: 3 });
+
+          expect(Object.getOwnPropertyDescriptor(array, 2)).toEqual({
+            configurable: true,
+            enumerable: true,
+            value: 3,
+            writable: true
+          });
+          expect(array[Symbol.restore]()).toBe(true);
+          expectSameAsArray(array, [1, 2]);
+        }
+      );
+  },
+  facility
+);
+
+scenario(
+  'UndoableArray reads dirty changes like a mutable array',
+  bdd => {
+    bdd
+      .given('an undoable array and a reference array', () => ({
+        reference: [0, 1, 2, 3, 4] as number[],
+        undoableArray: createUndoableArray<number>([0, 1, 2, 3, 4])
+      }))
+
+      .when('random changes, checkpoints and restores are made', ({ reference, undoableArray }) => {
+        // Deterministic pseudo-random sequence (linear congruential generator).
+        let seed = 1;
+        const random = (max: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % max;
+        let checkpointed = cloneArray(reference);
+        let current = reference;
+
+        const apply = (fn: (array: number[]) => unknown) => {
+          fn(current);
+          fn(undoableArray);
+        };
+
+        for (let step = 0; step < 5_000; step++) {
+          const operation = random(24);
+          const index = random(12);
+          const value = random(100);
+
+          if (operation < 4) {
+            apply(array => (array[index] = value));
+          } else if (operation < 5) {
+            apply(array => delete array[index]);
+          } else if (operation < 6) {
+            apply(array => array.push(value));
+          } else if (operation < 7) {
+            apply(array => array.pop());
+          } else if (operation < 8) {
+            apply(array => array.shift());
+          } else if (operation < 9) {
+            apply(array => array.unshift(value));
+          } else if (operation < 10) {
+            apply(array => array.splice(index >> 1, random(3), value, value + 1));
+          } else if (operation < 11) {
+            apply(array => array.sort((x, y) => x - y));
+          } else if (operation < 12) {
+            apply(array => array.reverse());
+          } else if (operation < 13) {
+            apply(array => (array.length = index));
+          } else if (operation < 14) {
+            apply(array => array.copyWithin(0, index >> 1));
+          } else if (operation < 15) {
+            apply(array => array.fill(value, index >> 1, index));
+          } else if (operation < 16) {
+            const key = ['a', 'b', 'c'][index % 3] as string;
+
+            apply(array => ((array as unknown as Record<string, number>)[key] = value));
+          } else if (operation < 17) {
+            const key = ['a', 'b', 'c'][index % 3] as string;
+
+            apply(array => delete (array as unknown as Record<string, number>)[key]);
+          } else if (operation < 18) {
+            apply(array => Object.defineProperty(array, 'length', { value: index }));
+          } else if (operation < 19) {
+            apply(array =>
+              Object.defineProperty(array, index, { configurable: true, enumerable: true, value, writable: true })
+            );
+          } else if (operation < 21) {
+            undoableArray[Symbol.checkpoint]();
+            checkpointed = cloneArray(current);
+          } else {
+            undoableArray[Symbol.restore]();
+            current = cloneArray(checkpointed);
+          }
+
+          expectSameAsArray(undoableArray, current);
+        }
+
+        return current;
+      })
+
+      .then('should always read the same as the reference array', ({ undoableArray }, current) =>
+        expectSameAsArray(undoableArray, current)
+      );
+  },
+  facility
+);
+
+// Loading another copy of the module, similar to loading 2 versions of the package.
+const anotherCopy: typeof import('./createUndoableArray.ts') = await import(
+  new URL('./createUndoableArray.ts?another-copy', import.meta.url).href
+);
+
+scenario(
+  'UndoableArray with multiple copies of the module',
+  bdd => {
+    bdd
+      .given('an array created by another copy of the module', () => ({ array: anotherCopy.createUndoableArray([1]) }))
+
+      .when('checkpoint() is called', ({ array }) => {
+        array.push(2);
+
+        return array[Symbol.checkpoint]();
+      })
+
+      .then('another copy should be a different module instance', () =>
+        expect(anotherCopy.createUndoableArray).not.toBe(createUndoableArray)
+      )
+      .and('should return true', (_, result) => expect(result).toBe(true))
+
+      .when('restore() is called', ({ array }) => {
+        array.shift();
+
+        return array[Symbol.restore]();
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should restore the changes', ({ array }) => expect([...array]).toEqual([1, 2]));
+  },
+  facility
+);

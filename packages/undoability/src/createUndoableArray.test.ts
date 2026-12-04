@@ -287,6 +287,117 @@ scenario(
 );
 
 scenario(
+  'UndoableArray with edge cases',
+  bdd => {
+    bdd
+      .given('a dense array of 10,000 elements', () => {
+        const initial = Array.from({ length: 10_000 }, (_, index) => index);
+
+        return { array: createUndoableArray(initial), initial };
+      })
+
+      .when('it is truncated by more than 1,024 elements repeatedly, then restore() is called', ({ array }) => {
+        while (array.length > 1_100) {
+          array.length -= 1_100;
+          array.push(-1);
+          array[0] = -1;
+        }
+
+        array.length = 0;
+
+        return array[Symbol.restore]();
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should restore all elements', ({ array, initial }) => expectSameAsArray(array, initial));
+
+    bdd
+      .given('an array with own Symbol.unscopables', () => {
+        const array = createUndoableArray([1]);
+        const unscopables = Object.create(null);
+
+        Object.defineProperty(array, globalThis.Symbol.unscopables, { value: unscopables });
+        array[Symbol.checkpoint]();
+
+        return { array, unscopables };
+      })
+
+      .when('own Symbol.unscopables is deleted and restore() is called', ({ array }) => {
+        delete (array as unknown as Record<symbol, unknown>)[globalThis.Symbol.unscopables];
+
+        return array[Symbol.restore]();
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should restore the own property over the read-only inherited property', ({ array, unscopables }) =>
+        expect(Object.getOwnPropertyDescriptor(array, globalThis.Symbol.unscopables)).toEqual({
+          configurable: true,
+          enumerable: true,
+          value: unscopables,
+          writable: true
+        })
+      );
+
+    bdd
+      .given('a sparse array with Symbol.isConcatSpreadable', () => {
+        // eslint-disable-next-line no-sparse-arrays
+        const initial = [1, , 3] as number[];
+
+        return { initial };
+      })
+
+      .when('created with Symbol.isConcatSpreadable of false and 0', ({ initial }) =>
+        [false, 0].map(value => {
+          const array = cloneArray(initial);
+
+          (array as unknown as Record<symbol, unknown>)[globalThis.Symbol.isConcatSpreadable] = value;
+
+          return createUndoableArray(array);
+        })
+      )
+
+      .then('should copy elements and keep holes', ({ initial }, arrays) => {
+        for (const array of arrays) {
+          expectSameAsArray(array, initial);
+        }
+      });
+
+    bdd
+      .given('an inherited setter on the prototype which writes to the array', () => {
+        const array = createUndoableArray([1, 2]);
+        const prototype = Object.getPrototypeOf(array);
+        const parent = Object.getPrototypeOf(prototype);
+
+        // The per-array prototype is frozen, so the setter is defined on `Array.prototype` and removed afterward.
+        Object.defineProperty(parent, 'firstElement', {
+          configurable: true,
+          set(this: number[], value: number) {
+            this[0] = value;
+          }
+        });
+
+        return { array, parent };
+      })
+
+      .when('the setter is invoked and restore() is called', ({ array, parent }) => {
+        try {
+          (array as unknown as Record<string, number>)['firstElement'] = 10;
+
+          expect(array[0]).toBe(10);
+
+          return array[Symbol.restore]();
+        } finally {
+          delete parent.firstElement;
+        }
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should restore writes made by the setter', ({ array }) => expectSameAsArray(array, [1, 2]));
+  },
+  facility
+);
+
+scenario(
   'UndoableArray reads dirty changes like a mutable array',
   bdd => {
     bdd
@@ -296,9 +407,18 @@ scenario(
       }))
 
       .when('random changes, checkpoints and restores are made', ({ reference, undoableArray }) => {
-        // Deterministic pseudo-random sequence (linear congruential generator).
+        // Deterministic pseudo-random sequence (mulberry32), integer-safe with well-mixed output.
         let seed = 1;
-        const random = (max: number) => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % max;
+        const random = (max: number) => {
+          seed = (seed + 0x6d2b79f5) | 0;
+
+          let value = Math.imul(seed ^ (seed >>> 15), seed | 1);
+
+          value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+
+          return ((value ^ (value >>> 14)) >>> 0) % max;
+        };
+        const operations = new Set<number>();
         let checkpointed = cloneArray(reference);
         let current = reference;
 
@@ -309,6 +429,8 @@ scenario(
 
         for (let step = 0; step < 5_000; step++) {
           const operation = random(24);
+
+          operations.add(operation);
           const index = random(12);
           const value = random(100);
 
@@ -325,7 +447,10 @@ scenario(
           } else if (operation < 9) {
             apply(array => array.unshift(value));
           } else if (operation < 10) {
-            apply(array => array.splice(index >> 1, random(3), value, value + 1));
+            // Sampled once, `apply()` calls the callback twice.
+            const deleteCount = random(3);
+
+            apply(array => array.splice(index >> 1, deleteCount, value, value + 1));
           } else if (operation < 11) {
             apply(array => array.sort((x, y) => x - y));
           } else if (operation < 12) {
@@ -361,12 +486,13 @@ scenario(
           expectSameAsArray(undoableArray, current);
         }
 
-        return current;
+        return { current, operations };
       })
 
-      .then('should always read the same as the reference array', ({ undoableArray }, current) =>
+      .then('should always read the same as the reference array', ({ undoableArray }, { current }) =>
         expectSameAsArray(undoableArray, current)
-      );
+      )
+      .and('should cover all operations', (_, { operations }) => expect(operations.size).toBe(24));
   },
   facility
 );

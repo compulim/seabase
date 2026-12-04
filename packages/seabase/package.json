@@ -52,8 +52,10 @@
   },
   "author": "William Wong (https://github.com/compulim)",
   "devDependencies": {
+    "@compulim/committable": "0.0.0-0",
     "@compulim/common": "^0.0.0-0",
     "@compulim/test-harness": "^0.0.0-0",
+    "@compulim/undoability": "0.0.0-0",
     "@happy-dom/global-registrator": "^21.0.4",
     "@testduet/given-when-then": "^0.1.0",
     "@tsconfig/recommended": "^1.0.14",
@@ -68,9 +70,5 @@
     "typescript": "^6.0.3"
   },
   "license": "MIT",
-  "pinDependencies": {},
-  "dependencies": {
-    "@compulim/committable": "0.0.0-0",
-    "@compulim/undoability": "0.0.0-0"
-  }
+  "pinDependencies": {}
 }

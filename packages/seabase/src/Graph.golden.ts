@@ -316,9 +316,12 @@ scenario(
       })
       .then('should throw', (_, outcome) => assert(outcome instanceof Error))
       .and('should restore the non-conflicting node', precondition => {
-        const node = precondition.graph.queryByIdentifier('_:person-1')! as unknown as { name: [string] };
+        const node = precondition.graph.queryByIdentifier('_:person-1');
 
-        assert.equal(node.name, 'John Doe');
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
       })
       .and('should restore alias map', precondition =>
         assert.equal(precondition.graph.queryByIdentifier('urn:com-example:person:1'), undefined)
@@ -357,11 +360,9 @@ scenario(
             name: ['Peter Doe']
           }));
 
-          dirtyCloneQueriedByAtId = precondition.graph.queryByIdentifier('_:person-1') as Person | undefined;
-          dirtyCloneQueriedByNextIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:2') as
-            Person | undefined;
-          dirtyCloneQueriedByPreviousIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:1') as
-            Person | undefined;
+          dirtyCloneQueriedByAtId = precondition.graph.queryByIdentifier('_:person-1');
+          dirtyCloneQueriedByNextIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:2');
+          dirtyCloneQueriedByPreviousIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:1');
         });
 
         return { dirtyCloneQueriedByAtId, dirtyCloneQueriedByNextIdentifier, dirtyCloneQueriedByPreviousIdentifier };
@@ -413,11 +414,14 @@ scenario(
 
         return upsertingNode;
       })
-      .then('should commit', precondition =>
-        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1') as Person | undefined)!.name, [
-          'Peter Doe'
-        ])
-      )
+      .then('should commit', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['Peter Doe']);
+      })
       .and('should reference equal', (precondition, outcome) =>
         assert.equal(precondition.graph.queryByIdentifier('_:person-1'), outcome)
       )
@@ -443,11 +447,14 @@ scenario(
         return undefined;
       })
       .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
-      .and('should be restore', precondition =>
-        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1') as Person | undefined)!.name, [
-          'Peter Doe'
-        ])
-      );
+      .and('should be restore', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['Peter Doe']);
+      });
   },
   NodeTest
 );
@@ -466,9 +473,14 @@ scenario(
           }));
         })
       )
-      .then('should be inserted into the graph', precondition =>
-        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1') as Person | undefined)!.name, ['John Doe'])
-      );
+      .then('should be inserted into the graph', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
   },
   NodeTest
 );
@@ -488,12 +500,14 @@ scenario(
           }));
         })
       )
-      .then('should be inserted into the graph', precondition =>
-        assert.deepEqual(
-          (precondition.graph.queryByIdentifier('urn:com-example:person:1') as Person | undefined)!.name,
-          ['John Doe']
-        )
-      );
+      .then('should be inserted into the graph', precondition => {
+        const node = precondition.graph.queryByIdentifier('urn:com-example:person:1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
   },
   NodeTest
 );
@@ -557,7 +571,8 @@ scenario(
         assertPerson(node);
 
         assert.deepEqual(node.name, ['Peter Doe']);
-        assert.deepEqual(Array.from(node.identifier!), ['urn:com-example:person:2']);
+        assert(node.identifier);
+        assert.deepEqual(Array.from(node.identifier), ['urn:com-example:person:2']);
       })
       .and('query by both "@id" and new "identifier" property should yield the same result', precondition =>
         assert.equal(

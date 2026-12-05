@@ -85,6 +85,10 @@ class Graph extends EventTarget {
               // Updater may modify the existing undoable node in-place, it must be restored if anything failed.
               entry && nodesToCheckpoint.add(entry.node);
 
+              // Snapshot before calling updater, as updater may modify the existing node in-place.
+              const prevAtId = entry?.node['@id'];
+              const prevAliases: readonly NodeIdentifier[] = Array.from(entry?.node.identifier ?? []);
+
               const node = updater(entry?.node);
 
               // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
@@ -94,8 +98,8 @@ class Graph extends EventTarget {
 
               if (entry) {
                 // Update: "@id" is permanent.
-                if (atId !== entry.node['@id']) {
-                  throw new Error(`Updater must not change "@id" from "${entry.node['@id']}" to "${atId}"`);
+                if (atId !== prevAtId) {
+                  throw new Error(`Updater must not change "@id" from "${prevAtId}" to "${atId}"`);
                 }
               } else {
                 // Insert: the queried identifier must be either "@id" or one of the "identifier" of the new node.
@@ -135,7 +139,7 @@ class Graph extends EventTarget {
               // The affected node list includes itself (both @id and "identifier", including removed ones).
               affectedNodeIdentifiers.add(atId);
 
-              for (const alias of entry?.node.identifier ?? []) {
+              for (const alias of prevAliases) {
                 affectedNodeIdentifiers.add(alias);
 
                 if (!nextAliases.has(alias)) {

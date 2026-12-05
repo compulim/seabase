@@ -751,3 +751,64 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() with updater modifying identifier in-place',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+
+      .when('the updater replaces identifier of the existing node in-place', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:person', node => {
+            node!.identifier = new Set(['urn:com-example:person-3']);
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should return both previous and next identifiers as affected', (_, affectedNodeIdentifiers) =>
+        expect(Array.from(affectedNodeIdentifiers).sort()).toEqual([
+          '_:person',
+          'urn:com-example:person-1',
+          'urn:com-example:person-2',
+          'urn:com-example:person-3'
+        ])
+      )
+      .and('should not be queryable by previous identifier', ({ graph }) => {
+        expect(graph.queryByIdentifier('urn:com-example:person-1')).toBeUndefined();
+        expect(graph.queryByIdentifier('urn:com-example:person-2')).toBeUndefined();
+      })
+      .and('should be queryable by next identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('urn:com-example:person-3')).toHaveProperty('@id', '_:person')
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() with updater modifying @id in-place',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+
+      .when('the updater changes @id of the existing node in-place', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              (node as { '@id': string })['@id'] = '_:another-person';
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should restore @id', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('@id', '_:person')
+      );
+  },
+  facility
+);

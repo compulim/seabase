@@ -182,6 +182,44 @@ scenario(
 );
 
 scenario(
+  'querying outdated identifier alias',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node with identifier is added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person-1'])
+          });
+        });
+
+        return precondition;
+      })
+      .when('the node is updated with a new identifier', precondition => {
+        return precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person-2'])
+          });
+        });
+      })
+      .then('should return both @id, new identifier, and old identifier', (_, affectedNodeIdentifiers) => {
+        assert.deepEqual(Array.from(affectedNodeIdentifiers).sort(), [
+          '_:person',
+          'urn:com-example:person-1',
+          'urn:com-example:person-2'
+        ]);
+      })
+      .when('the node is queried by identifier', ({ graph }) => graph.queryByIdentifier('urn:com-example:person-2'))
+      .then('return the node', (_, node) => assert.equal(node?.['@id'], '_:person'));
+  },
+  NodeTest
+);
+
+scenario(
   'sorted nodes',
   bdd => {
     bdd

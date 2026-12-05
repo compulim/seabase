@@ -370,12 +370,14 @@ scenario(
 
         return { dirtyCloneQueriedByAtId, dirtyCloneQueriedByNextIdentifier, dirtyCloneQueriedByPreviousIdentifier };
       })
-      .then('should dirty read on @id', (_, outcome) =>
-        assert.equal(outcome.dirtyCloneQueriedByAtId!.name, 'Peter Doe')
-      )
-      .and('should dirty read on next identifier', (_, outcome) =>
-        assert.equal(outcome.dirtyCloneQueriedByNextIdentifier!.name, 'Peter Doe')
-      )
+      .then('should dirty read on @id', (_, outcome) => {
+        assert(outcome.dirtyCloneQueriedByAtId);
+        assert.equal(outcome.dirtyCloneQueriedByAtId.name, 'Peter Doe');
+      })
+      .and('should dirty read on next identifier', (_, outcome) => {
+        assert(outcome.dirtyCloneQueriedByNextIdentifier);
+        assert.equal(outcome.dirtyCloneQueriedByNextIdentifier.name, 'Peter Doe');
+      })
       .and('should dirty read on previous identifier', (_, outcome) =>
         assert.equal(outcome.dirtyCloneQueriedByPreviousIdentifier, undefined)
       );

@@ -1,4 +1,4 @@
-import { createUndoable, Symbol as UndoableSymbol, type Undoable } from '@compulim/undoability';
+import { createUndoable, createUndoableMap, Symbol as UndoableSymbol, type Undoable } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -70,7 +70,7 @@ class Graph extends EventTarget {
 
               for (const alias of entry.node.identifier ?? []) {
                 affectedNodeIdentifiers.add(alias);
-                delete this.#identifierAliasMap[alias];
+                this.#identifierAliasMap.delete(alias);
               }
 
               delete this.#state[atId];
@@ -88,7 +88,7 @@ class Graph extends EventTarget {
               // - "identifier" can be updated by upsert, "@id" is permanent
               // - "@id" of this node must not be used as an alias by another node
               // - "identifier" of this node must not be used as "@id" or alias by another node
-              const atIdAliasOf = this.#identifierAliasMap[atId];
+              const atIdAliasOf = this.#identifierAliasMap.get(atId);
 
               if (atIdAliasOf && atIdAliasOf !== atId) {
                 throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
@@ -99,7 +99,7 @@ class Graph extends EventTarget {
                   throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
                 }
 
-                const aliasOf = this.#identifierAliasMap[alias];
+                const aliasOf = this.#identifierAliasMap.get(alias);
 
                 if (aliasOf && aliasOf !== atId) {
                   throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
@@ -115,13 +115,13 @@ class Graph extends EventTarget {
                 affectedNodeIdentifiers.add(alias);
 
                 if (!nextAliases.has(alias)) {
-                  delete this.#identifierAliasMap[alias];
+                  this.#identifierAliasMap.delete(alias);
                 }
               }
 
               for (const alias of nextAliases) {
                 affectedNodeIdentifiers.add(alias);
-                this.#identifierAliasMap[alias] = atId;
+                this.#identifierAliasMap.set(alias, atId);
               }
 
               if (entry) {
@@ -181,7 +181,7 @@ class Graph extends EventTarget {
   }
 
   /** Maps "identifier" (alias) to "@id". */
-  #identifierAliasMap = createUndoable<Record<NodeIdentifier, NodeIdentifier>>();
+  #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
   /** Maps "@id" to graph entry. */
   #state = createUndoable<Record<NodeIdentifier, GraphEntry>>();
 
@@ -196,7 +196,7 @@ class Graph extends EventTarget {
       return entry;
     }
 
-    const atId = this.#identifierAliasMap[identifier];
+    const atId = this.#identifierAliasMap.get(identifier);
 
     return atId && this.#queryEntryByAtId(atId);
   }

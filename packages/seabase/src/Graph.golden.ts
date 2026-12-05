@@ -418,8 +418,10 @@ scenario(
           precondition.controller.edit(transaction => {
             const node = precondition.graph.queryByIdentifier('_:person-1')! as Person;
 
-            node.identifier = new Set(['_:person-1']);
+            // Intentionally set "name" property before the conflicting "identifier" property.
             node.name = ['David Doe'];
+
+            node.identifier = new Set(['_:person-1']);
 
             transaction.upsert(node);
           });

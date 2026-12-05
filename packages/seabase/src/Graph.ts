@@ -77,11 +77,36 @@ class Graph extends EventTarget {
 
               return true;
             },
-            upsert: node => {
+            upsert: (identifier, updater) => {
+              identifier = parse(nodeIdentifierSchema, identifier);
+
+              const entry = this.#queryEntryByIdentifier(identifier);
+
+              // Updater may modify the existing undoable node in-place, it must be restored if anything failed.
+              entry && nodesToCheckpoint.add(entry.node);
+
+              const node = updater(entry?.node);
+
               // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
               parse(nodeSchema, node);
 
               const atId = node['@id'];
+
+              if (entry) {
+                // Update: "@id" is permanent.
+                if (atId !== entry.node['@id']) {
+                  throw new Error(`Updater must not change "@id" from "${entry.node['@id']}" to "${atId}"`);
+                }
+              } else {
+                // Insert: the queried identifier must be either "@id" or one of the "identifier" of the new node.
+                if (atId !== identifier && !node.identifier?.has(identifier)) {
+                  throw new Error(`Inserted node must have "${identifier}" in either "@id" or "identifier"`);
+                }
+
+                if (this.#state.has(atId)) {
+                  throw new Error(`"@id" of "${atId}" is already used by another node`);
+                }
+              }
               const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? new Set();
 
               // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
@@ -105,8 +130,6 @@ class Graph extends EventTarget {
                   throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
                 }
               }
-
-              const entry = this.#state.get(atId);
 
               // The affected node list includes itself (both @id and "identifier", including removed ones).
               affectedNodeIdentifiers.add(atId);
@@ -138,8 +161,6 @@ class Graph extends EventTarget {
 
                   Object.assign(undoableNode, node);
                 }
-
-                nodesToCheckpoint.add(undoableNode);
               } else {
                 // Copy userland node into an undoable node, so userland cannot modify it without upsert.
                 this.#state.set(atId, { node: createUndoable(node) });

@@ -449,3 +449,34 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.edit() with a failed upsert() caught by the transactor',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the parent is modified in-place to an invalid node and the error is caught', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            try {
+              transaction.upsert('_:c-00001', node => {
+                node!.hasPart!.clear();
+
+                return node!;
+              });
+            } catch {}
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should restore the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+      .and('should keep the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00001', '_:c-00002'])
+      );
+  },
+  facility
+);

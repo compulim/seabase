@@ -94,9 +94,25 @@ class Graph extends EventTarget {
 
         const { affectedNodeIdentifiers, nodesToCheckpoint, pendingLinks, setsToCheckpoint } = context;
 
+        // A failed upsert() or delete() may leave the graph partially modified (e.g. updater modified the node in-place
+        // before validation failed), the transaction must not be committed even if the transactor caught the error.
+        let failure: { readonly error: unknown } | undefined;
+
+        function guard<T extends unknown[], R>(fn: (...args: T) => R): (...args: T) => R {
+          return (...args) => {
+            try {
+              return fn(...args);
+            } catch (error) {
+              failure ??= { error };
+
+              throw error;
+            }
+          };
+        }
+
         try {
           transactor({
-            delete: identifier => {
+            delete: guard(identifier => {
               identifier = parse(nodeIdentifierSchema, identifier);
 
               const entry = this.#queryEntryByIdentifier(identifier);
@@ -124,8 +140,8 @@ class Graph extends EventTarget {
               this.#state.delete(atId);
 
               return true;
-            },
-            upsert: (identifier, updater) => {
+            }),
+            upsert: guard((identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void => {
               identifier = parse(nodeIdentifierSchema, identifier);
 
               const entry = this.#queryEntryByIdentifier(identifier);
@@ -265,8 +281,12 @@ class Graph extends EventTarget {
                   this.#unlink(context, atId, key, part['@id']);
                 }
               }
-            }
+            })
           });
+
+          if (failure) {
+            throw failure.error;
+          }
 
           // Linked nodes must exist when committing. Only nodes linked in this transaction but not inserted are pending,
           // so this check is proportional to the changes and not the size of the graph.

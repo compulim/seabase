@@ -43,7 +43,7 @@ const nodeCoreEntriesSchema = {
   temporal: optional(date())
 } satisfies ObjectEntries;
 
-// NOT-A-TODO: Add JSON literals.
+// TODO: Add JSON literals.
 const nodePrimitiveValueSchema = union([boolean(), number(), string()]);
 const nodeRestValueSchema = union([nodePrimitiveValueSchema, array(nodePrimitiveValueSchema)]);
 

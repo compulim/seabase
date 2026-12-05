@@ -56,9 +56,22 @@ class Graph extends EventTarget {
           delete: identifier => {
             identifier = parse(nodeIdentifierSchema, identifier);
 
-            affectedNodeIdentifiers.add(identifier);
+            const entry = this.#queryEntryByIdentifier(identifier);
 
-            return this.#state.delete(identifier);
+            if (!entry) {
+              return false;
+            }
+
+            const atId = entry.node['@id'];
+
+            affectedNodeIdentifiers.add(atId);
+
+            for (const alias of entry.node.identifier ?? []) {
+              affectedNodeIdentifiers.add(alias);
+              this.#identifierAliasMap.delete(alias);
+            }
+
+            return this.#state.delete(atId);
           },
           upsert: node => {
             // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
@@ -68,17 +81,49 @@ class Graph extends EventTarget {
             //       Then, make it an Undoable object, because we need to checkpoint/restore later.
 
             const atId = node['@id'];
+            const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? new Set();
 
-            // TODO: Add validations
-            // - Both "@id" and "identifier" (aliases) must be unique across the whole graph
-            //   - "identifier" can be updated by upsert, "@id" is permanent
-            //   - nodeA.@id must not nodeA.@id === nodeB.@id or nodeB.identifier.has(nodeA.@id)
-            // - Update the identifier alias map
+            // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
+            // - "identifier" can be updated by upsert, "@id" is permanent
+            // - "@id" of this node must not be used as an alias by another node
+            // - "identifier" of this node must not be used as "@id" or alias by another node
+            const atIdAliasOf = this.#identifierAliasMap.get(atId);
 
-            // TODO: The affected node list includes itself (both @id and "identifier").
+            if (atIdAliasOf && atIdAliasOf !== atId) {
+              throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
+            }
+
+            for (const alias of nextAliases) {
+              if (this.#state.has(alias)) {
+                throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
+              }
+
+              const aliasOf = this.#identifierAliasMap.get(alias);
+
+              if (aliasOf && aliasOf !== atId) {
+                throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
+              }
+            }
+
+            const prevEntry = this.#state.get(atId);
+
+            // The affected node list includes itself (both @id and "identifier", including removed ones).
             affectedNodeIdentifiers.add(atId);
 
-            this.#state.set(atId, { node });
+            for (const alias of prevEntry?.node.identifier ?? []) {
+              affectedNodeIdentifiers.add(alias);
+
+              if (!nextAliases.has(alias)) {
+                this.#identifierAliasMap.delete(alias);
+              }
+            }
+
+            for (const alias of nextAliases) {
+              affectedNodeIdentifiers.add(alias);
+              this.#identifierAliasMap.set(alias, atId);
+            }
+
+            this.#state.set(atId, { ...prevEntry, node });
           }
         });
 
@@ -107,8 +152,15 @@ class Graph extends EventTarget {
   }
 
   #queryEntryByIdentifier(identifier: NodeIdentifier): GraphEntry | undefined {
-    // TODO: Call #queryEntryByAtId, if not found, use #identifierAliasMap to find true ID (@id), then find again.
-    return undefined;
+    const entry = this.#queryEntryByAtId(identifier);
+
+    if (entry) {
+      return entry;
+    }
+
+    const atId = this.#identifierAliasMap.get(identifier);
+
+    return atId && this.#queryEntryByAtId(atId);
   }
 
   /**

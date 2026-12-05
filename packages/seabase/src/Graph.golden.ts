@@ -632,3 +632,79 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'deleting a node by "@id" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is deleted by "@id" property', precondition => {
+        let deleteReturnValue: boolean | undefined;
+
+        const affectedNodeIdentifiers = precondition.controller.edit(transaction => {
+          deleteReturnValue = transaction.delete('_:person-1');
+        });
+
+        return { affectedNodeIdentifiers, deleteReturnValue };
+      })
+      .then('should return affected node identifiers', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome.affectedNodeIdentifiers).sort(), ['_:person-1', 'urn:com-example:person:1'])
+      )
+      .and('delete() should return true', (_, outcome) => assert.equal(outcome.deleteReturnValue, true))
+      .and('should be deleted', precondition =>
+        // Intentionally queried by "identifier" property.
+        assert.equal(precondition.graph.queryByIdentifier('urn:com-example:person:1'), undefined)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'deleting a node by "@identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is deleted by "@id" property', precondition => {
+        let deleteReturnValue: boolean | undefined;
+
+        const affectedNodeIdentifiers = precondition.controller.edit(transaction => {
+          deleteReturnValue = transaction.delete('urn:com-example:person:1');
+        });
+
+        return { affectedNodeIdentifiers, deleteReturnValue };
+      })
+      .then('should return affected node identifiers', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome.affectedNodeIdentifiers).sort(), ['_:person-1', 'urn:com-example:person:1'])
+      )
+      .and('delete() should return true', (_, outcome) => assert.equal(outcome.deleteReturnValue, true))
+      .and('should be deleted', precondition =>
+        // Intentionally queried by "@id" property.
+        assert.equal(precondition.graph.queryByIdentifier('_:person-1'), undefined)
+      );
+  },
+  NodeTest
+);

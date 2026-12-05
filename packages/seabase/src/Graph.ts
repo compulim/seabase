@@ -107,6 +107,7 @@ class Graph extends EventTarget {
                   throw new Error(`"@id" of "${atId}" is already used by another node`);
                 }
               }
+
               const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? new Set();
 
               // Both "@id" and "identifier" (aliases) must be unique across the whole graph.

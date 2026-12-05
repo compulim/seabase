@@ -255,7 +255,9 @@ scenario(
       .when('getSortedPartIdentifiers()', ({ graph }) =>
         graph.getSortedPartIdentifiers('_:child-1', { ascending: true, by: 'temporal' })
       )
-      .then('should return in sorted order', (_, outcome) => assert.deepEqual(outcome, ['_:child-1', '_:child-2']));
+      .then('should return in sorted order', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome), ['_:child-1', '_:child-2'])
+      );
   },
   NodeTest
 );
@@ -288,6 +290,7 @@ scenario(
             transaction.upsert({
               '@id': '_:person-1',
               '@type': new Set(['Person']),
+              identifier: new Set(['urn:com-example:person:1']),
               name: ['Peter Doe']
             });
 
@@ -309,7 +312,10 @@ scenario(
         const node = precondition.graph.queryByIdentifier('_:person-1')! as unknown as { name: [string] };
 
         assert.equal(node.name, 'John Doe');
-      });
+      })
+      .and('should restore alias map', precondition =>
+        assert.equal(precondition.graph.queryByIdentifier('urn:com-example:person:1'), undefined)
+      );
   },
   NodeTest
 );

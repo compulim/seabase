@@ -8,19 +8,6 @@ type UndoableSet<T> = Set<T> & {
   readonly [Symbol.restore]: () => boolean;
 };
 
-type UndoableSetInit<T> = {
-  /**
-   * Called before a value is added via `add()`, throw to reject the value. Not called if the value already exists, or
-   * when values are restored or checkpointed.
-   */
-  readonly onAdd?: ((value: T) => void) | undefined;
-  /**
-   * Called after a value is deleted via `delete()` or `clear()`. Not called if the value does not exist, or when values
-   * are restored or checkpointed.
-   */
-  readonly onDelete?: ((value: T) => void) | undefined;
-};
-
 type UndoableSetState<T> = {
   /** Checkpointed values which were deleted and then re-added since the last checkpoint or restore, they enumerate last. */
   readonly moved: Set<T>;
@@ -41,16 +28,11 @@ const DELETED = globalThis.Symbol('DELETED');
 // Original methods are used to modify the internal slot of the dirty set, bypassing the overrides.
 const { add: setAdd, clear: setClear, delete: setDelete, has: setHas } = Set.prototype;
 
-function addValue<T>(
-  { moved, overlay, set, target }: UndoableSetState<T>,
-  value: T,
-  onAdd: ((value: T) => void) | undefined
-): void {
+function addValue<T>({ moved, overlay, set, target }: UndoableSetState<T>, value: T): void {
   if (setHas.call(set, value)) {
     return;
   }
 
-  onAdd?.(value);
   setAdd.call(set, value);
 
   if (overlay.get(value) === DELETED) {
@@ -73,13 +55,7 @@ function deleteValue<T>({ overlay, set, target }: UndoableSetState<T>, value: T)
   return true;
 }
 
-function clearValues<T>(
-  { moved, overlay, set, target }: UndoableSetState<T>,
-  onDelete: ((value: T) => void) | undefined
-): void {
-  // Values are copied before clearing, so the callback can read the set.
-  const deletedValues = onDelete && Array.from(set);
-
+function clearValues<T>({ moved, overlay, set, target }: UndoableSetState<T>): void {
   moved.clear();
   overlay.clear();
 
@@ -88,12 +64,6 @@ function clearValues<T>(
   }
 
   setClear.call(set);
-
-  if (deletedValues) {
-    for (const value of deletedValues) {
-      onDelete?.(value);
-    }
-  }
 }
 
 /** Returns `true` if there were changes to discard, otherwise, `false`. */
@@ -165,14 +135,8 @@ function checkpointUndoableSet<T>(state: UndoableSetState<T>): boolean {
  * - State is kept in closures of each set, not in a module-level store, so multiple copies of this package can work on
  *   sets created by each other.
  * - Calling `Set.prototype.add/delete/clear` directly on the undoable set bypasses change tracking and is not supported.
- * - `init.onAdd` and `init.onDelete` are called when values are added or deleted, `onAdd` can throw to reject a value.
  */
-function createUndoableSet<T>(
-  initial?: Iterable<T> | null | undefined,
-  init?: UndoableSetInit<T> | undefined
-): UndoableSet<T> {
-  const onAdd = init?.onAdd;
-  const onDelete = init?.onDelete;
+function createUndoableSet<T>(initial?: Iterable<T> | null | undefined): UndoableSet<T> {
   const target = new Set<T>(initial);
   const set = new Set<T>(target);
   const state: UndoableSetState<T> = { moved: new Set<T>(), overlay: new Map(), set, target };
@@ -186,24 +150,18 @@ function createUndoableSet<T>(
   const methods = {
     add(this: unknown, value: T): Set<T> {
       assertReceiver(this);
-      addValue(state, value, onAdd);
+      addValue(state, value);
 
       return set;
     },
     clear(this: unknown): void {
       assertReceiver(this);
-      clearValues(state, onDelete);
+      clearValues(state);
     },
     delete(this: unknown, value: T): boolean {
       assertReceiver(this);
 
-      if (!deleteValue(state, value)) {
-        return false;
-      }
-
-      onDelete?.(value);
-
-      return true;
+      return deleteValue(state, value);
     },
     [Symbol.checkpoint](this: unknown): boolean {
       assertReceiver(this);
@@ -235,4 +193,4 @@ function createUndoableSet<T>(
   return set as UndoableSet<T>;
 }
 
-export { createUndoableSet, type UndoableSet, type UndoableSetInit };
+export { createUndoableSet, type UndoableSet };

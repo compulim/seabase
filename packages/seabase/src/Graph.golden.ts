@@ -353,12 +353,15 @@ scenario(
         let dirtyCloneQueriedByPreviousIdentifier: Person | undefined;
 
         precondition.controller.edit(transaction => {
-          transaction.upsert('_:person-1', () => ({
-            '@id': '_:person-1',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person:2']),
-            name: ['Peter Doe']
-          }));
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
+
+            node.identifier = new Set(['urn:com-example:person:2']);
+            node.name = ['Peter Doe'];
+
+            return node;
+          });
 
           dirtyCloneQueriedByAtId = precondition.graph.queryByIdentifier('_:person-1');
           dirtyCloneQueriedByNextIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:2');
@@ -556,12 +559,15 @@ scenario(
       })
       .when('the queried identifier is removed from the "identifier" property', precondition =>
         precondition.controller.edit(transaction => {
-          transaction.upsert('urn:com-example:person:1', () => ({
-            '@id': '_:person-1',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person:2']),
-            name: ['Peter Doe']
-          }));
+          transaction.upsert('urn:com-example:person:1', node => {
+            assert(node);
+            assertPerson(node);
+
+            node.identifier = new Set(['urn:com-example:person:2']);
+            node.name = ['Peter Doe'];
+
+            return node;
+          });
         })
       )
       .then('should have updated the node', precondition => {
@@ -811,7 +817,7 @@ scenario(
 
         return precondition;
       })
-      .when('a new node is added with "@id" conflicting with the existing node', precondition => {
+      .when('a new node is inserted with "@id" conflicting with the existing node', precondition => {
         try {
           precondition.controller.edit(transaction => {
             transaction.upsert('_:person-2', () => ({
@@ -848,7 +854,7 @@ scenario(
 
         return precondition;
       })
-      .when('a new node is added with "@id" conflicting with the existing node', precondition => {
+      .when('a new node is inserted with "@id" conflicting with the existing node', precondition => {
         try {
           precondition.controller.edit(transaction => {
             transaction.upsert('_:person-2', () => ({

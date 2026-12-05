@@ -54,15 +54,12 @@ const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
 });
 const PART_KEYS: readonly PartKey[] = Object.freeze(['hasPart', 'isPartOf']);
 
-function getPartIds(parts: ReadonlySet<NodeReference> | undefined): Set<NodeIdentifier> {
-  const ids = new Set<NodeIdentifier>();
+const EMPTY_PARTS: ReadonlySet<NodeReference> = Object.freeze(new Set<NodeReference>());
 
-  for (const part of parts ?? []) {
-    ids.add(part['@id']);
-  }
-
-  return ids;
-}
+type PartsDiff = {
+  readonly added: Iterable<NodeReference>;
+  readonly removed: Iterable<NodeReference>;
+};
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
@@ -149,9 +146,10 @@ class Graph extends EventTarget {
               prevPartSets.hasPart && setsToCheckpoint.add(prevPartSets.hasPart);
               prevPartSets.isPartOf && setsToCheckpoint.add(prevPartSets.isPartOf);
 
-              const prevPartIds = {
-                hasPart: getPartIds(prevPartSets.hasPart),
-                isPartOf: getPartIds(prevPartSets.isPartOf)
+              // Shallow copies of interned blank nodes, copying a native set is much cheaper than mapping into "@id".
+              const prevParts = {
+                hasPart: prevPartSets.hasPart && new Set(prevPartSets.hasPart),
+                isPartOf: prevPartSets.isPartOf && new Set(prevPartSets.isPartOf)
               } satisfies Record<PartKey, unknown>;
 
               const node = updater(entry?.node);
@@ -250,15 +248,21 @@ class Graph extends EventTarget {
 
               // Auto-inverse "hasPart" and "isPartOf" by diffing against the dirty state before the updater is called.
               for (const key of PART_KEYS) {
-                const prevIds = prevPartIds[key];
-                const nextIds = this.#normalizeParts(context, undoableNode, key, prevPartSets[key], pending?.[key]);
+                const { added, removed } = this.#normalizeParts(
+                  context,
+                  undoableNode,
+                  key,
+                  prevPartSets[key],
+                  prevParts[key] ?? EMPTY_PARTS,
+                  pending?.[key]
+                );
 
-                for (const id of nextIds) {
-                  prevIds.has(id) || this.#link(context, atId, key, id);
+                for (const part of added) {
+                  this.#link(context, atId, key, part['@id']);
                 }
 
-                for (const id of prevIds) {
-                  nextIds.has(id) || this.#unlink(context, atId, key, id);
+                for (const part of removed) {
+                  this.#unlink(context, atId, key, part['@id']);
                 }
               }
             }
@@ -347,52 +351,63 @@ class Graph extends EventTarget {
    * Makes sure the relationship property of the node is an undoable set owned by the graph and only contains interned
    * blank nodes, also merges `extraIds` into it.
    *
-   * @returns "@id" of all nodes in the relationship property
+   * As blank nodes are interned, comparing by identity is the same as comparing by "@id".
+   *
+   * @returns Interned blank nodes added to or removed from the relationship property since `prevParts`
    */
   #normalizeParts(
     context: TransactionContext,
     node: Undoable<Node>,
     key: PartKey,
     ownedSet: UndoableSet<NodeReference> | undefined,
+    prevParts: ReadonlySet<NodeReference>,
     extraIds: ReadonlySet<NodeIdentifier> | undefined
-  ): Set<NodeIdentifier> {
+  ): PartsDiff {
     const parts = node[key];
-    const ids = getPartIds(parts);
-
-    for (const id of extraIds ?? []) {
-      ids.add(id);
-    }
-
-    if (!ids.size) {
-      // Schema requires the relationship property to be either absent or not empty.
-      return ids;
-    }
+    let nextParts: ReadonlySet<NodeReference>;
 
     if (parts && parts === ownedSet) {
-      // The set we own is modified in-place or untouched, only replace non-interned blank nodes.
-      const nonInternedParts: NodeReference[] = [];
+      // The set we own is modified in-place or untouched, only newly added blank nodes could be non-interned.
+      for (const part of parts.difference(prevParts)) {
+        const blankNode = this.#getBlankNode(part['@id']);
 
-      for (const part of parts) {
-        part === this.#getBlankNode(part['@id']) || nonInternedParts.push(part);
-      }
-
-      for (const part of nonInternedParts) {
-        parts.delete(part);
-        parts.add(this.#getBlankNode(part['@id']));
+        if (part !== blankNode) {
+          parts.delete(part);
+          parts.add(blankNode);
+        }
       }
 
       for (const id of extraIds ?? []) {
         parts.add(this.#getBlankNode(id));
       }
-    } else {
+
+      nextParts = parts;
+    } else if (parts || extraIds?.size) {
       // Userland replaced the set (e.g. spread cloned), copy it into a new undoable set we own.
-      const set = createUndoableSet(Array.from(ids, id => this.#getBlankNode(id)));
+      const blankNodes = new Set<NodeReference>();
+
+      for (const part of parts ?? []) {
+        blankNodes.add(this.#getBlankNode(part['@id']));
+      }
+
+      for (const id of extraIds ?? []) {
+        blankNodes.add(this.#getBlankNode(id));
+      }
+
+      const set = createUndoableSet(blankNodes);
 
       context.setsToCheckpoint.add(set);
       node[key] = set;
+      nextParts = set;
+    } else {
+      // Schema requires the relationship property to be either absent or not empty.
+      return { added: EMPTY_PARTS, removed: prevParts };
     }
 
-    return ids;
+    return {
+      added: prevParts.size ? nextParts.difference(prevParts) : nextParts,
+      removed: prevParts.size ? prevParts.difference(nextParts) : EMPTY_PARTS
+    };
   }
 
   /** Node `fromAtId` is now linking to node `toAtId` via `key`, link the inverse from node `toAtId` to node `fromAtId`. */

@@ -708,3 +708,37 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'deleting a non-existing node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('a non-existing node is being deleted', precondition => {
+        let deleteReturnValue: boolean | undefined;
+
+        const affectedNodeIdentifiers = precondition.controller.edit(transaction => {
+          deleteReturnValue = transaction.delete('_:something-else');
+        });
+
+        return { affectedNodeIdentifiers, deleteReturnValue };
+      })
+      .then('should return no affected node identifiers', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome.affectedNodeIdentifiers), [])
+      )
+      .and('delete() should return false', (_, outcome) => assert.equal(outcome.deleteReturnValue, false));
+  },
+  NodeTest
+);

@@ -408,7 +408,9 @@ class Graph extends EventTarget {
     const set = createUndoableSet<NodeReference>(initial, {
       onAdd: value => {
         // Interned blank nodes are already validated.
-        if (this.#blankNodes.get((value as NodeReference | null | undefined)?.['@id'] as NodeIdentifier) !== value) {
+        const blankNode = this.#blankNodes.get((value as NodeReference | null | undefined)?.['@id'] as NodeIdentifier);
+
+        if (!blankNode || blankNode !== value) {
           parse(nodeReferenceSchema, value);
         }
 

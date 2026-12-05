@@ -572,6 +572,9 @@ scenario(
       })
 
       .then('add() should throw immediately', (_, { addError }) => expect(addError).toBeInstanceOf(Error))
+      .and('add(undefined) should throw', ({ graph }) =>
+        expect(() => graph.queryByIdentifier('_:m-00001')!.isPartOf!.add(undefined as never)).toThrow()
+      )
       .and('edit() should throw', (_, { editError }) => expect(editError).toBeInstanceOf(Error))
       .and('should restore the parent', ({ graph }) =>
         expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])

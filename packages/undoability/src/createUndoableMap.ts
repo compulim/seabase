@@ -152,9 +152,12 @@ function checkpointUndoableMap<K, V>({ map, moved, overlay, target }: UndoableMa
  * - Changes made via `set()`, `delete()`, `clear()`, `getOrInsert()`, and `getOrInsertComputed()` are dirty until
  *   `[Symbol.checkpoint]()` or `[Symbol.restore]()` is called.
  * - `getOrInsert()` and `getOrInsertComputed()` are only available if the platform supports them.
- * - No properties can be added and the prototype cannot be changed, only `Map` members and the operations are allowed.
- * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]`, they are not own properties of the map,
- *   `Reflect.ownKeys()` on the map always returns an empty array.
+ * - Iteration order of `entries()`, `keys()`, `values()`, and `forEach()` is the same as a native `Map`: updating the
+ *   value of an existing key keeps its position, deleting and re-setting a key moves it to the end. Checkpoint keeps
+ *   the dirty order, restore brings back the checkpointed order.
+ * - Userland can only call `Map` members and the operations, getters/setters or other properties on the map are not
+ *   supported. No properties can be added and the prototype cannot be changed.
+ * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]`, they are not own properties of the map.
  * - State is kept in closures of each map, not in a module-level store, so multiple copies of this package can work on
  *   maps created by each other.
  * - Calling `Map.prototype.set/delete/clear` directly on the undoable map bypasses change tracking and is not supported.

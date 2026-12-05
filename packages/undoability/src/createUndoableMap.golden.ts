@@ -54,8 +54,7 @@ scenario(
         return undefined;
       })
       .then('should throw TypeError', (_, outcome) => assert.equal(outcome instanceof TypeError, true))
-      .and('should not have the property', undoableMap => assert.equal('value' in undoableMap, false))
-      .and('should have no own keys', undoableMap => assert.deepEqual(Reflect.ownKeys(undoableMap), []));
+      .and('should not have the property', undoableMap => assert.equal('value' in undoableMap, false));
   },
   { afterEach, beforeEach, describe, it }
 );

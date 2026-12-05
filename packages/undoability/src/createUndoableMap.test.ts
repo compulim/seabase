@@ -462,10 +462,6 @@ scenario(
       .when('inspected', () => {})
 
       .then('should have no own properties', ({ map }) => expect(Reflect.ownKeys(map)).toEqual([]))
-      .and('should not expose entries as properties', ({ map }) => {
-        expect(Object.keys(map)).toEqual([]);
-        expect('a' in map).toBe(false);
-      })
       .and('should not be extensible', ({ map }) => expect(Object.isExtensible(map)).toBe(false))
       .and('should have operations as non-own properties', ({ map }) => {
         expect(Symbol.checkpoint in map).toBe(true);
@@ -490,14 +486,6 @@ scenario(
         );
         expect(Reflect.ownKeys(prototype)).not.toEqual(expect.arrayContaining(['get']));
       })
-
-      .when('an entry is set after inspection', ({ map }) => {
-        map.set('d', 4);
-
-        return Reflect.ownKeys(map);
-      })
-
-      .then('should still have no own properties', (_, keys) => expect(keys).toEqual([]))
 
       .when('a property is assigned', ({ map }) => () => {
         (map as unknown as Record<string, unknown>)['name'] = 'John';
@@ -562,9 +550,252 @@ scenario(
   facility
 );
 
+/** Asserts all read members of the undoable map behave the same as the reference `Map`, including iteration order. */
+function expectSameAsMap(undoableMap: Map<number, number>, reference: Map<number, number>): void {
+  for (let key = -1; key <= 10; key++) {
+    expect(undoableMap.has(key)).toBe(reference.has(key));
+    expect(undoableMap.get(key)).toBe(reference.get(key));
+  }
+
+  expect(undoableMap.size).toBe(reference.size);
+  expect([...undoableMap]).toEqual([...reference]);
+  expect(Array.from(undoableMap[globalThis.Symbol.iterator]())).toEqual(Array.from(reference.entries()));
+  expect(Array.from(undoableMap.entries())).toEqual(Array.from(reference.entries()));
+  expect(Array.from(undoableMap.keys())).toEqual(Array.from(reference.keys()));
+  expect(Array.from(undoableMap.values())).toEqual(Array.from(reference.values()));
+
+  const forEachCalls: unknown[][] = [];
+
+  undoableMap.forEach((value, key, map) => forEachCalls.push([key, value, map === undoableMap]));
+
+  expect(forEachCalls).toEqual([...reference].map(([key, value]) => [key, value, true]));
+
+  // Copies.
+  expect([...new Map(undoableMap)]).toEqual([...reference]);
+  expect(Object.fromEntries(undoableMap)).toEqual(Object.fromEntries(reference));
+}
+
 scenario(
   'UndoableMap reads dirty changes like a mutable Map',
   bdd => {
+    bdd
+      .given('an undoable map and a reference Map of 1, 2, 3', () => ({
+        reference: new Map([
+          [1, 10],
+          [2, 20],
+          [3, 30]
+        ]),
+        undoableMap: createUndoableMap([
+          [1, 10],
+          [2, 20],
+          [3, 30]
+        ])
+      }))
+
+      .when('a new key is set', ({ reference, undoableMap }) => {
+        reference.set(4, 40);
+        undoableMap.set(4, 40);
+      })
+
+      .then('should read the same as the reference Map', ({ reference, undoableMap }) => {
+        expect([...undoableMap.keys()]).toEqual([1, 2, 3, 4]);
+        expectSameAsMap(undoableMap, reference);
+      })
+
+      .when('the value of the first key is updated', ({ reference, undoableMap }) => {
+        reference.set(1, 11);
+        undoableMap.set(1, 11);
+      })
+
+      .then('should keep the position of the updated key', ({ reference, undoableMap }) => {
+        expect([...undoableMap.entries()]).toEqual([
+          [1, 11],
+          [2, 20],
+          [3, 30],
+          [4, 40]
+        ]);
+        expectSameAsMap(undoableMap, reference);
+      })
+
+      .when('a checkpointed key is deleted and re-set', ({ reference, undoableMap }) => {
+        for (const map of [reference, undoableMap]) {
+          map.delete(2);
+          map.set(2, 22);
+        }
+      })
+
+      .then('should enumerate the re-set key last', ({ reference, undoableMap }) => {
+        expect([...undoableMap.keys()]).toEqual([1, 3, 4, 2]);
+        expect([...undoableMap.values()]).toEqual([11, 30, 40, 22]);
+        expectSameAsMap(undoableMap, reference);
+      })
+
+      .when('the re-set key is updated again', ({ reference, undoableMap }) => {
+        reference.set(2, 222);
+        undoableMap.set(2, 222);
+      })
+
+      .then('should keep the re-set key last', ({ reference, undoableMap }) => {
+        expect([...undoableMap.keys()]).toEqual([1, 3, 4, 2]);
+        expectSameAsMap(undoableMap, reference);
+      })
+
+      .when('checkpoint() is called', ({ undoableMap }) => undoableMap[Symbol.checkpoint]())
+
+      .then('should keep the dirty order', ({ reference, undoableMap }) => {
+        expect([...undoableMap.entries()]).toEqual([
+          [1, 11],
+          [3, 30],
+          [4, 40],
+          [2, 222]
+        ]);
+        expectSameAsMap(undoableMap, reference);
+      })
+
+      .when('more changes are made', ({ reference, undoableMap }) => {
+        for (const map of [reference, undoableMap]) {
+          map.set(3, 33);
+          map.delete(4);
+          map.set(5, 50);
+          map.set(4, 44);
+          map.delete(1);
+        }
+      })
+
+      .then('should read the same as the reference Map', ({ reference, undoableMap }) => {
+        expect([...undoableMap.keys()]).toEqual([3, 2, 5, 4]);
+        expectSameAsMap(undoableMap, reference);
+      })
+
+      .when('restore() is called', ({ undoableMap }) => undoableMap[Symbol.restore]())
+
+      .then('should read the same as the checkpointed Map', ({ undoableMap }) =>
+        expectSameAsMap(
+          undoableMap,
+          new Map([
+            [1, 11],
+            [3, 30],
+            [4, 40],
+            [2, 222]
+          ])
+        )
+      )
+
+      .when('only values are updated and restore() is called', ({ undoableMap }) => {
+        undoableMap.set(4, 444);
+        undoableMap.set(1, 111);
+
+        return undoableMap[Symbol.restore]();
+      })
+
+      .then('should restore the values in-place', ({ undoableMap }) =>
+        expectSameAsMap(
+          undoableMap,
+          new Map([
+            [1, 11],
+            [3, 30],
+            [4, 40],
+            [2, 222]
+          ])
+        )
+      )
+
+      .when('clear() is called', ({ undoableMap }) => undoableMap.clear())
+
+      .then('should read the same as an empty Map', ({ undoableMap }) => expectSameAsMap(undoableMap, new Map()))
+
+      .when('keys are set after clear()', ({ undoableMap }) => {
+        undoableMap.set(4, 4);
+        undoableMap.set(7, 7);
+      })
+
+      .then('should read the same as the reference Map', ({ undoableMap }) =>
+        expectSameAsMap(
+          undoableMap,
+          new Map([
+            [4, 4],
+            [7, 7]
+          ])
+        )
+      )
+
+      .when('restore() is called after clear()', ({ undoableMap }) => undoableMap[Symbol.restore]())
+
+      .then('should restore the checkpointed order', ({ undoableMap }) =>
+        expectSameAsMap(
+          undoableMap,
+          new Map([
+            [1, 11],
+            [3, 30],
+            [4, 40],
+            [2, 222]
+          ])
+        )
+      );
+
+    bdd
+      .given('an undoable map of 1, 2, 3 with live iterators', () => {
+        const undoableMap = createUndoableMap([
+          [1, 10],
+          [2, 20],
+          [3, 30]
+        ]);
+
+        return {
+          iterators: [undoableMap.entries(), undoableMap.keys(), undoableMap.values()] as const,
+          undoableMap
+        };
+      })
+
+      .when('entries are changed while iterating', ({ iterators, undoableMap }) => {
+        const results = iterators.map(iterator => [iterator.next().value]);
+
+        undoableMap.delete(2);
+        undoableMap.set(4, 40);
+        undoableMap.set(3, 33);
+        undoableMap.set(1, 11);
+
+        iterators.forEach((iterator, index) => {
+          for (const value of iterator) {
+            results[index]?.push(value);
+          }
+        });
+
+        return results;
+      })
+
+      .then('should see dirty changes like a mutable Map', (_, results) => {
+        const reference = new Map([
+          [1, 10],
+          [2, 20],
+          [3, 30]
+        ]);
+        const iterators = [reference.entries(), reference.keys(), reference.values()];
+        const expected = iterators.map(iterator => [iterator.next().value]);
+
+        reference.delete(2);
+        reference.set(4, 40);
+        reference.set(3, 33);
+        reference.set(1, 11);
+
+        iterators.forEach((iterator, index) => {
+          for (const value of iterator) {
+            expected[index]?.push(value);
+          }
+        });
+
+        expect(results).toEqual(expected);
+        expect(results).toEqual([
+          [
+            [1, 10],
+            [3, 33],
+            [4, 40]
+          ],
+          [1, 3, 4],
+          [10, 33, 40]
+        ]);
+      });
+
     bdd
       .given('an undoable map and a reference Map', () => ({
         reference: new Map<number, number>([
@@ -610,13 +841,14 @@ scenario(
           expect([...undoableMap]).toEqual([...reference]);
         }
 
+        expectSameAsMap(undoableMap, reference);
+
         return checkpointed;
       })
 
-      .then('should always read the same as the reference Map', ({ reference, undoableMap }) => {
-        expect([...undoableMap]).toEqual([...reference]);
-        expect(undoableMap.size).toBe(reference.size);
-      })
+      .then('should always read the same as the reference Map', ({ reference, undoableMap }) =>
+        expectSameAsMap(undoableMap, reference)
+      )
 
       .when('restore() is called', ({ undoableMap }, checkpointed) => {
         undoableMap[Symbol.restore]();
@@ -625,7 +857,7 @@ scenario(
       })
 
       .then('should read the same as the checkpointed entries', ({ undoableMap }, checkpointed) =>
-        expect([...undoableMap]).toEqual(checkpointed)
+        expectSameAsMap(undoableMap, new Map(checkpointed))
       )
       .and('checkpoint() should have nothing to save', ({ undoableMap }) =>
         expect(undoableMap[Symbol.checkpoint]()).toBe(false)

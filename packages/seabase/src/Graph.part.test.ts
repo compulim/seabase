@@ -674,3 +674,47 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() the same parent recursively inside its updater',
+  bdd => {
+    bdd
+      .given('a graph with a child', createGraphWithChild)
+      .and('another child without parent', precondition => {
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:m-00002', () => ({ '@id': '_:m-00002', '@type': new Set(['Message']) }))
+        );
+
+        return precondition;
+      })
+
+      .when('the outer updater adds/deletes children and the inner updater reverts them', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:c-00001', node => {
+            node!.hasPart!.add({ '@id': '_:m-00002' });
+            node!.hasPart!.delete({ '@id': '_:m-00001' });
+
+            transaction.upsert('_:c-00001', node => {
+              node!.hasPart!.delete({ '@id': '_:m-00002' });
+              node!.hasPart!.add({ '@id': '_:m-00001' });
+
+              return node!;
+            });
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should keep the original child in the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+      .and('should keep the original child linked to the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00001', '_:c-00002'])
+      )
+      .and('should not link the other child', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-00002')?.isPartOf).toBeUndefined()
+      );
+  },
+  facility
+);

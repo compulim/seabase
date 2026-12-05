@@ -65,6 +65,17 @@ type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
 };
 
+/** Folds net changes of `source` (made after `target`) into `target`. */
+function mergeChanges(target: PartSetChanges, source: PartSetChanges): void {
+  for (const identifier of source.added) {
+    target.deleted.delete(identifier) || target.added.add(identifier);
+  }
+
+  for (const identifier of source.deleted) {
+    target.added.delete(identifier) || target.deleted.add(identifier);
+  }
+}
+
 class GraphChangeEvent extends Event {
   constructor(_type: 'change', eventInitDict: GraphChangeEventInit) {
     super('change');
@@ -183,6 +194,10 @@ class Graph extends EventTarget {
               } finally {
                 prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, outerChanges.hasPart);
                 prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, outerChanges.isPartOf);
+
+                // Changes made in this (inner) upsert are also changes made by the updater of the outer upsert.
+                outerChanges.hasPart && changes.hasPart && mergeChanges(outerChanges.hasPart, changes.hasPart);
+                outerChanges.isPartOf && changes.isPartOf && mergeChanges(outerChanges.isPartOf, changes.isPartOf);
               }
 
               // Owned relationship sets which are modified in-place or untouched are validated incrementally on add() and

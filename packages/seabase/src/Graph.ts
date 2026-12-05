@@ -1,3 +1,4 @@
+import { createUndoable, Symbol as UndoableSymbol, type Undoable } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -17,7 +18,7 @@ type GraphUnderlyingSource = {
 };
 
 type GraphEntry = {
-  node: Node;
+  readonly node: Undoable<Node>;
   // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "temporal" property.
   // TODO: Consider using a jump list for quick searching. If jump list is desirable, then build an OM for that.
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
@@ -49,39 +50,8 @@ class Graph extends EventTarget {
       edit: transactor => {
         const affectedNodeIdentifiers = new Set<NodeIdentifier>();
 
-        // Undo log of all mutations made during this transaction, replayed in reverse to rollback on failure.
-        // TODO: Consider using UndoableXXX to checkpoint/restore data structure.
-        const undoLog: (() => void)[] = [];
-
-        const deleteAlias = (alias: NodeIdentifier) => {
-          const prevAtId = this.#identifierAliasMap.get(alias);
-
-          if (prevAtId) {
-            this.#identifierAliasMap.delete(alias);
-            undoLog.push(() => this.#identifierAliasMap.set(alias, prevAtId));
-          }
-        };
-
-        const setAlias = (alias: NodeIdentifier, atId: NodeIdentifier) => {
-          const prevAtId = this.#identifierAliasMap.get(alias);
-
-          this.#identifierAliasMap.set(alias, atId);
-          undoLog.push(() =>
-            prevAtId ? this.#identifierAliasMap.set(alias, prevAtId) : this.#identifierAliasMap.delete(alias)
-          );
-        };
-
-        const setEntry = (atId: NodeIdentifier, entry: GraphEntry | undefined) => {
-          const prevEntry = this.#state.get(atId);
-
-          if (entry) {
-            this.#state.set(atId, entry);
-          } else {
-            this.#state.delete(atId);
-          }
-
-          undoLog.push(() => (prevEntry ? this.#state.set(atId, prevEntry) : this.#state.delete(atId)));
-        };
+        // Nodes modified during this transaction, they will be checkpointed on success or restored on failure.
+        const touchedNodes = new Set<Undoable<Node>>();
 
         try {
           transactor({
@@ -100,19 +70,16 @@ class Graph extends EventTarget {
 
               for (const alias of entry.node.identifier ?? []) {
                 affectedNodeIdentifiers.add(alias);
-                deleteAlias(alias);
+                delete this.#identifierAliasMap[alias];
               }
 
-              setEntry(atId, undefined);
+              delete this.#state[atId];
 
               return true;
             },
             upsert: node => {
               // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
               parse(nodeSchema, node);
-
-              // TODO: If input node is not Undoable object (could be inserting a new one, or updating existing one in userland by spread clone).
-              //       Then, make it an Undoable object, because we need to checkpoint/restore later.
 
               const atId = node['@id'];
               const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? new Set();
@@ -121,62 +88,90 @@ class Graph extends EventTarget {
               // - "identifier" can be updated by upsert, "@id" is permanent
               // - "@id" of this node must not be used as an alias by another node
               // - "identifier" of this node must not be used as "@id" or alias by another node
-              const atIdAliasOf = this.#identifierAliasMap.get(atId);
+              const atIdAliasOf = this.#identifierAliasMap[atId];
 
               if (atIdAliasOf && atIdAliasOf !== atId) {
                 throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
               }
 
               for (const alias of nextAliases) {
-                if (this.#state.has(alias)) {
+                if (alias in this.#state) {
                   throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
                 }
 
-                const aliasOf = this.#identifierAliasMap.get(alias);
+                const aliasOf = this.#identifierAliasMap[alias];
 
                 if (aliasOf && aliasOf !== atId) {
                   throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
                 }
               }
 
-              const prevEntry = this.#state.get(atId);
+              const entry = this.#state[atId];
 
               // The affected node list includes itself (both @id and "identifier", including removed ones).
               affectedNodeIdentifiers.add(atId);
 
-              for (const alias of prevEntry?.node.identifier ?? []) {
+              for (const alias of entry?.node.identifier ?? []) {
                 affectedNodeIdentifiers.add(alias);
 
                 if (!nextAliases.has(alias)) {
-                  deleteAlias(alias);
+                  delete this.#identifierAliasMap[alias];
                 }
               }
 
               for (const alias of nextAliases) {
                 affectedNodeIdentifiers.add(alias);
-                setAlias(alias, atId);
+                this.#identifierAliasMap[alias] = atId;
               }
 
-              setEntry(atId, { ...prevEntry, node });
+              if (entry) {
+                // Update the existing undoable node in-place, so changes can be checkpointed or restored.
+                const { node: undoableNode } = entry;
+
+                if (undoableNode !== node) {
+                  for (const key of Object.keys(undoableNode)) {
+                    if (!Object.hasOwn(node, key)) {
+                      delete (undoableNode as Record<string, unknown>)[key];
+                    }
+                  }
+
+                  Object.assign(undoableNode, node);
+                }
+
+                touchedNodes.add(undoableNode);
+              } else {
+                // Copy userland node into an undoable node, so userland cannot modify it without upsert.
+                this.#state[atId] = { node: createUndoable(node) };
+              }
             }
           });
+
+          // TODO: All checks and works done here must be work as delta and not a full traversal of the graph.
+          //       Since the graph is consistent (validated) before transactor run, if we only validate affected nodes, it should be fine, tell me otherwise.
+
+          // After transactor run:
+          //
+          // - Auto-inverse "hasPart" and "isPartOf" property, throw if both parent/child are changed and they are conflict of each other
+          //   - "hasPart" and "isPartOf" is about the "@id" and NOT "identifier"
+          //   - If any owner/owning nodes are updated as a result of auto-inversing, add that node @id and "identifier" to affected list
         } catch (error) {
-          for (const undo of undoLog.reverse()) {
-            undo();
+          for (const node of touchedNodes) {
+            node[UndoableSymbol.restore]();
           }
+
+          this.#identifierAliasMap[UndoableSymbol.restore]();
+          this.#state[UndoableSymbol.restore]();
 
           throw error;
         }
 
-        // TODO: All checks and works done here must be work as delta and not a full traversal of the graph.
-        //       Since the graph is consistent (validated) before transactor run, if we only validate affected nodes, it should be fine, tell me otherwise.
+        // Nothing failed, checkpoint all affected nodes and data structure.
+        for (const node of touchedNodes) {
+          node[UndoableSymbol.checkpoint]();
+        }
 
-        // After transactor run:
-        //
-        // - Auto-inverse "hasPart" and "isPartOf" property, throw if both parent/child are changed and they are conflict of each other
-        //   - "hasPart" and "isPartOf" is about the "@id" and NOT "identifier"
-        //   - If any owner/owning nodes are updated as a result of auto-inversing, add that node @id and "identifier" to affected list
-        // - If nothing fail, checkpoint all (affected) nodes and data structure
+        this.#identifierAliasMap[UndoableSymbol.checkpoint]();
+        this.#state[UndoableSymbol.checkpoint]();
 
         this.dispatchEvent(new GraphChangeEvent('change', { affectedNodeIdentifiers }));
 
@@ -185,11 +180,13 @@ class Graph extends EventTarget {
     });
   }
 
-  #identifierAliasMap = new Map<NodeIdentifier, NodeIdentifier>();
-  #state = new Map<NodeIdentifier, GraphEntry>();
+  /** Maps "identifier" (alias) to "@id". */
+  #identifierAliasMap = createUndoable<Record<NodeIdentifier, NodeIdentifier>>();
+  /** Maps "@id" to graph entry. */
+  #state = createUndoable<Record<NodeIdentifier, GraphEntry>>();
 
   #queryEntryByAtId(atId: NodeIdentifier): GraphEntry | undefined {
-    return this.#state.get(atId);
+    return this.#state[atId];
   }
 
   #queryEntryByIdentifier(identifier: NodeIdentifier): GraphEntry | undefined {
@@ -199,7 +196,7 @@ class Graph extends EventTarget {
       return entry;
     }
 
-    const atId = this.#identifierAliasMap.get(identifier);
+    const atId = this.#identifierAliasMap[identifier];
 
     return atId && this.#queryEntryByAtId(atId);
   }

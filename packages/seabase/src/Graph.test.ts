@@ -529,3 +529,59 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.edit() rollback should restore the node in-place',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+      .and('the node is queried', precondition => ({
+        ...precondition,
+        node: precondition.graph.queryByIdentifier('_:person')
+      }))
+
+      .when('the node is updated and then the transactor throws', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert({ '@id': '_:person', '@type': new Set(['Thing']), age: 42 });
+
+            throw new Error('Artificial error');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
+      .and('should restore properties of the previously queried node', ({ node }) => {
+        expect(node).toHaveProperty('name', 'John Doe');
+        expect(node).not.toHaveProperty('age');
+        expect(Array.from(node?.['@type'] ?? [])).toEqual(['Person']);
+      })
+      .and('should return the same node object', ({ graph, node }) =>
+        expect(graph.queryByIdentifier('_:person')).toBe(node)
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() should not keep reference to the userland node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a userland node', precondition => ({
+        ...precondition,
+        userlandNode: { '@id': '_:person', '@type': new Set(['Person']), name: 'John Doe' } as const
+      }))
+
+      .when('the userland node is upserted and then modified', ({ controller, userlandNode }) => {
+        controller.edit(transaction => transaction.upsert(userlandNode));
+
+        (userlandNode as { name: string }).name = 'Jane Doe';
+      })
+
+      .then('should not be affected by the modification', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', 'John Doe')
+      );
+  },
+  facility
+);

@@ -51,7 +51,7 @@ class Graph extends EventTarget {
         const affectedNodeIdentifiers = new Set<NodeIdentifier>();
 
         // Nodes modified during this transaction, they will be checkpointed on success or restored on failure.
-        const touchedNodes = new Set<Undoable<Node>>();
+        const nodesToCheckpoint = new Set<Undoable<Node>>();
 
         try {
           transactor({
@@ -128,6 +128,7 @@ class Graph extends EventTarget {
                 // Update the existing undoable node in-place, so changes can be checkpointed or restored.
                 const { node: undoableNode } = entry;
 
+                // Userland spread cloned the object, we need to copy it wholly.
                 if (undoableNode !== node) {
                   for (const key of Object.keys(undoableNode)) {
                     if (!Object.hasOwn(node, key)) {
@@ -138,7 +139,7 @@ class Graph extends EventTarget {
                   Object.assign(undoableNode, node);
                 }
 
-                touchedNodes.add(undoableNode);
+                nodesToCheckpoint.add(undoableNode);
               } else {
                 // Copy userland node into an undoable node, so userland cannot modify it without upsert.
                 this.#state.set(atId, { node: createUndoable(node) });
@@ -155,7 +156,7 @@ class Graph extends EventTarget {
           //   - "hasPart" and "isPartOf" is about the "@id" and NOT "identifier"
           //   - If any owner/owning nodes are updated as a result of auto-inversing, add that node @id and "identifier" to affected list
         } catch (error) {
-          for (const node of touchedNodes) {
+          for (const node of nodesToCheckpoint) {
             node[UndoableSymbol.restore]();
           }
 
@@ -166,13 +167,14 @@ class Graph extends EventTarget {
         }
 
         // Nothing failed, checkpoint all affected nodes and data structure.
-        for (const node of touchedNodes) {
+        for (const node of nodesToCheckpoint) {
           node[UndoableSymbol.checkpoint]();
         }
 
         this.#identifierAliasMap[UndoableSymbol.checkpoint]();
         this.#state[UndoableSymbol.checkpoint]();
 
+        // Affected node identifiers include identifiers that are being obsoleted in the latest checkpoint, we cannot simply derive it from `nodesToCheckpoint`.
         this.dispatchEvent(new GraphChangeEvent('change', { affectedNodeIdentifiers }));
 
         return Object.freeze(affectedNodeIdentifiers);

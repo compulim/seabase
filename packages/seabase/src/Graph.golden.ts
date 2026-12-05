@@ -440,3 +440,78 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'inserting a node with queried identifier in "@id" property',
+  bdd => {
+    type Person = Node & { name?: [string, ...string[]] | undefined };
+
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a node is inserted', precondition =>
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        })
+      )
+      .then('should be inserted into the graph', precondition =>
+        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1') as Person | undefined)!.name, ['John Doe'])
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with queried identifier in "identifier" property',
+  bdd => {
+    type Person = Node & { name?: [string, ...string[]] | undefined };
+
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a node is inserted with queried identifier in "identifier" property', precondition =>
+        precondition.controller.edit(transaction => {
+          transaction.upsert('urn:com-example:person:1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        })
+      )
+      .then('should be inserted into the graph', precondition =>
+        assert.deepEqual(
+          (precondition.graph.queryByIdentifier('urn:com-example:person:1') as Person | undefined)!.name,
+          ['John Doe']
+        )
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with queried identifier not in "@id" nor "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a node is inserted with queried identifier not in "@id" nor "identifier" property', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:something-else', () => ({
+              '@id': '_:person-1',
+              '@type': new Set(['Person']),
+              identifier: new Set(['urn:com-example:person:1'])
+            }));
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, error) => assert.equal(error instanceof Error, true));
+  },
+  NodeTest
+);

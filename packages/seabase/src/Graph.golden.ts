@@ -325,6 +325,7 @@ scenario(
   'dirty read',
   bdd => {
     type Person = Node & { name?: [string, ...string[]] | undefined };
+
     bdd
       .given('a graph and a controller', createGraph)
       .and('a node is added', precondition => {
@@ -369,6 +370,70 @@ scenario(
       )
       .and('should dirty read on previous identifier', (_, outcome) =>
         assert.equal(outcome.dirtyCloneQueriedByPreviousIdentifier, undefined)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'editing node',
+  bdd => {
+    type Person = Node & { name?: [string, ...string[]] | undefined };
+
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          });
+        });
+
+        return precondition;
+      })
+      .when('the node is being updated', precondition => {
+        let queriedNode: Person | undefined;
+
+        precondition.controller.edit(transaction => {
+          queriedNode = precondition.graph.queryByIdentifier('_:person-1')! as Person;
+          queriedNode.name = ['Peter Doe'];
+
+          transaction.upsert(queriedNode);
+        });
+
+        return queriedNode;
+      })
+      .then('should commit', precondition =>
+        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1') as Person | undefined)!.name, [
+          'Peter Doe'
+        ])
+      )
+      .and('should reference equal', (precondition, outcome) =>
+        assert.equal(precondition.graph.queryByIdentifier('_:person-1'), outcome)
+      )
+      .when('the node is being updated and is conflicted', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            const node = precondition.graph.queryByIdentifier('_:person-1')! as Person;
+
+            node.identifier = new Set(['_:person-1']);
+            node.name = ['David Doe'];
+
+            transaction.upsert(node);
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
+      .and('should be restore', precondition =>
+        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1') as Person | undefined)!.name, [
+          'David Doe'
+        ])
       );
   },
   NodeTest

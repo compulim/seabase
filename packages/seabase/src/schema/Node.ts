@@ -50,10 +50,8 @@ const nodeRestValueSchema = union([nodePrimitiveValueSchema, array(nodePrimitive
 const nodeSchema = pipe(
   objectWithRest(nodeCoreEntriesSchema, nodeRestValueSchema),
   // Value of "@id" must not appear in the "identifier" property.
-  // TODO: Add tests.
   check(value => !value.identifier?.has(value['@id']), 'Value of "@id" must not appear in the "identifier" property'),
   // "hasPart" property must not contains "@id" or "identifier" of itself.
-  // TODO: Add tests.
   check(value => {
     if (!value.hasPart) {
       return true;
@@ -70,7 +68,6 @@ const nodeSchema = pipe(
     return true;
   }, '"hasPart" property must not contains "@id" or "identifier" of this node'),
   // "isPartOf" property must not contains "@id" or "identifier" of itself.
-  // TODO: Add tests.
   check(value => {
     if (!value.isPartOf) {
       return true;

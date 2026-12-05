@@ -4,6 +4,7 @@ import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import * as NodeTest from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
+import { type Node } from './schema/Node.ts';
 
 function createGraph(): { readonly graph: Graph; readonly controller: GraphController } {
   let controller: GraphController | undefined;
@@ -315,6 +316,59 @@ scenario(
       })
       .and('should restore alias map', precondition =>
         assert.equal(precondition.graph.queryByIdentifier('urn:com-example:person:1'), undefined)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'dirty read',
+  bdd => {
+    type Person = Node & { name?: [string, ...string[]] | undefined };
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          });
+        });
+
+        return precondition;
+      })
+      .when('the node is being updated', precondition => {
+        let dirtyCloneQueriedByAtId: Person | undefined;
+        let dirtyCloneQueriedByNextIdentifier: Person | undefined;
+        let dirtyCloneQueriedByPreviousIdentifier: Person | undefined;
+
+        precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:2']),
+            name: ['Peter Doe']
+          });
+
+          dirtyCloneQueriedByAtId = precondition.graph.queryByIdentifier('_:person-1') as Person | undefined;
+          dirtyCloneQueriedByNextIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:2') as
+            Person | undefined;
+          dirtyCloneQueriedByPreviousIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:1') as
+            Person | undefined;
+        });
+
+        return { dirtyCloneQueriedByAtId, dirtyCloneQueriedByNextIdentifier, dirtyCloneQueriedByPreviousIdentifier };
+      })
+      .then('should dirty read on @id', (_, outcome) =>
+        assert.equal(outcome.dirtyCloneQueriedByAtId!.name, 'Peter Doe')
+      )
+      .and('should dirty read on dirty identifier', (_, outcome) =>
+        assert.equal(outcome.dirtyCloneQueriedByNextIdentifier!.name, 'Peter Doe')
+      )
+      .and('should dirty read on obsoleted identifier', (_, outcome) =>
+        assert.equal(outcome.dirtyCloneQueriedByPreviousIdentifier, undefined)
       );
   },
   NodeTest

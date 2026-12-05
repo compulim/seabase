@@ -73,7 +73,7 @@ class Graph extends EventTarget {
                 this.#identifierAliasMap.delete(alias);
               }
 
-              delete this.#state[atId];
+              this.#state.delete(atId);
 
               return true;
             },
@@ -95,7 +95,7 @@ class Graph extends EventTarget {
               }
 
               for (const alias of nextAliases) {
-                if (alias in this.#state) {
+                if (this.#state.has(alias)) {
                   throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
                 }
 
@@ -106,7 +106,7 @@ class Graph extends EventTarget {
                 }
               }
 
-              const entry = this.#state[atId];
+              const entry = this.#state.get(atId);
 
               // The affected node list includes itself (both @id and "identifier", including removed ones).
               affectedNodeIdentifiers.add(atId);
@@ -141,7 +141,7 @@ class Graph extends EventTarget {
                 touchedNodes.add(undoableNode);
               } else {
                 // Copy userland node into an undoable node, so userland cannot modify it without upsert.
-                this.#state[atId] = { node: createUndoable(node) };
+                this.#state.set(atId, { node: createUndoable(node) });
               }
             }
           });
@@ -183,10 +183,10 @@ class Graph extends EventTarget {
   /** Maps "identifier" (alias) to "@id". */
   #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
   /** Maps "@id" to graph entry. */
-  #state = createUndoable<Record<NodeIdentifier, GraphEntry>>();
+  #state = createUndoableMap<NodeIdentifier, GraphEntry>();
 
   #queryEntryByAtId(atId: NodeIdentifier): GraphEntry | undefined {
-    return this.#state[atId];
+    return this.#state.get(atId);
   }
 
   #queryEntryByIdentifier(identifier: NodeIdentifier): GraphEntry | undefined {

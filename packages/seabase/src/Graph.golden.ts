@@ -23,6 +23,10 @@ function createGraph(): { readonly graph: Graph; readonly controller: GraphContr
   return { controller, graph };
 }
 
+function assertPerson(node: Node): asserts node is Person {
+  assert(node['@type'].has('Person'));
+}
+
 scenario(
   'affected node IDs should be returned and dispatched',
   bdd => {
@@ -300,7 +304,7 @@ scenario(
             transaction.upsert('_:person-2', () => ({
               '@id': '_:person-2',
               '@type': new Set(['Person']),
-              identifier: new Set(['_:person-2']), // Conflict
+              identifier: new Set(['_:person-2']), // Conflict with @id.
               name: ['Jane Doe']
             }));
           });
@@ -399,8 +403,9 @@ scenario(
             upsertingNode = node;
 
             assert(node);
+            assertPerson(node);
 
-            (node as Person).name = ['Peter Doe'];
+            node.name = ['Peter Doe'];
 
             return node;
           });
@@ -421,11 +426,12 @@ scenario(
           precondition.controller.edit(transaction => {
             transaction.upsert('_:person-1', node => {
               assert(node);
+              assertPerson(node);
 
               // Intentionally set "name" property before the conflicting "identifier" property.
-              (node as Person).name = ['David Doe'];
+              node.name = ['David Doe'];
 
-              node.identifier = new Set(['_:person-1']);
+              node.identifier = new Set(['_:person-1']); // Conflict with "@id" property.
 
               return node;
             });
@@ -501,7 +507,7 @@ scenario(
         try {
           precondition.controller.edit(transaction => {
             transaction.upsert('_:something-else', () => ({
-              '@id': '_:person-1',
+              '@id': '_:person-1', // Conflict: either @id or identifier must be "_:something-else".
               '@type': new Set(['Person']),
               identifier: new Set(['urn:com-example:person:1'])
             }));
@@ -545,9 +551,11 @@ scenario(
         })
       )
       .then('should have updated the node', precondition => {
-        const node = precondition.graph.queryByIdentifier('urn:com-example:person:2') as Person | undefined;
+        const node = precondition.graph.queryByIdentifier('urn:com-example:person:2');
 
         assert(node);
+        assertPerson(node);
+
         assert.deepEqual(node.name, ['Peter Doe']);
         assert.deepEqual(Array.from(node.identifier!), ['urn:com-example:person:2']);
       })
@@ -581,11 +589,15 @@ scenario(
       .when('the queried identifier is removed from the "identifier" property', precondition => {
         try {
           precondition.controller.edit(transaction => {
-            transaction.upsert('_:person-1', () => ({
-              '@id': '_:person-2',
-              '@type': new Set(['Person']),
-              name: ['Peter Doe']
-            }));
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+
+              node['@id'] = '_:person-2'; // Conflict;
+              node.name = ['Peter Doe'];
+
+              return node;
+            });
           });
         } catch (error) {
           return error;
@@ -594,9 +606,14 @@ scenario(
         return undefined;
       })
       .then('should throw', (_, error) => assert.equal(error instanceof Error, true))
-      .and('should restore the node', precondition =>
-        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1')! as Person).name, ['John Doe'])
-      );
+      .and('should restore the node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
   },
   NodeTest
 );

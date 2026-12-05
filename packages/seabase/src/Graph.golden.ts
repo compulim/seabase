@@ -634,6 +634,57 @@ scenario(
 );
 
 scenario(
+  'updating a node by switching the value between "@id" and "identifier" properties',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('switching the value between "@id" and "identifier" properties', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+
+              node['@id'] = 'urn:com-example:person:1'; // Conflict: @id should not be changed.
+              node.identifier!.clear();
+              node.identifier!.add('_:person-1');
+              node.name = ['Peter Doe'];
+
+              return node;
+            });
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, error) => assert.equal(error instanceof Error, true))
+      .and('should restore', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
   'deleting a node by "@id" property',
   bdd => {
     bdd
@@ -739,6 +790,156 @@ scenario(
         assert.deepEqual(Array.from(outcome.affectedNodeIdentifiers), [])
       )
       .and('delete() should return false', (_, outcome) => assert.equal(outcome.deleteReturnValue, false));
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with "@id" occupied by another node "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('a new node is added with "@id" conflicting with the existing node', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-2', () => ({
+              '@id': 'urn:com-example:person:1', // Conflict: already occupied by another node "identifier" property.
+              '@type': new Set(['Person']),
+              name: ['Peter Doe']
+            }));
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with "identifier" occupied by another node "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('a new node is added with "@id" conflicting with the existing node', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-2', () => ({
+              '@id': '_:person-2',
+              '@type': new Set(['Person']),
+              identifier: new Set(['urn:com-example:person:1']), // Conflict: already occupied by another node "identifier" property.
+              name: ['Peter Doe']
+            }));
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);
+
+scenario(
+  'updating a node with "identifier" occupied by another node "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('2 nodes are inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:2']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when.oneOf([
+        [
+          'the second node is updated with "identifier" property occupied by another node "@id" property',
+          precondition => {
+            try {
+              precondition.controller.edit(transaction => {
+                transaction.upsert('_:person-2', node => {
+                  assert(node);
+                  assert(node.identifier);
+
+                  node.identifier.clear();
+                  node.identifier.add('_:person-1'); // Conflict: occupied by another node "@id" property.
+
+                  return node;
+                });
+              });
+            } catch (error) {
+              return error;
+            }
+
+            return undefined;
+          }
+        ],
+        [
+          'the second node is updated with "identifier" property occupied by another node "identifier" property',
+          precondition => {
+            try {
+              precondition.controller.edit(transaction => {
+                transaction.upsert('_:person-2', node => {
+                  assert(node);
+                  assert(node.identifier);
+
+                  node.identifier.clear();
+                  node.identifier.add('urn:com-example:person:1'); // Conflict: occupied by another node "identifier" property.
+
+                  return node;
+                });
+              });
+            } catch (error) {
+              return error;
+            }
+
+            return undefined;
+          }
+        ]
+      ])
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
   },
   NodeTest
 );

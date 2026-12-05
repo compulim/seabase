@@ -49,83 +49,124 @@ class Graph extends EventTarget {
       edit: transactor => {
         const affectedNodeIdentifiers = new Set<NodeIdentifier>();
 
-        // TODO: The transaction could fail due to various validation error.
-        //       If it happens, we need to rollback.
-        //       The whole graph should use UndoableXXX to checkpoint/restore data structure.
-        transactor({
-          delete: identifier => {
-            identifier = parse(nodeIdentifierSchema, identifier);
+        // Undo log of all mutations made during this transaction, replayed in reverse to rollback on failure.
+        // TODO: Consider using UndoableXXX to checkpoint/restore data structure.
+        const undoLog: (() => void)[] = [];
 
-            const entry = this.#queryEntryByIdentifier(identifier);
+        const deleteAlias = (alias: NodeIdentifier) => {
+          const prevAtId = this.#identifierAliasMap.get(alias);
 
-            if (!entry) {
-              return false;
-            }
-
-            const atId = entry.node['@id'];
-
-            affectedNodeIdentifiers.add(atId);
-
-            for (const alias of entry.node.identifier ?? []) {
-              affectedNodeIdentifiers.add(alias);
-              this.#identifierAliasMap.delete(alias);
-            }
-
-            return this.#state.delete(atId);
-          },
-          upsert: node => {
-            // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
-            parse(nodeSchema, node);
-
-            // TODO: If input node is not Undoable object (could be inserting a new one, or updating existing one in userland by spread clone).
-            //       Then, make it an Undoable object, because we need to checkpoint/restore later.
-
-            const atId = node['@id'];
-            const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? new Set();
-
-            // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
-            // - "identifier" can be updated by upsert, "@id" is permanent
-            // - "@id" of this node must not be used as an alias by another node
-            // - "identifier" of this node must not be used as "@id" or alias by another node
-            const atIdAliasOf = this.#identifierAliasMap.get(atId);
-
-            if (atIdAliasOf && atIdAliasOf !== atId) {
-              throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
-            }
-
-            for (const alias of nextAliases) {
-              if (this.#state.has(alias)) {
-                throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
-              }
-
-              const aliasOf = this.#identifierAliasMap.get(alias);
-
-              if (aliasOf && aliasOf !== atId) {
-                throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
-              }
-            }
-
-            const prevEntry = this.#state.get(atId);
-
-            // The affected node list includes itself (both @id and "identifier", including removed ones).
-            affectedNodeIdentifiers.add(atId);
-
-            for (const alias of prevEntry?.node.identifier ?? []) {
-              affectedNodeIdentifiers.add(alias);
-
-              if (!nextAliases.has(alias)) {
-                this.#identifierAliasMap.delete(alias);
-              }
-            }
-
-            for (const alias of nextAliases) {
-              affectedNodeIdentifiers.add(alias);
-              this.#identifierAliasMap.set(alias, atId);
-            }
-
-            this.#state.set(atId, { ...prevEntry, node });
+          if (prevAtId) {
+            this.#identifierAliasMap.delete(alias);
+            undoLog.push(() => this.#identifierAliasMap.set(alias, prevAtId));
           }
-        });
+        };
+
+        const setAlias = (alias: NodeIdentifier, atId: NodeIdentifier) => {
+          const prevAtId = this.#identifierAliasMap.get(alias);
+
+          this.#identifierAliasMap.set(alias, atId);
+          undoLog.push(() =>
+            prevAtId ? this.#identifierAliasMap.set(alias, prevAtId) : this.#identifierAliasMap.delete(alias)
+          );
+        };
+
+        const setEntry = (atId: NodeIdentifier, entry: GraphEntry | undefined) => {
+          const prevEntry = this.#state.get(atId);
+
+          if (entry) {
+            this.#state.set(atId, entry);
+          } else {
+            this.#state.delete(atId);
+          }
+
+          undoLog.push(() => (prevEntry ? this.#state.set(atId, prevEntry) : this.#state.delete(atId)));
+        };
+
+        try {
+          transactor({
+            delete: identifier => {
+              identifier = parse(nodeIdentifierSchema, identifier);
+
+              const entry = this.#queryEntryByIdentifier(identifier);
+
+              if (!entry) {
+                return false;
+              }
+
+              const atId = entry.node['@id'];
+
+              affectedNodeIdentifiers.add(atId);
+
+              for (const alias of entry.node.identifier ?? []) {
+                affectedNodeIdentifiers.add(alias);
+                deleteAlias(alias);
+              }
+
+              setEntry(atId, undefined);
+
+              return true;
+            },
+            upsert: node => {
+              // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
+              parse(nodeSchema, node);
+
+              // TODO: If input node is not Undoable object (could be inserting a new one, or updating existing one in userland by spread clone).
+              //       Then, make it an Undoable object, because we need to checkpoint/restore later.
+
+              const atId = node['@id'];
+              const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? new Set();
+
+              // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
+              // - "identifier" can be updated by upsert, "@id" is permanent
+              // - "@id" of this node must not be used as an alias by another node
+              // - "identifier" of this node must not be used as "@id" or alias by another node
+              const atIdAliasOf = this.#identifierAliasMap.get(atId);
+
+              if (atIdAliasOf && atIdAliasOf !== atId) {
+                throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
+              }
+
+              for (const alias of nextAliases) {
+                if (this.#state.has(alias)) {
+                  throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
+                }
+
+                const aliasOf = this.#identifierAliasMap.get(alias);
+
+                if (aliasOf && aliasOf !== atId) {
+                  throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
+                }
+              }
+
+              const prevEntry = this.#state.get(atId);
+
+              // The affected node list includes itself (both @id and "identifier", including removed ones).
+              affectedNodeIdentifiers.add(atId);
+
+              for (const alias of prevEntry?.node.identifier ?? []) {
+                affectedNodeIdentifiers.add(alias);
+
+                if (!nextAliases.has(alias)) {
+                  deleteAlias(alias);
+                }
+              }
+
+              for (const alias of nextAliases) {
+                affectedNodeIdentifiers.add(alias);
+                setAlias(alias, atId);
+              }
+
+              setEntry(atId, { ...prevEntry, node });
+            }
+          });
+        } catch (error) {
+          for (const undo of undoLog.reverse()) {
+            undo();
+          }
+
+          throw error;
+        }
 
         // TODO: All checks and works done here must be work as delta and not a full traversal of the graph.
         //       Since the graph is consistent (validated) before transactor run, if we only validate affected nodes, it should be fine, tell me otherwise.

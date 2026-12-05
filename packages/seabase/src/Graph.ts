@@ -128,7 +128,7 @@ class Graph extends EventTarget {
                 // Update the existing undoable node in-place, so changes can be checkpointed or restored.
                 const { node: undoableNode } = entry;
 
-                // Userland spread cloned the object, we need to copy it wholly.
+                // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
                 if (undoableNode !== node) {
                   for (const key of Object.keys(undoableNode)) {
                     if (!Object.hasOwn(node, key)) {

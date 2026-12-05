@@ -70,5 +70,8 @@
     "typescript": "^6.0.3"
   },
   "license": "MIT",
-  "pinDependencies": {}
+  "pinDependencies": {},
+  "dependencies": {
+    "valibot": "^1.6.0"
+  }
 }

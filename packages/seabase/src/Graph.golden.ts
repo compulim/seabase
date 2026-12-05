@@ -1,0 +1,223 @@
+/// <reference types="node" />
+
+import { scenario } from '@testduet/given-when-then';
+import assert from 'node:assert';
+import * as NodeTest from 'node:test';
+import { Graph, type GraphController } from './Graph.ts';
+
+function createGraph(): { readonly graph: Graph; readonly controller: GraphController } {
+  let controller: GraphController | undefined;
+  const graph = new Graph({
+    start(c: GraphController) {
+      controller = c;
+    }
+  });
+
+  if (!controller) {
+    throw new Error('start() must be called when graph is constructed');
+  }
+
+  return { controller, graph };
+}
+
+scenario(
+  'affected node IDs should be returned and dispatched',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('an event listener', precondition => {
+        const mockFn = NodeTest.mock.fn();
+
+        precondition.graph.addEventListener('change', mockFn);
+
+        return { ...precondition, mockFn };
+      })
+      .when('a node is added', precondition =>
+        precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person']),
+            name: ['John Doe']
+          });
+        })
+      )
+      .then('return value should include @id and identifier', (_, affectedNodeIds) =>
+        assert.deepEqual(Array.from(affectedNodeIds).sort(), ['_:person', 'urn:com-example:person'])
+      )
+      .and('should have called event listener', ({ mockFn }) => assert.equal(mockFn.mock.callCount(), 1));
+  },
+  NodeTest
+);
+
+scenario(
+  'event dispatched should not affect edit()',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('an event listener', precondition => {
+        const mockFn = NodeTest.mock.fn();
+
+        precondition.graph.addEventListener('change', () => {
+          throw new Error('Artifacial error');
+        });
+
+        return { ...precondition, mockFn };
+      })
+      .when('a node is added', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert({
+              '@id': '_:person',
+              '@type': new Set(['Person']),
+              identifier: new Set(['urn:com-example:person']),
+              name: ['John Doe']
+            });
+          });
+        } catch (error) {
+          return error ?? true;
+        }
+
+        return undefined;
+      })
+      .then('should not throw', (_, error) => assert.equal(error, undefined));
+  },
+  NodeTest
+);
+
+scenario(
+  'auto-inverse "hasPart" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a parent node is added and a child node is added with "isPartOf" property', precondition =>
+        precondition.controller.edit(transaction => {
+          // Intentionally adding child node first, pointing to a non-existent parent node.
+          transaction.upsert({
+            '@id': '_:child',
+            '@type': new Set(['Message']),
+            identifier: new Set(['urn:com-example:child']),
+            isPartOf: new Set([{ '@id': '_:parent' }])
+          });
+
+          transaction.upsert({
+            '@id': '_:parent',
+            '@type': new Set(['Conversation']),
+            identifier: new Set(['urn:com-example:parent'])
+          });
+        })
+      )
+      .then('"hasPart" property in parent node should be set automatically', ({ graph }) => {
+        assert.deepEqual(Array.from(graph.queryByIdentifier('_:parent')!.hasPart!), ['_:child']);
+      })
+      .and('return value should include @id and identifier of both parent and child', (_, affectedNodeIds) => {
+        assert.deepEqual(Array.from(affectedNodeIds).sort(), [
+          '_:child',
+          '_:parent',
+          'urn:com-example:child',
+          'urn:com-example:parent'
+        ]);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'auto-inverse "isPartOf" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a child node is added and a parent node is added with "hasPart" property', precondition =>
+        precondition.controller.edit(transaction => {
+          // Intentionally adding parent node first, pointing to a non-existent child node.
+          transaction.upsert({
+            '@id': '_:parent',
+            '@type': new Set(['Conversation']),
+            hasPart: new Set([{ '@id': '_:child' }]),
+            identifier: new Set(['urn:com-example:parent'])
+          });
+
+          transaction.upsert({
+            '@id': '_:child',
+            '@type': new Set(['Message']),
+            identifier: new Set(['urn:com-example:child'])
+          });
+        })
+      )
+      .then('"isPartOf" property in child node should be set automatically', ({ graph }) => {
+        assert.deepEqual(Array.from(graph.queryByIdentifier('_:child')!.hasPart!), ['_:parent']);
+      })
+      .and('return value should include @id and identifier of both parent and child', (_, affectedNodeIds) => {
+        assert.deepEqual(Array.from(affectedNodeIds).sort(), [
+          '_:child',
+          '_:parent',
+          'urn:com-example:child',
+          'urn:com-example:parent'
+        ]);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'identifier alias',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node with identifier is added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person'])
+          });
+        });
+
+        return precondition;
+      })
+      .when('the node is queried by identifier', ({ graph }) => graph.queryByIdentifier('urn:com-example:person'))
+      .then('return the node', (_, node) => assert.equal(node?.['@id'], '_:person'));
+  },
+  NodeTest
+);
+
+scenario(
+  'sorted nodes',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a parent node is added and two child nodes are added with "temporal" property', precondition => {
+        precondition.controller.edit(transaction => {
+          // Intentionally adding child node first, pointing to a non-existent parent node.
+          transaction.upsert({
+            '@id': '_:child-1',
+            '@type': new Set(['Message']),
+            identifier: new Set(['urn:com-example:child:1']),
+            isPartOf: new Set([{ '@id': '_:parent' }]),
+            temporal: new Date()
+          });
+
+          transaction.upsert({
+            '@id': '_:child-2',
+            '@type': new Set(['Message']),
+            identifier: new Set(['urn:com-example:child:2']),
+            isPartOf: new Set([{ '@id': '_:parent' }]),
+            temporal: new Date()
+          });
+
+          transaction.upsert({
+            '@id': '_:parent',
+            '@type': new Set(['Conversation']),
+            identifier: new Set(['urn:com-example:parent'])
+          });
+        });
+
+        return precondition;
+      })
+      .when('getSortedPartIdentifiers()', ({ graph }) =>
+        graph.getSortedPartIdentifiers('_:child-1', { ascending: true, by: 'temporal' })
+      )
+      .then('should return in sorted order', (_, outcome) => assert.deepEqual(outcome, ['_:child-1', '_:child-2']));
+  },
+  NodeTest
+);

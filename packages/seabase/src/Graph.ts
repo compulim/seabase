@@ -6,7 +6,7 @@ import { EMPTY_ITERATOR } from './noOp.ts';
 
 type GraphTransaction = {
   delete(identifier: NodeIdentifier): boolean;
-  upsert(node: Node): void;
+  upsert(identifier: NodeIdentifier, updater: (node: Node) => Node): void;
 };
 
 type GraphController = {

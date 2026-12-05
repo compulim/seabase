@@ -480,3 +480,194 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() modifying the owned "hasPart" in-place',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents and a second child', () => {
+        const precondition = createGraphWithChild();
+
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:m-00002', () => ({ '@id': '_:m-00002', '@type': new Set(['Message']) }))
+        );
+
+        return precondition;
+      })
+
+      .when('the parent adds a non-interned blank node and deletes an existing child in-place', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:c-00001', node => {
+            const [existing] = node!.hasPart!;
+
+            node!.hasPart!.add({ '@id': '_:m-00002' });
+            node!.hasPart!.delete(existing!);
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should link the parent to the new child only', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00002'])
+      )
+      .and('should link the new child to the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00002'), 'isPartOf')).toEqual(['_:c-00001'])
+      )
+      .and('should unlink the old child from the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00002'])
+      )
+      .and('should keep the owned set', ({ graph }) =>
+        expect(isUndoable(graph.queryByIdentifier('_:c-00001')?.hasPart)).toBe(true)
+      )
+
+      .when('the parent re-adds a blank node of an existing child in-place', ({ controller, graph }) => {
+        const hasPart = graph.queryByIdentifier('_:c-00001')?.hasPart;
+
+        controller.edit(transaction =>
+          transaction.upsert('_:c-00001', node => {
+            node!.hasPart!.add({ '@id': '_:m-00002' });
+
+            return node!;
+          })
+        );
+
+        return hasPart;
+      })
+
+      .then('should not duplicate the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00002'])
+      )
+      .and('should keep the same set', ({ graph }, hasPart) =>
+        expect(graph.queryByIdentifier('_:c-00001')?.hasPart).toBe(hasPart)
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() adding an invalid value to the owned "hasPart" in-place',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('add() is called with a value which is not a blank node', ({ controller }) => {
+        let addError: unknown;
+
+        const editError = captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:c-00001', node => {
+              node!.hasPart!.add({ '@id': '_:m-00002' });
+
+              addError = captureError(() =>
+                node!.hasPart!.add({ '@id': '_:m-00003', name: 'Invalid' } as unknown as { '@id': '_:m-00003' })
+              );
+
+              return node!;
+            })
+          )
+        );
+
+        return { addError, editError };
+      })
+
+      .then('add() should throw immediately', (_, { addError }) => expect(addError).toBeInstanceOf(Error))
+      .and('edit() should throw', (_, { editError }) => expect(editError).toBeInstanceOf(Error))
+      .and('should restore the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() adding itself to the owned "hasPart" in-place',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the parent adds its alias in-place', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:c-00001', node => {
+              node!.hasPart!.add({ '@id': 'urn:com-example:c-00001' });
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should restore the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+
+      .when('the parent adds a child as its new alias', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:c-00001', node => ({ ...node!, identifier: new Set(['_:m-00001' as const]) }))
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should restore the parent', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:c-00001')?.identifier ?? [])).toEqual(['urn:com-example:c-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() replacing "hasPart" with a spread clone',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the parent spread clones "hasPart" with an invalid value', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:c-00001', node => ({
+              ...node!,
+              hasPart: new Set([...node!.hasPart!, { '@id': '_:m-00002', name: 'Invalid' } as never])
+            }))
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should restore the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+
+      .when('the owned set is modified in-place, then replaced by a spread clone', ({ controller }) =>
+        controller.edit(transaction => {
+          transaction.upsert('_:m-00002', () => ({ '@id': '_:m-00002', '@type': new Set(['Message']) }));
+          transaction.upsert('_:m-00003', () => ({ '@id': '_:m-00003', '@type': new Set(['Message']) }));
+          transaction.upsert('_:c-00001', node => {
+            node!.hasPart!.add({ '@id': '_:m-00002' });
+
+            return { ...node!, hasPart: new Set([{ '@id': '_:m-00003' }]) };
+          });
+        })
+      )
+
+      .then('should link to children in the spread clone only', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00003'])
+      )
+      .and('should unlink the old child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00002'])
+      )
+      .and('should not link the child only added to the discarded set', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-00002')?.isPartOf).toBeUndefined()
+      )
+      .and('should link the new child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00003'), 'isPartOf')).toEqual(['_:c-00001'])
+      )
+      .and('should replace with an owned set', ({ graph }) =>
+        expect(isUndoable(graph.queryByIdentifier('_:c-00001')?.hasPart)).toBe(true)
+      );
+  },
+  facility
+);

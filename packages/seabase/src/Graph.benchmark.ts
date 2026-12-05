@@ -1,5 +1,6 @@
 import { Graph, type GraphController } from './Graph.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
+import { type NodeReference } from './schema/NodeReference.ts';
 
 // Run with "npm run benchmark", environment variables:
 // - BENCHMARK_DURATION_MS: duration of each measurement, defaults to 300.
@@ -145,6 +146,41 @@ const scenarios: readonly Scenario[] = [
           })
         );
     }
+  },
+  {
+    // Owned "hasPart" is validated and diffed incrementally, only the changed child is visited.
+    name: 'Add and delete a child of the parent with N children in-place',
+    run: controller => {
+      // Blank nodes in relationship sets are interned, so the reference can be kept to delete in O(1) without scanning.
+      let blankNode: NodeReference | undefined;
+
+      return () => {
+        controller.edit(transaction =>
+          transaction.upsert('_:c-1', node => {
+            node!.hasPart!.add({ '@id': '_:c-2' });
+
+            return node!;
+          })
+        );
+
+        controller.edit(transaction =>
+          transaction.upsert('_:c-1', node => {
+            blankNode ??= node!.hasPart!.values().find(part => part['@id'] === '_:c-2');
+            node!.hasPart!.delete(blankNode!);
+
+            return node!;
+          })
+        );
+      };
+    }
+  },
+  {
+    // Replaced "hasPart" must be fully validated and diffed.
+    name: 'Update the parent with N children (spread cloned)',
+    run: controller => () =>
+      controller.edit(transaction =>
+        transaction.upsert('_:c-1', node => ({ ...node!, hasPart: new Set(node!.hasPart) }))
+      )
   },
   {
     // Link check at commit is proportional to the changes, failing a link should not scan the graph.

@@ -9,7 +9,7 @@ import {
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
-import { type NodeReference } from './schema/NodeReference.ts';
+import { nodeReferenceSchema, type NodeReference } from './schema/NodeReference.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
 
 type GraphTransaction = {
@@ -48,12 +48,23 @@ type TransactionContext = {
   readonly setsToCheckpoint: Set<UndoableSet<NodeReference>>;
 };
 
+/** Net changes made by userland to an owned relationship set while the updater is running. */
+type PartSetChanges = {
+  /** Values added, they could be non-interned blank nodes. */
+  readonly added: Set<NodeReference>;
+  /** Values deleted, they are always interned blank nodes as owned relationship sets only contain interned blank nodes. */
+  readonly deleted: Set<NodeReference>;
+};
+
+type PartSetChangeLog = Map<UndoableSet<NodeReference>, PartSetChanges>;
+
 const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
   hasPart: 'isPartOf',
   isPartOf: 'hasPart'
 });
 const PART_KEYS: readonly PartKey[] = Object.freeze(['hasPart', 'isPartOf']);
 
+const EMPTY_IDENTIFIERS: ReadonlySet<NodeIdentifier> = Object.freeze(new Set<NodeIdentifier>());
 const EMPTY_PARTS: ReadonlySet<NodeReference> = Object.freeze(new Set<NodeReference>());
 
 type PartsDiff = {
@@ -151,7 +162,7 @@ class Graph extends EventTarget {
 
               // Snapshot before calling updater, as updater may modify the existing node in-place.
               const prevAtId = entry?.node['@id'];
-              const prevAliases: readonly NodeIdentifier[] = Array.from(entry?.node.identifier ?? []);
+              const prevAliases: ReadonlySet<NodeIdentifier> = new Set(entry?.node.identifier);
 
               // Relationship sets are always undoable sets owned by the graph, updater may modify them in-place.
               const prevPartSets = {
@@ -159,19 +170,47 @@ class Graph extends EventTarget {
                 isPartOf: entry?.node.isPartOf as UndoableSet<NodeReference> | undefined
               } satisfies Record<PartKey, unknown>;
 
-              prevPartSets.hasPart && setsToCheckpoint.add(prevPartSets.hasPart);
-              prevPartSets.isPartOf && setsToCheckpoint.add(prevPartSets.isPartOf);
+              // Instead of snapshotting the relationship sets (O(N)), owned sets log changes made by the updater (O(changes)).
+              const changeLog: PartSetChangeLog = new Map();
 
-              // Shallow copies of interned blank nodes, copying a native set is much cheaper than mapping into "@id".
-              const prevParts = {
-                hasPart: prevPartSets.hasPart && new Set(prevPartSets.hasPart),
-                isPartOf: prevPartSets.isPartOf && new Set(prevPartSets.isPartOf)
-              } satisfies Record<PartKey, unknown>;
+              for (const key of PART_KEYS) {
+                const set = prevPartSets[key];
 
-              const node = updater(entry?.node);
+                if (set) {
+                  setsToCheckpoint.add(set);
+                  changeLog.set(set, { added: new Set(), deleted: new Set() });
+                }
+              }
+
+              // Updater may call upsert() recursively, change log of the outer upsert() must be kept.
+              const outerChangeLog = this.#partSetChangeLog;
+              let node: Node;
+
+              this.#partSetChangeLog = changeLog;
+
+              try {
+                node = updater(entry?.node);
+              } finally {
+                this.#partSetChangeLog = outerChangeLog;
+              }
+
+              // Owned relationship sets which are modified in-place or untouched are validated incrementally on add() and
+              // after the updater. Otherwise, userland replaced them (e.g. spread cloned), and they must be fully validated.
+              const isOwned = {
+                hasPart: !!node.hasPart && node.hasPart === prevPartSets.hasPart,
+                isPartOf: !!node.isPartOf && node.isPartOf === prevPartSets.isPartOf
+              } satisfies Record<PartKey, boolean>;
 
               // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
-              parse(nodeSchema, node);
+              if (isOwned.hasPart || isOwned.isPartOf) {
+                parse(nodeSchema, {
+                  ...node,
+                  hasPart: isOwned.hasPart ? undefined : node.hasPart,
+                  isPartOf: isOwned.isPartOf ? undefined : node.isPartOf
+                });
+              } else {
+                parse(nodeSchema, node);
+              }
 
               const atId = node['@id'];
 
@@ -191,7 +230,7 @@ class Graph extends EventTarget {
                 }
               }
 
-              const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? new Set();
+              const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? EMPTY_IDENTIFIERS;
 
               // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
               // - "identifier" can be updated by upsert, "@id" is permanent
@@ -264,12 +303,14 @@ class Graph extends EventTarget {
 
               // Auto-inverse "hasPart" and "isPartOf" by diffing against the dirty state before the updater is called.
               for (const key of PART_KEYS) {
+                const ownedSet = prevPartSets[key];
                 const { added, removed } = this.#normalizeParts(
                   context,
                   undoableNode,
                   key,
-                  prevPartSets[key],
-                  prevParts[key] ?? EMPTY_PARTS,
+                  ownedSet,
+                  ownedSet && changeLog.get(ownedSet),
+                  prevAliases,
                   pending?.[key]
                 );
 
@@ -337,6 +378,10 @@ class Graph extends EventTarget {
    * Relationship sets only contain interned blank nodes, so a blank node can be found in a set by identity in O(1).
    */
   #blankNodes = new Map<NodeIdentifier, NodeReference>();
+  /** True when the graph is modifying relationship sets, changes made by the graph are not logged. */
+  #isMutatingPartSet = false;
+  /** Change log of owned relationship sets of the node being updated, only set while the updater is running. */
+  #partSetChangeLog: PartSetChangeLog | undefined;
   /** Maps "identifier" (alias) to "@id". */
   #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
   /** Maps "@id" to graph entry. */
@@ -353,6 +398,49 @@ class Graph extends EventTarget {
     return blankNode;
   }
 
+  /**
+   * Creates an undoable relationship set owned by the graph.
+   *
+   * - `add()` throws immediately if the value is not a blank node (`{ "@id": string }`)
+   * - Changes made by userland while the updater is running are logged, so they can be validated and diffed cheaply
+   */
+  #createPartSet(initial?: Iterable<NodeReference> | undefined): UndoableSet<NodeReference> {
+    const set = createUndoableSet<NodeReference>(initial, {
+      onAdd: value => {
+        // Interned blank nodes are already validated.
+        if (this.#blankNodes.get((value as NodeReference | null | undefined)?.['@id'] as NodeIdentifier) !== value) {
+          parse(nodeReferenceSchema, value);
+        }
+
+        if (!this.#isMutatingPartSet) {
+          const changes = this.#partSetChangeLog?.get(set);
+
+          changes && (changes.deleted.delete(value) || changes.added.add(value));
+        }
+      },
+      onDelete: value => {
+        if (!this.#isMutatingPartSet) {
+          const changes = this.#partSetChangeLog?.get(set);
+
+          changes && (changes.added.delete(value) || changes.deleted.add(value));
+        }
+      }
+    });
+
+    return set;
+  }
+
+  /** Adds or deletes an interned blank node to/from a relationship set without logging it as a change made by userland. */
+  #mutatePartSet(set: UndoableSet<NodeReference>, blankNode: NodeReference, shouldAdd: boolean): void {
+    this.#isMutatingPartSet = true;
+
+    try {
+      shouldAdd ? set.add(blankNode) : set.delete(blankNode);
+    } finally {
+      this.#isMutatingPartSet = false;
+    }
+  }
+
   /** Marks the node as modified by auto-inversing, so it will be checkpointed or restored, and reported as affected. */
   #touch({ affectedNodeIdentifiers, nodesToCheckpoint }: TransactionContext, node: Undoable<Node>): void {
     if (nodesToCheckpoint.has(node)) {
@@ -367,62 +455,145 @@ class Graph extends EventTarget {
     }
   }
 
+  /** Validates and diffs an owned relationship set kept by the updater, only logged changes are visited. */
+  #normalizeOwnedParts(
+    node: Undoable<Node>,
+    key: PartKey,
+    parts: UndoableSet<NodeReference>,
+    changes: PartSetChanges | undefined,
+    prevAliases: ReadonlySet<NodeIdentifier>,
+    extraIds: ReadonlySet<NodeIdentifier> | undefined
+  ): PartsDiff {
+    const atId = node['@id'];
+    const aliases = node.identifier;
+    const added: NodeReference[] = [];
+    const removed: NodeReference[] = [];
+
+    if (changes && (changes.added.size || changes.deleted.size)) {
+      // Whether the interned blank node was in the set before the updater, deleted values are always interned.
+      const wasPresent = new Map<NodeReference, boolean>();
+
+      for (const blankNode of changes.deleted) {
+        wasPresent.set(blankNode, true);
+      }
+
+      for (const part of changes.added) {
+        // Value is validated as a blank node on add().
+        const partAtId = part['@id'];
+        const blankNode = this.#getBlankNode(partAtId);
+
+        if (partAtId === atId || aliases?.has(partAtId)) {
+          throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
+        }
+
+        wasPresent.has(blankNode) || wasPresent.set(blankNode, !changes.added.has(blankNode) && parts.has(blankNode));
+
+        if (part !== blankNode) {
+          this.#mutatePartSet(parts, part, false);
+          this.#mutatePartSet(parts, blankNode, true);
+        }
+      }
+
+      for (const [blankNode, prev] of wasPresent) {
+        const next = parts.has(blankNode);
+
+        if (prev !== next) {
+          (next ? added : removed).push(blankNode);
+        }
+      }
+    }
+
+    // New aliases must not be referenced by the relationship property.
+    for (const alias of aliases ?? []) {
+      if (!prevAliases.has(alias)) {
+        const blankNode = this.#blankNodes.get(alias);
+
+        if (blankNode && parts.has(blankNode)) {
+          throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
+        }
+      }
+    }
+
+    for (const id of extraIds ?? []) {
+      const blankNode = this.#getBlankNode(id);
+
+      if (!parts.has(blankNode)) {
+        this.#mutatePartSet(parts, blankNode, true);
+        added.push(blankNode);
+      }
+    }
+
+    // Schema requires the relationship property to be either absent or not empty.
+    if (!parts.size) {
+      throw new Error(`"${key}" property must not be empty, delete the property instead`);
+    }
+
+    return { added, removed };
+  }
+
   /**
    * Makes sure the relationship property of the node is an undoable set owned by the graph and only contains interned
    * blank nodes, also merges `extraIds` into it.
    *
+   * If the owned set is kept (modified in-place or untouched), only changes logged during the updater are validated and
+   * diffed, which is proportional to the number of changes and not the size of the set. Otherwise, the set is replaced
+   * by userland and is copied into a new owned set.
+   *
    * As blank nodes are interned, comparing by identity is the same as comparing by "@id".
    *
-   * @returns Interned blank nodes added to or removed from the relationship property since `prevParts`
+   * @returns Interned blank nodes added to or removed from the relationship property since before the updater
    */
   #normalizeParts(
     context: TransactionContext,
     node: Undoable<Node>,
     key: PartKey,
     ownedSet: UndoableSet<NodeReference> | undefined,
-    prevParts: ReadonlySet<NodeReference>,
+    changes: PartSetChanges | undefined,
+    prevAliases: ReadonlySet<NodeIdentifier>,
     extraIds: ReadonlySet<NodeIdentifier> | undefined
   ): PartsDiff {
     const parts = node[key];
-    let nextParts: ReadonlySet<NodeReference>;
 
     if (parts && parts === ownedSet) {
-      // The set we own is modified in-place or untouched, only newly added blank nodes could be non-interned.
-      for (const part of parts.difference(prevParts)) {
-        const blankNode = this.#getBlankNode(part['@id']);
+      return this.#normalizeOwnedParts(node, key, ownedSet, changes, prevAliases, extraIds);
+    }
 
-        if (part !== blankNode) {
-          parts.delete(part);
-          parts.add(blankNode);
-        }
+    // Content of the owned set before the updater is current content minus added plus deleted.
+    let prevParts: ReadonlySet<NodeReference> = EMPTY_PARTS;
+
+    if (ownedSet) {
+      const set = new Set(ownedSet);
+
+      for (const part of changes?.added ?? []) {
+        set.delete(part);
       }
 
-      for (const id of extraIds ?? []) {
-        parts.add(this.#getBlankNode(id));
+      for (const part of changes?.deleted ?? []) {
+        set.add(part);
       }
 
-      nextParts = parts;
-    } else if (parts || extraIds?.size) {
-      // Userland replaced the set (e.g. spread cloned), copy it into a new undoable set we own.
-      const blankNodes = new Set<NodeReference>();
+      prevParts = set;
+    }
 
-      for (const part of parts ?? []) {
-        blankNodes.add(this.#getBlankNode(part['@id']));
-      }
-
-      for (const id of extraIds ?? []) {
-        blankNodes.add(this.#getBlankNode(id));
-      }
-
-      const set = createUndoableSet(blankNodes);
-
-      context.setsToCheckpoint.add(set);
-      node[key] = set;
-      nextParts = set;
-    } else {
-      // Schema requires the relationship property to be either absent or not empty.
+    if (!parts && !extraIds?.size) {
       return { added: EMPTY_PARTS, removed: prevParts };
     }
+
+    // Userland replaced the set (e.g. spread cloned) and it is fully validated, copy it into a new undoable set we own.
+    const blankNodes = new Set<NodeReference>();
+
+    for (const part of parts ?? []) {
+      blankNodes.add(this.#getBlankNode(part['@id']));
+    }
+
+    for (const id of extraIds ?? []) {
+      blankNodes.add(this.#getBlankNode(id));
+    }
+
+    const nextParts = this.#createPartSet(blankNodes);
+
+    context.setsToCheckpoint.add(nextParts);
+    node[key] = nextParts;
 
     return {
       added: prevParts.size ? nextParts.difference(prevParts) : nextParts,
@@ -457,9 +628,9 @@ class Graph extends EventTarget {
 
     if (parts) {
       context.setsToCheckpoint.add(parts);
-      parts.add(blankNode);
+      this.#mutatePartSet(parts, blankNode, true);
     } else {
-      const set = createUndoableSet([blankNode]);
+      const set = this.#createPartSet([blankNode]);
 
       context.setsToCheckpoint.add(set);
       node[inverseKey] = set;
@@ -497,7 +668,7 @@ class Graph extends EventTarget {
       delete node[inverseKey];
     } else {
       context.setsToCheckpoint.add(parts);
-      parts.delete(blankNode);
+      this.#mutatePartSet(parts, blankNode, false);
     }
   }
 

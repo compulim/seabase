@@ -115,7 +115,7 @@ scenario(
         })
       )
       .then('"hasPart" property in parent node should be set automatically', ({ graph }) => {
-        assert.deepEqual(Array.from(graph.queryByIdentifier('_:parent')!.hasPart!), ['_:child']);
+        assert.deepEqual(Array.from(graph.queryByIdentifier('_:parent')!.hasPart!), [{ '@id': '_:child' }]);
       })
       .and('return value should include @id and identifier of both parent and child', (_, affectedNodeIds) => {
         assert.deepEqual(Array.from(affectedNodeIds).sort(), [
@@ -152,7 +152,7 @@ scenario(
         })
       )
       .then('"isPartOf" property in child node should be set automatically', ({ graph }) => {
-        assert.deepEqual(Array.from(graph.queryByIdentifier('_:child')!.hasPart!), ['_:parent']);
+        assert.deepEqual(Array.from(graph.queryByIdentifier('_:child')!.isPartOf!), [{ '@id': '_:parent' }]);
       })
       .and('return value should include @id and identifier of both parent and child', (_, affectedNodeIds) => {
         assert.deepEqual(Array.from(affectedNodeIds).sort(), [

@@ -1,0 +1,451 @@
+import { scenario } from '@testduet/given-when-then';
+import { expect } from 'expect';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { Graph, type GraphController } from './Graph.ts';
+import { type Node } from './schema/Node.ts';
+
+const facility = { afterEach, beforeEach, describe, it };
+
+function createGraph(): { readonly controller: GraphController; readonly graph: Graph } {
+  let controller: GraphController | undefined;
+  const graph = new Graph({
+    start(c) {
+      controller = c;
+    }
+  });
+
+  if (!controller) {
+    throw new Error('start() must be called when graph is constructed');
+  }
+
+  return { controller, graph };
+}
+
+function createGraphWithParents(): { readonly controller: GraphController; readonly graph: Graph } {
+  const precondition = createGraph();
+
+  precondition.controller.edit(transaction => {
+    transaction.upsert('_:c-00001', () => ({
+      '@id': '_:c-00001',
+      '@type': new Set(['Conversation']),
+      identifier: new Set(['urn:com-example:c-00001'])
+    }));
+
+    transaction.upsert('_:c-00002', () => ({ '@id': '_:c-00002', '@type': new Set(['Conversation']) }));
+  });
+
+  return precondition;
+}
+
+function createGraphWithChild(): { readonly controller: GraphController; readonly graph: Graph } {
+  const precondition = createGraphWithParents();
+
+  precondition.controller.edit(transaction =>
+    transaction.upsert('_:m-00001', () => ({
+      '@id': '_:m-00001',
+      '@type': new Set(['Message']),
+      isPartOf: new Set([{ '@id': '_:c-00001' }, { '@id': '_:c-00002' }])
+    }))
+  );
+
+  return precondition;
+}
+
+function captureError(fn: () => void): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+
+  return undefined;
+}
+
+function partIds(node: Node | undefined, key: 'hasPart' | 'isPartOf'): string[] | undefined {
+  const parts = node?.[key];
+
+  return parts && Array.from(parts, part => part['@id']);
+}
+
+function isUndoable(value: unknown): boolean {
+  return typeof value === 'object' && !!value && Symbol.for('undoability.checkpoint') in value;
+}
+
+scenario(
+  'Graph.upsert() a child with "isPartOf" an existing parent',
+  bdd => {
+    bdd
+      .given('a graph with parents', createGraphWithParents)
+
+      .when('a child is upserted with "isPartOf" pointing to the parent', ({ controller, graph }) => {
+        let dirtyHasPart: string[] | undefined;
+
+        const affected = controller.edit(transaction => {
+          transaction.upsert('_:m-00001', () => ({
+            '@id': '_:m-00001',
+            '@type': new Set(['Message']),
+            isPartOf: new Set([{ '@id': '_:c-00001' }])
+          }));
+
+          // Dirty read immediately after upsert().
+          dirtyHasPart = partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart');
+        });
+
+        return { affected, dirtyHasPart };
+      })
+
+      .then('should link the parent immediately after upsert()', (_, { dirtyHasPart }) =>
+        expect(dirtyHasPart).toEqual(['_:m-00001'])
+      )
+      .and('should link the parent after commit', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+      .and('should store the blank node as a strict node reference', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:c-00001')?.hasPart ?? [])).toEqual([{ '@id': '_:m-00001' }])
+      )
+      .and('should use undoable sets', ({ graph }) => {
+        expect(isUndoable(graph.queryByIdentifier('_:c-00001')?.hasPart)).toBe(true);
+        expect(isUndoable(graph.queryByIdentifier('_:m-00001')?.isPartOf)).toBe(true);
+      })
+      .and('should report both child and parent (with its identifier) as affected', (_, { affected }) =>
+        expect(Array.from(affected).sort()).toEqual(['_:c-00001', '_:m-00001', 'urn:com-example:c-00001'])
+      )
+      .and('should not touch the other parent', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-00002')).not.toHaveProperty('hasPart')
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() a parent with "hasPart" an existing child',
+  bdd => {
+    bdd
+      .given('a graph with parents', createGraphWithParents)
+      .and('a child', precondition => {
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:m-00001', () => ({ '@id': '_:m-00001', '@type': new Set(['Message']) }))
+        );
+
+        return precondition;
+      })
+
+      .when('the parent is updated in-place to have the child', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:c-00002', node => {
+            node!.hasPart = new Set([{ '@id': '_:m-00001' }]);
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should link the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00002'])
+      )
+      .and('should report both parent and child as affected', (_, affected) =>
+        expect(Array.from(affected).sort()).toEqual(['_:c-00002', '_:m-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() a child with multiple parents',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the child is read', () => {})
+
+      .then('should link both parents', ({ graph }) => {
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001']);
+        expect(partIds(graph.queryByIdentifier('_:c-00002'), 'hasPart')).toEqual(['_:m-00001']);
+      })
+
+      .when('the child removes one parent via in-place modification of the set', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => {
+            for (const part of node!.isPartOf!) {
+              part['@id'] === '_:c-00002' && node!.isPartOf!.delete(part);
+            }
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should unlink the old parent and remove the empty "hasPart"', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-00002')).not.toHaveProperty('hasPart')
+      )
+      .and('should keep the other parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+      .and('should report the unlinked parent as affected', (_, affected) =>
+        expect(Array.from(affected).sort()).toEqual(['_:c-00002', '_:m-00001'])
+      )
+
+      .when('the child is spread cloned without "isPartOf"', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => {
+            const { isPartOf: _, ...rest } = node!;
+
+            return rest;
+          })
+        )
+      )
+
+      .then('should unlink all parents', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:c-00001')).not.toHaveProperty('hasPart');
+        expect(graph.queryByIdentifier('_:c-00002')).not.toHaveProperty('hasPart');
+      });
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() a child adding a parent via in-place modification of the set',
+  bdd => {
+    bdd
+      .given('a graph with parents', createGraphWithParents)
+      .and('a child of the first parent', precondition => {
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:m-00001', () => ({
+            '@id': '_:m-00001',
+            '@type': new Set(['Message']),
+            isPartOf: new Set([{ '@id': '_:c-00001' }])
+          }))
+        );
+
+        return { ...precondition, isPartOf: precondition.graph.queryByIdentifier('_:m-00001')?.isPartOf };
+      })
+
+      .when('the child adds the second parent in-place', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => {
+            node!.isPartOf!.add({ '@id': '_:c-00002' });
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should link the second parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00002'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+      .and('should keep the same set', ({ graph, isPartOf }) =>
+        expect(graph.queryByIdentifier('_:m-00001')?.isPartOf).toBe(isPartOf)
+      )
+      .and('should have both parents', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00001', '_:c-00002'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() a parent without its child',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the parent is replaced without "hasPart"', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:c-00001', () => ({ '@id': '_:c-00001', '@type': new Set(['Conversation']) }))
+        )
+      )
+
+      .then('should unlink the parent from the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00002'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() a child before its parent in the same transaction',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+
+      .when('a child is upserted before its parent is upserted', ({ controller }) =>
+        controller.edit(transaction => {
+          transaction.upsert('_:m-00001', () => ({
+            '@id': '_:m-00001',
+            '@type': new Set(['Message']),
+            isPartOf: new Set([{ '@id': '_:c-00001' }])
+          }));
+
+          transaction.upsert('_:c-00001', () => ({ '@id': '_:c-00001', '@type': new Set(['Conversation']) }));
+        })
+      )
+
+      .then('should link the parent when it is inserted', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() with a link to a node which does not exist',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the child is linked to a non-existent parent', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:m-00001', node => ({
+              ...node!,
+              isPartOf: new Set([{ '@id': '_:c-00001' }, { '@id': '_:c-99999' }]),
+              text: 'Hello'
+            }))
+          )
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty(
+          'message',
+          'Node "_:c-99999" referenced in "isPartOf" of node "_:m-00001" does not exist'
+        )
+      )
+      .and('should restore the child', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:m-00001')).not.toHaveProperty('text');
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00001', '_:c-00002']);
+      })
+      .and('should restore the unlinked parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00002'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+
+      .when('the child is linked to a parent by its "identifier" instead of "@id"', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:m-00001', node => ({
+              ...node!,
+              isPartOf: new Set([{ '@id': 'urn:com-example:c-00001' }])
+            }))
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should restore the parent', ({ graph }) => {
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001']);
+        expect(partIds(graph.queryByIdentifier('_:c-00002'), 'hasPart')).toEqual(['_:m-00001']);
+      });
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() with a link to a node which does not exist and is unlinked later',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+
+      .when('a child is linked to a non-existent parent and unlinked in the same transaction', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:m-00001', () => ({
+              '@id': '_:m-00001',
+              '@type': new Set(['Message']),
+              isPartOf: new Set([{ '@id': '_:c-99999' }])
+            }));
+
+            transaction.upsert('_:m-00001', () => ({ '@id': '_:m-00001', '@type': new Set(['Message']) }));
+          })
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should insert the child', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-00001')).toHaveProperty('@id', '_:m-00001')
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() should restore auto-inversed links on failure',
+  bdd => {
+    bdd
+      .given('a graph with parents', createGraphWithParents)
+
+      .when('a child is linked and then the transaction fails', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:m-00001', () => ({
+              '@id': '_:m-00001',
+              '@type': new Set(['Message']),
+              isPartOf: new Set([{ '@id': '_:c-00001' }])
+            }));
+
+            throw new Error('Artificial error');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
+      .and('should restore the parent', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-00001')).not.toHaveProperty('hasPart')
+      )
+      .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-00001')).toBeUndefined());
+  },
+  facility
+);
+
+scenario(
+  'Graph.delete() a child',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the child is deleted', ({ controller }) => controller.edit(transaction => transaction.delete('_:m-00001')))
+
+      .then('should unlink all parents', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:c-00001')).not.toHaveProperty('hasPart');
+        expect(graph.queryByIdentifier('_:c-00002')).not.toHaveProperty('hasPart');
+      })
+      .and('should report parents as affected', (_, affected) =>
+        expect(Array.from(affected).sort()).toEqual(['_:c-00001', '_:c-00002', '_:m-00001', 'urn:com-example:c-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() with cyclic relationship',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+
+      .when('2 nodes are parent of each other', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:a', () => ({
+              '@id': '_:a',
+              '@type': new Set(['Thing']),
+              hasPart: new Set([{ '@id': '_:b' }])
+            }));
+
+            transaction.upsert('_:b', () => ({
+              '@id': '_:b',
+              '@type': new Set(['Thing']),
+              hasPart: new Set([{ '@id': '_:a' }])
+            }));
+          })
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should link both ways', ({ graph }) => {
+        expect(partIds(graph.queryByIdentifier('_:a'), 'hasPart')).toEqual(['_:b']);
+        expect(partIds(graph.queryByIdentifier('_:a'), 'isPartOf')).toEqual(['_:b']);
+        expect(partIds(graph.queryByIdentifier('_:b'), 'hasPart')).toEqual(['_:a']);
+        expect(partIds(graph.queryByIdentifier('_:b'), 'isPartOf')).toEqual(['_:a']);
+      });
+  },
+  facility
+);

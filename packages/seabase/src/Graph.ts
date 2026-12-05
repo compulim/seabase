@@ -1,7 +1,15 @@
-import { createUndoable, createUndoableMap, Symbol as UndoableSymbol, type Undoable } from '@compulim/undoability';
+import {
+  createUndoable,
+  createUndoableMap,
+  createUndoableSet,
+  Symbol as UndoableSymbol,
+  type Undoable,
+  type UndoableSet
+} from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
+import { type NodeReference } from './schema/NodeReference.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
 
 type GraphTransaction = {
@@ -23,6 +31,38 @@ type GraphEntry = {
   // TODO: Consider using a jump list for quick searching. If jump list is desirable, then build an OM for that.
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
 };
+
+/** Relationship properties, "hasPart" links a parent to its children, "isPartOf" links a child to its parents. */
+type PartKey = 'hasPart' | 'isPartOf';
+
+/** Inverse links of a node which does not exist yet, they will be merged into the node when it is inserted. */
+type PendingLinks = { readonly [K in PartKey]: Set<NodeIdentifier> };
+
+type TransactionContext = {
+  readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
+  /** Nodes modified during the transaction, they will be checkpointed on success or restored on failure. */
+  readonly nodesToCheckpoint: Set<Undoable<Node>>;
+  /** Pending inverse links keyed by "@id" of nodes which do not exist yet, all of them must be resolved before commit. */
+  readonly pendingLinks: Map<NodeIdentifier, PendingLinks>;
+  /** Relationship sets modified during the transaction, they will be checkpointed on success or restored on failure. */
+  readonly setsToCheckpoint: Set<UndoableSet<NodeReference>>;
+};
+
+const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
+  hasPart: 'isPartOf',
+  isPartOf: 'hasPart'
+});
+const PART_KEYS: readonly PartKey[] = Object.freeze(['hasPart', 'isPartOf']);
+
+function getPartIds(parts: ReadonlySet<NodeReference> | undefined): Set<NodeIdentifier> {
+  const ids = new Set<NodeIdentifier>();
+
+  for (const part of parts ?? []) {
+    ids.add(part['@id']);
+  }
+
+  return ids;
+}
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
@@ -48,10 +88,14 @@ class Graph extends EventTarget {
 
     graphSource.start({
       edit: transactor => {
-        const affectedNodeIdentifiers = new Set<NodeIdentifier>();
+        const context: TransactionContext = {
+          affectedNodeIdentifiers: new Set(),
+          nodesToCheckpoint: new Set(),
+          pendingLinks: new Map(),
+          setsToCheckpoint: new Set()
+        };
 
-        // Nodes modified during this transaction, they will be checkpointed on success or restored on failure.
-        const nodesToCheckpoint = new Set<Undoable<Node>>();
+        const { affectedNodeIdentifiers, nodesToCheckpoint, pendingLinks, setsToCheckpoint } = context;
 
         try {
           transactor({
@@ -73,6 +117,13 @@ class Graph extends EventTarget {
                 this.#identifierAliasMap.delete(alias);
               }
 
+              // Unlink from all parents and children, so no nodes will be referencing the deleted node.
+              for (const key of PART_KEYS) {
+                for (const part of entry.node[key] ?? []) {
+                  this.#unlink(context, atId, key, part['@id']);
+                }
+              }
+
               this.#state.delete(atId);
 
               return true;
@@ -88,6 +139,20 @@ class Graph extends EventTarget {
               // Snapshot before calling updater, as updater may modify the existing node in-place.
               const prevAtId = entry?.node['@id'];
               const prevAliases: readonly NodeIdentifier[] = Array.from(entry?.node.identifier ?? []);
+
+              // Relationship sets are always undoable sets owned by the graph, updater may modify them in-place.
+              const prevPartSets = {
+                hasPart: entry?.node.hasPart as UndoableSet<NodeReference> | undefined,
+                isPartOf: entry?.node.isPartOf as UndoableSet<NodeReference> | undefined
+              } satisfies Record<PartKey, unknown>;
+
+              prevPartSets.hasPart && setsToCheckpoint.add(prevPartSets.hasPart);
+              prevPartSets.isPartOf && setsToCheckpoint.add(prevPartSets.isPartOf);
+
+              const prevPartIds = {
+                hasPart: getPartIds(prevPartSets.hasPart),
+                isPartOf: getPartIds(prevPartSets.isPartOf)
+              } satisfies Record<PartKey, unknown>;
 
               const node = updater(entry?.node);
 
@@ -152,9 +217,11 @@ class Graph extends EventTarget {
                 this.#identifierAliasMap.set(alias, atId);
               }
 
+              let undoableNode: Undoable<Node>;
+
               if (entry) {
                 // Update the existing undoable node in-place, so changes can be checkpointed or restored.
-                const { node: undoableNode } = entry;
+                undoableNode = entry.node;
 
                 // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
                 if (undoableNode !== node) {
@@ -168,22 +235,50 @@ class Graph extends EventTarget {
                 }
               } else {
                 // Copy userland node into an undoable node, so userland cannot modify it without upsert.
-                this.#state.set(atId, { node: createUndoable(node) });
+                undoableNode = createUndoable(node);
+
+                // Relationship sets of the new node will be replaced by undoable sets, it must be checkpointed.
+                nodesToCheckpoint.add(undoableNode);
+
+                this.#state.set(atId, { node: undoableNode });
+              }
+
+              // Inverse links pointing to this node before it is inserted, userland cannot see them, so they are merged.
+              const pending = pendingLinks.get(atId);
+
+              pending && pendingLinks.delete(atId);
+
+              // Auto-inverse "hasPart" and "isPartOf" by diffing against the dirty state before the updater is called.
+              for (const key of PART_KEYS) {
+                const prevIds = prevPartIds[key];
+                const nextIds = this.#normalizeParts(context, undoableNode, key, prevPartSets[key], pending?.[key]);
+
+                for (const id of nextIds) {
+                  prevIds.has(id) || this.#link(context, atId, key, id);
+                }
+
+                for (const id of prevIds) {
+                  nextIds.has(id) || this.#unlink(context, atId, key, id);
+                }
               }
             }
           });
 
-          // TODO: All checks and works done here must be work as delta and not a full traversal of the graph.
-          //       Since the graph is consistent (validated) before transactor run, if we only validate affected nodes, it should be fine, tell me otherwise.
+          // Linked nodes must exist when committing. Only nodes linked in this transaction but not inserted are pending,
+          // so this check is proportional to the changes and not the size of the graph.
+          for (const [atId, { hasPart, isPartOf }] of pendingLinks) {
+            const [referrerId] = hasPart.size ? hasPart : isPartOf;
+            const referrerKey = hasPart.size ? 'isPartOf' : 'hasPart';
 
-          // After transactor run:
-          //
-          // - Auto-inverse "hasPart" and "isPartOf" property, throw if both parent/child are changed and they are conflict of each other
-          //   - "hasPart" and "isPartOf" is about the "@id" and NOT "identifier"
-          //   - If any owner/owning nodes are updated as a result of auto-inversing, add that node @id and "identifier" to affected list
+            throw new Error(`Node "${atId}" referenced in "${referrerKey}" of node "${referrerId}" does not exist`);
+          }
         } catch (error) {
           for (const node of nodesToCheckpoint) {
             node[UndoableSymbol.restore]();
+          }
+
+          for (const set of setsToCheckpoint) {
+            set[UndoableSymbol.restore]();
           }
 
           this.#identifierAliasMap[UndoableSymbol.restore]();
@@ -197,6 +292,10 @@ class Graph extends EventTarget {
           node[UndoableSymbol.checkpoint]();
         }
 
+        for (const set of setsToCheckpoint) {
+          set[UndoableSymbol.checkpoint]();
+        }
+
         this.#identifierAliasMap[UndoableSymbol.checkpoint]();
         this.#state[UndoableSymbol.checkpoint]();
 
@@ -208,10 +307,164 @@ class Graph extends EventTarget {
     });
   }
 
+  /**
+   * Interned blank nodes (node references) keyed by "@id".
+   *
+   * Relationship sets only contain interned blank nodes, so a blank node can be found in a set by identity in O(1).
+   */
+  #blankNodes = new Map<NodeIdentifier, NodeReference>();
   /** Maps "identifier" (alias) to "@id". */
   #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
   /** Maps "@id" to graph entry. */
   #state = createUndoableMap<NodeIdentifier, GraphEntry>();
+
+  #getBlankNode(atId: NodeIdentifier): NodeReference {
+    let blankNode = this.#blankNodes.get(atId);
+
+    if (!blankNode) {
+      blankNode = Object.freeze({ '@id': atId });
+      this.#blankNodes.set(atId, blankNode);
+    }
+
+    return blankNode;
+  }
+
+  /** Marks the node as modified by auto-inversing, so it will be checkpointed or restored, and reported as affected. */
+  #touch({ affectedNodeIdentifiers, nodesToCheckpoint }: TransactionContext, node: Undoable<Node>): void {
+    if (nodesToCheckpoint.has(node)) {
+      return;
+    }
+
+    nodesToCheckpoint.add(node);
+    affectedNodeIdentifiers.add(node['@id']);
+
+    for (const alias of node.identifier ?? []) {
+      affectedNodeIdentifiers.add(alias);
+    }
+  }
+
+  /**
+   * Makes sure the relationship property of the node is an undoable set owned by the graph and only contains interned
+   * blank nodes, also merges `extraIds` into it.
+   *
+   * @returns "@id" of all nodes in the relationship property
+   */
+  #normalizeParts(
+    context: TransactionContext,
+    node: Undoable<Node>,
+    key: PartKey,
+    ownedSet: UndoableSet<NodeReference> | undefined,
+    extraIds: ReadonlySet<NodeIdentifier> | undefined
+  ): Set<NodeIdentifier> {
+    const parts = node[key];
+    const ids = getPartIds(parts);
+
+    for (const id of extraIds ?? []) {
+      ids.add(id);
+    }
+
+    if (!ids.size) {
+      // Schema requires the relationship property to be either absent or not empty.
+      return ids;
+    }
+
+    if (parts && parts === ownedSet) {
+      // The set we own is modified in-place or untouched, only replace non-interned blank nodes.
+      const nonInternedParts: NodeReference[] = [];
+
+      for (const part of parts) {
+        part === this.#getBlankNode(part['@id']) || nonInternedParts.push(part);
+      }
+
+      for (const part of nonInternedParts) {
+        parts.delete(part);
+        parts.add(this.#getBlankNode(part['@id']));
+      }
+
+      for (const id of extraIds ?? []) {
+        parts.add(this.#getBlankNode(id));
+      }
+    } else {
+      // Userland replaced the set (e.g. spread cloned), copy it into a new undoable set we own.
+      const set = createUndoableSet(Array.from(ids, id => this.#getBlankNode(id)));
+
+      context.setsToCheckpoint.add(set);
+      node[key] = set;
+    }
+
+    return ids;
+  }
+
+  /** Node `fromAtId` is now linking to node `toAtId` via `key`, link the inverse from node `toAtId` to node `fromAtId`. */
+  #link(context: TransactionContext, fromAtId: NodeIdentifier, key: PartKey, toAtId: NodeIdentifier): void {
+    const inverseKey = INVERSE_PART_KEY[key];
+    const entry = this.#queryEntryByAtId(toAtId);
+
+    if (!entry) {
+      // The node does not exist yet, it must be inserted before commit.
+      let pending = context.pendingLinks.get(toAtId);
+
+      pending || context.pendingLinks.set(toAtId, (pending = { hasPart: new Set(), isPartOf: new Set() }));
+      pending[inverseKey].add(fromAtId);
+
+      return;
+    }
+
+    const { node } = entry;
+    const blankNode = this.#getBlankNode(fromAtId);
+    const parts = node[inverseKey] as UndoableSet<NodeReference> | undefined;
+
+    if (parts?.has(blankNode)) {
+      return;
+    }
+
+    this.#touch(context, node);
+
+    if (parts) {
+      context.setsToCheckpoint.add(parts);
+      parts.add(blankNode);
+    } else {
+      const set = createUndoableSet([blankNode]);
+
+      context.setsToCheckpoint.add(set);
+      node[inverseKey] = set;
+    }
+  }
+
+  /** Node `fromAtId` is no longer linking to node `toAtId` via `key`, unlink the inverse from node `toAtId` to node `fromAtId`. */
+  #unlink(context: TransactionContext, fromAtId: NodeIdentifier, key: PartKey, toAtId: NodeIdentifier): void {
+    const inverseKey = INVERSE_PART_KEY[key];
+    const entry = this.#queryEntryByAtId(toAtId);
+
+    if (!entry) {
+      const pending = context.pendingLinks.get(toAtId);
+
+      if (pending) {
+        pending[inverseKey].delete(fromAtId);
+        pending.hasPart.size || pending.isPartOf.size || context.pendingLinks.delete(toAtId);
+      }
+
+      return;
+    }
+
+    const { node } = entry;
+    const blankNode = this.#getBlankNode(fromAtId);
+    const parts = node[inverseKey] as UndoableSet<NodeReference> | undefined;
+
+    if (!parts?.has(blankNode)) {
+      return;
+    }
+
+    this.#touch(context, node);
+
+    if (parts.size === 1) {
+      // Schema requires the relationship property to be either absent or not empty.
+      delete node[inverseKey];
+    } else {
+      context.setsToCheckpoint.add(parts);
+      parts.delete(blankNode);
+    }
+  }
 
   #queryEntryByAtId(atId: NodeIdentifier): GraphEntry | undefined {
     return this.#state.get(atId);

@@ -550,7 +550,13 @@ scenario(
         assert(node);
         assert.deepEqual(node.name, ['Peter Doe']);
         assert.deepEqual(Array.from(node.identifier!), ['urn:com-example:person:2']);
-      });
+      })
+      .and('query by both "@id" and new "identifier" property should yield the same result', precondition =>
+        assert.equal(
+          precondition.graph.queryByIdentifier('_:person-1'),
+          precondition.graph.queryByIdentifier('urn:com-example:person:2')
+        )
+      );
   },
   NodeTest
 );
@@ -587,7 +593,10 @@ scenario(
 
         return undefined;
       })
-      .then('should throw', (_, error) => assert.equal(error instanceof Error, true));
+      .then('should throw', (_, error) => assert.equal(error instanceof Error, true))
+      .and('should restore the node', precondition =>
+        assert.deepEqual((precondition.graph.queryByIdentifier('_:person-1')! as Person).name, ['John Doe'])
+      );
   },
   NodeTest
 );

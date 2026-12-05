@@ -259,3 +259,57 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'conflict should roll back',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('two nodes are added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          });
+
+          transaction.upsert({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            name: ['Mary Doe']
+          });
+        });
+
+        return precondition;
+      })
+      .when('two nodes are modified with the second node having conflict', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert({
+              '@id': '_:person-1',
+              '@type': new Set(['Person']),
+              name: ['Peter Doe']
+            });
+
+            transaction.upsert({
+              '@id': '_:person-2',
+              '@type': new Set(['Person']),
+              identifier: new Set(['_:person-2']), // Conflict
+              name: ['Jane Doe']
+            });
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert(outcome instanceof Error))
+      .and('should restore the non-conflicting node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1')! as unknown as { name: [string] };
+
+        assert.equal(node.name, 'John Doe');
+      });
+  },
+  NodeTest
+);

@@ -4,6 +4,9 @@ import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import * as NodeTest from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
+import { type Node } from './schema/Node.ts';
+
+type Person = Node & { name?: [string, ...string[]] | undefined };
 
 function createGraph(): { readonly graph: Graph; readonly controller: GraphController } {
   let controller: GraphController | undefined;
@@ -20,6 +23,10 @@ function createGraph(): { readonly graph: Graph; readonly controller: GraphContr
   return { controller, graph };
 }
 
+function assertPerson(node: Node): asserts node is Person {
+  assert(node['@type'].has('Person'));
+}
+
 scenario(
   'affected node IDs should be returned and dispatched',
   bdd => {
@@ -34,12 +41,12 @@ scenario(
       })
       .when('a node is added', precondition =>
         precondition.controller.edit(transaction => {
-          transaction.upsert({
+          transaction.upsert('_:person', () => ({
             '@id': '_:person',
             '@type': new Set(['Person']),
             identifier: new Set(['urn:com-example:person']),
             name: ['John Doe']
-          });
+          }));
         })
       )
       .then('return value should include @id and identifier', (_, affectedNodeIds) =>
@@ -67,12 +74,12 @@ scenario(
       .when('a node is added', precondition => {
         try {
           precondition.controller.edit(transaction => {
-            transaction.upsert({
+            transaction.upsert('_:person', () => ({
               '@id': '_:person',
               '@type': new Set(['Person']),
               identifier: new Set(['urn:com-example:person']),
               name: ['John Doe']
-            });
+            }));
           });
         } catch (error) {
           return error ?? true;
@@ -93,18 +100,18 @@ scenario(
       .when('a parent node is added and a child node is added with "isPartOf" property', precondition =>
         precondition.controller.edit(transaction => {
           // Intentionally adding child node first, pointing to a non-existent parent node.
-          transaction.upsert({
+          transaction.upsert('_:child', () => ({
             '@id': '_:child',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child']),
             isPartOf: new Set([{ '@id': '_:parent' }])
-          });
+          }));
 
-          transaction.upsert({
+          transaction.upsert('_:parent', () => ({
             '@id': '_:parent',
             '@type': new Set(['Conversation']),
             identifier: new Set(['urn:com-example:parent'])
-          });
+          }));
         })
       )
       .then('"hasPart" property in parent node should be set automatically', ({ graph }) => {
@@ -130,18 +137,18 @@ scenario(
       .when('a child node is added and a parent node is added with "hasPart" property', precondition =>
         precondition.controller.edit(transaction => {
           // Intentionally adding parent node first, pointing to a non-existent child node.
-          transaction.upsert({
+          transaction.upsert('_:parent', () => ({
             '@id': '_:parent',
             '@type': new Set(['Conversation']),
             hasPart: new Set([{ '@id': '_:child' }]),
             identifier: new Set(['urn:com-example:parent'])
-          });
+          }));
 
-          transaction.upsert({
+          transaction.upsert('_:child', () => ({
             '@id': '_:child',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child'])
-          });
+          }));
         })
       )
       .then('"isPartOf" property in child node should be set automatically', ({ graph }) => {
@@ -166,16 +173,54 @@ scenario(
       .given('a graph and a controller', createGraph)
       .and('a node with identifier is added', precondition => {
         precondition.controller.edit(transaction => {
-          transaction.upsert({
+          transaction.upsert('_:person', () => ({
             '@id': '_:person',
             '@type': new Set(['Person']),
             identifier: new Set(['urn:com-example:person'])
-          });
+          }));
         });
 
         return precondition;
       })
       .when('the node is queried by identifier', ({ graph }) => graph.queryByIdentifier('urn:com-example:person'))
+      .then('return the node', (_, node) => assert.equal(node?.['@id'], '_:person'));
+  },
+  NodeTest
+);
+
+scenario(
+  'querying outdated identifier alias',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node with identifier is added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person', () => ({
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person-1'])
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is updated with a new identifier', precondition => {
+        return precondition.controller.edit(transaction => {
+          transaction.upsert('_:person', () => ({
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person-2'])
+          }));
+        });
+      })
+      .then('should return both @id, new identifier, and old identifier', (_, affectedNodeIdentifiers) => {
+        assert.deepEqual(Array.from(affectedNodeIdentifiers).sort(), [
+          '_:person',
+          'urn:com-example:person-1',
+          'urn:com-example:person-2'
+        ]);
+      })
+      .when('the node is queried by identifier', ({ graph }) => graph.queryByIdentifier('urn:com-example:person-2'))
       .then('return the node', (_, node) => assert.equal(node?.['@id'], '_:person'));
   },
   NodeTest
@@ -189,27 +234,27 @@ scenario(
       .and('a parent node is added and two child nodes are added with "temporal" property', precondition => {
         precondition.controller.edit(transaction => {
           // Intentionally adding child node first, pointing to a non-existent parent node.
-          transaction.upsert({
+          transaction.upsert('_:child-1', () => ({
             '@id': '_:child-1',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:1']),
             isPartOf: new Set([{ '@id': '_:parent' }]),
             temporal: new Date()
-          });
+          }));
 
-          transaction.upsert({
+          transaction.upsert('_:child-2', () => ({
             '@id': '_:child-2',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:2']),
             isPartOf: new Set([{ '@id': '_:parent' }]),
             temporal: new Date()
-          });
+          }));
 
-          transaction.upsert({
+          transaction.upsert('_:parent', () => ({
             '@id': '_:parent',
             '@type': new Set(['Conversation']),
             identifier: new Set(['urn:com-example:parent'])
-          });
+          }));
         });
 
         return precondition;
@@ -217,7 +262,692 @@ scenario(
       .when('getSortedPartIdentifiers()', ({ graph }) =>
         graph.getSortedPartIdentifiers('_:child-1', { ascending: true, by: 'temporal' })
       )
-      .then('should return in sorted order', (_, outcome) => assert.deepEqual(outcome, ['_:child-1', '_:child-2']));
+      .then('should return in sorted order', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome), ['_:child-1', '_:child-2'])
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'conflict should roll back',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('two nodes are added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('two nodes are modified with the second node having conflict', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', () => ({
+              '@id': '_:person-1',
+              '@type': new Set(['Person']),
+              identifier: new Set(['urn:com-example:person:1']),
+              name: ['Peter Doe']
+            }));
+
+            transaction.upsert('_:person-2', () => ({
+              '@id': '_:person-2',
+              '@type': new Set(['Person']),
+              identifier: new Set(['_:person-2']), // Conflict with @id.
+              name: ['Jane Doe']
+            }));
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert(outcome instanceof Error))
+      .and('should restore the non-conflicting node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      })
+      .and('should restore alias map', precondition =>
+        assert.equal(precondition.graph.queryByIdentifier('urn:com-example:person:1'), undefined)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'dirty read',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is being updated', precondition => {
+        let dirtyCloneQueriedByAtId: Person | undefined;
+        let dirtyCloneQueriedByNextIdentifier: Person | undefined;
+        let dirtyCloneQueriedByPreviousIdentifier: Person | undefined;
+
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
+
+            node.identifier = new Set(['urn:com-example:person:2']);
+            node.name = ['Peter Doe'];
+
+            return node;
+          });
+
+          dirtyCloneQueriedByAtId = precondition.graph.queryByIdentifier('_:person-1');
+          dirtyCloneQueriedByNextIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:2');
+          dirtyCloneQueriedByPreviousIdentifier = precondition.graph.queryByIdentifier('urn:com-example:person:1');
+        });
+
+        return { dirtyCloneQueriedByAtId, dirtyCloneQueriedByNextIdentifier, dirtyCloneQueriedByPreviousIdentifier };
+      })
+      .then('should dirty read on @id', (_, outcome) => {
+        assert(outcome.dirtyCloneQueriedByAtId);
+        assert.equal(outcome.dirtyCloneQueriedByAtId.name, 'Peter Doe');
+      })
+      .and('should dirty read on next identifier', (_, outcome) => {
+        assert(outcome.dirtyCloneQueriedByNextIdentifier);
+        assert.equal(outcome.dirtyCloneQueriedByNextIdentifier.name, 'Peter Doe');
+      })
+      .and('should dirty read on previous identifier', (_, outcome) =>
+        assert.equal(outcome.dirtyCloneQueriedByPreviousIdentifier, undefined)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'updating node with and without conflicts',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is added', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is being updated', precondition => {
+        let upsertingNode: Person | undefined;
+
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', node => {
+            upsertingNode = node;
+
+            assert(node);
+            assertPerson(node);
+
+            node.name = ['Peter Doe'];
+
+            return node;
+          });
+        });
+
+        return upsertingNode;
+      })
+      .then('should commit', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['Peter Doe']);
+      })
+      .and('should reference equal', (precondition, outcome) =>
+        assert.equal(precondition.graph.queryByIdentifier('_:person-1'), outcome)
+      )
+      .when('the node is being updated and is conflicted', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+
+              // Intentionally set "name" property before the conflicting "identifier" property.
+              node.name = ['David Doe'];
+
+              node.identifier = new Set(['_:person-1']); // Conflict with "@id" property.
+
+              return node;
+            });
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
+      .and('should be restore', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['Peter Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with queried identifier in "@id" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a node is inserted', precondition =>
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        })
+      )
+      .then('should be inserted into the graph', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with queried identifier in "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a node is inserted with queried identifier in "identifier" property', precondition =>
+        precondition.controller.edit(transaction => {
+          transaction.upsert('urn:com-example:person:1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        })
+      )
+      .then('should be inserted into the graph', precondition => {
+        const node = precondition.graph.queryByIdentifier('urn:com-example:person:1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with queried identifier not in "@id" nor "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a node is inserted with queried identifier not in "@id" nor "identifier" property', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:something-else', () => ({
+              '@id': '_:person-1', // Conflict: either @id or identifier must be "_:something-else".
+              '@type': new Set(['Person']),
+              identifier: new Set(['urn:com-example:person:1'])
+            }));
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, error) => assert.equal(error instanceof Error, true));
+  },
+  NodeTest
+);
+
+scenario(
+  'updating a node with the queried identifier removed from the "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the queried identifier is removed from the "identifier" property', precondition =>
+        precondition.controller.edit(transaction => {
+          transaction.upsert('urn:com-example:person:1', node => {
+            assert(node);
+            assertPerson(node);
+
+            node.identifier = new Set(['urn:com-example:person:2']);
+            node.name = ['Peter Doe'];
+
+            return node;
+          });
+        })
+      )
+      .then('should have updated the node', precondition => {
+        const node = precondition.graph.queryByIdentifier('urn:com-example:person:2');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['Peter Doe']);
+        assert(node.identifier);
+        assert.deepEqual(Array.from(node.identifier), ['urn:com-example:person:2']);
+      })
+      .and('query by both "@id" and new "identifier" property should yield the same result', precondition =>
+        assert.equal(
+          precondition.graph.queryByIdentifier('_:person-1'),
+          precondition.graph.queryByIdentifier('urn:com-example:person:2')
+        )
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'updating a node with the queried identifier removed from the "@id" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the queried identifier is removed from the "identifier" property', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+
+              node['@id'] = '_:person-2'; // Conflict;
+              node.name = ['Peter Doe'];
+
+              return node;
+            });
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, error) => assert.equal(error instanceof Error, true))
+      .and('should restore the node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'updating a node by switching the value between "@id" and "identifier" properties',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('switching the value between "@id" and "identifier" properties', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+
+              node['@id'] = 'urn:com-example:person:1'; // Conflict: @id should not be changed.
+              node.identifier!.clear();
+              node.identifier!.add('_:person-1');
+              node.name = ['Peter Doe'];
+
+              return node;
+            });
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, error) => assert.equal(error instanceof Error, true))
+      .and('should restore', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'deleting a node by "@id" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is deleted by "@id" property', precondition => {
+        let deleteReturnValue: boolean | undefined;
+
+        const affectedNodeIdentifiers = precondition.controller.edit(transaction => {
+          deleteReturnValue = transaction.delete('_:person-1');
+        });
+
+        return { affectedNodeIdentifiers, deleteReturnValue };
+      })
+      .then('should return affected node identifiers', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome.affectedNodeIdentifiers).sort(), ['_:person-1', 'urn:com-example:person:1'])
+      )
+      .and('delete() should return true', (_, outcome) => assert.equal(outcome.deleteReturnValue, true))
+      .and('should be deleted', precondition =>
+        // Intentionally queried by "identifier" property.
+        assert.equal(precondition.graph.queryByIdentifier('urn:com-example:person:1'), undefined)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'deleting a node by "@identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is deleted by "@id" property', precondition => {
+        let deleteReturnValue: boolean | undefined;
+
+        const affectedNodeIdentifiers = precondition.controller.edit(transaction => {
+          deleteReturnValue = transaction.delete('urn:com-example:person:1');
+        });
+
+        return { affectedNodeIdentifiers, deleteReturnValue };
+      })
+      .then('should return affected node identifiers', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome.affectedNodeIdentifiers).sort(), ['_:person-1', 'urn:com-example:person:1'])
+      )
+      .and('delete() should return true', (_, outcome) => assert.equal(outcome.deleteReturnValue, true))
+      .and('should be deleted', precondition =>
+        // Intentionally queried by "@id" property.
+        assert.equal(precondition.graph.queryByIdentifier('_:person-1'), undefined)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'deleting a non-existing node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('a non-existing node is being deleted', precondition => {
+        let deleteReturnValue: boolean | undefined;
+
+        const affectedNodeIdentifiers = precondition.controller.edit(transaction => {
+          deleteReturnValue = transaction.delete('_:something-else');
+        });
+
+        return { affectedNodeIdentifiers, deleteReturnValue };
+      })
+      .then('should return no affected node identifiers', (_, outcome) =>
+        assert.deepEqual(Array.from(outcome.affectedNodeIdentifiers), [])
+      )
+      .and('delete() should return false', (_, outcome) => assert.equal(outcome.deleteReturnValue, false));
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with "@id" occupied by another node "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('a new node is inserted with "@id" conflicting with the existing node', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-2', () => ({
+              '@id': 'urn:com-example:person:1', // Conflict: already occupied by another node "identifier" property.
+              '@type': new Set(['Person']),
+              name: ['Peter Doe']
+            }));
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);
+
+scenario(
+  'inserting a node with "identifier" occupied by another node "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node is inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('a new node is inserted with "@id" conflicting with the existing node', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-2', () => ({
+              '@id': '_:person-2',
+              '@type': new Set(['Person']),
+              identifier: new Set(['urn:com-example:person:1']), // Conflict: already occupied by another node "identifier" property.
+              name: ['Peter Doe']
+            }));
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);
+
+scenario(
+  'updating a node with "identifier" occupied by another node "identifier" property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('2 nodes are inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:2']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when.oneOf([
+        [
+          'the second node is updated with "identifier" property occupied by another node "@id" property',
+          precondition => {
+            try {
+              precondition.controller.edit(transaction => {
+                transaction.upsert('_:person-2', node => {
+                  assert(node);
+                  assert(node.identifier);
+
+                  node.identifier.clear();
+                  node.identifier.add('_:person-1'); // Conflict: occupied by another node "@id" property.
+
+                  return node;
+                });
+              });
+            } catch (error) {
+              return error;
+            }
+
+            return undefined;
+          }
+        ],
+        [
+          'the second node is updated with "identifier" property occupied by another node "identifier" property',
+          precondition => {
+            try {
+              precondition.controller.edit(transaction => {
+                transaction.upsert('_:person-2', node => {
+                  assert(node);
+                  assert(node.identifier);
+
+                  node.identifier.clear();
+                  node.identifier.add('urn:com-example:person:1'); // Conflict: occupied by another node "identifier" property.
+
+                  return node;
+                });
+              });
+            } catch (error) {
+              return error;
+            }
+
+            return undefined;
+          }
+        ]
+      ])
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
   },
   NodeTest
 );

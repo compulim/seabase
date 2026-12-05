@@ -1,4 +1,5 @@
 import {
+  array,
   boolean,
   check,
   date,
@@ -42,8 +43,9 @@ const nodeCoreEntriesSchema = {
   temporal: optional(date())
 } satisfies ObjectEntries;
 
-// NOT-A-TODO: Add JSON literals.
-const nodeRestValueSchema = union([boolean(), number(), string()]);
+// TODO: Add JSON literals.
+const nodePrimitiveValueSchema = union([boolean(), number(), string()]);
+const nodeRestValueSchema = union([nodePrimitiveValueSchema, array(nodePrimitiveValueSchema)]);
 
 const nodeSchema = pipe(
   objectWithRest(nodeCoreEntriesSchema, nodeRestValueSchema),

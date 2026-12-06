@@ -263,32 +263,47 @@ scenario(
 );
 
 scenario(
-  'referencing a node which is inserted and then unreferenced in the same transaction',
+  'inserting a child before its parent in the same transaction',
   bdd => {
     bdd
       .given('a graph with a conversation', createGraphWithConversation)
 
-      .when('a node references a non-existent node and then unreferences it', ({ controller }) =>
-        controller.edit(transaction => {
-          transaction.upsert('_:m-1', node => ({ ...node!, isPartOf: new Set(['_:c-1', '_:c-404']) }));
-          transaction.upsert('_:m-1', node => ({ ...node!, isPartOf: new Set(['_:c-1']) }));
-        })
+      .when('a child is inserted before its parent', ({ controller }) => {
+        let upsertError: unknown;
+
+        const editError = captureError(() =>
+          controller.edit(transaction => {
+            try {
+              transaction.upsert('_:m-3', () => ({
+                '@id': '_:m-3',
+                '@type': new Set(['Message']),
+                isPartOf: new Set(['_:c-3'])
+              }));
+            } catch (error) {
+              upsertError = error;
+            }
+
+            transaction.upsert('_:c-3', () => ({ '@id': '_:c-3', '@type': new Set(['Conversation']) }));
+          })
+        );
+
+        return { editError, upsertError };
+      })
+
+      .then('upsert() should throw immediately', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty(
+          'message',
+          'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist'
+        )
       )
-
-      .then('should commit', ({ graph }) => expect(partsOf(graph, '_:m-1', 'isPartOf')).toEqual(['_:c-1']))
-
-      .when('a node references a non-existent node which is then deleted', ({ controller }) =>
-        controller.edit(transaction => {
-          transaction.upsert('_:m-3', () => ({
-            '@id': '_:m-3',
-            '@type': new Set(['Message']),
-            isPartOf: new Set(['_:c-404'])
-          }));
-          transaction.delete('_:m-3');
-        })
+      .and('edit() should throw', (_, { editError }) =>
+        expect(editError).toHaveProperty(
+          'message',
+          'Transaction cannot be committed after a failed upsert() or delete()'
+        )
       )
-
-      .then('should commit', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined());
+      .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined())
+      .and('should not insert the parent', ({ graph }) => expect(graph.queryByIdentifier('_:c-3')).toBeUndefined());
   },
   facility
 );

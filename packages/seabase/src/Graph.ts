@@ -36,19 +36,10 @@ type GraphEntry = {
 
 type PartKey = 'hasPart' | 'isPartOf';
 
-/** "@id" of nodes which must be added to "hasPart"/"isPartOf" of a node when it is inserted later in the transaction. */
-type PendingParts = { hasPart?: Set<NodeIdentifier> | undefined; isPartOf?: Set<NodeIdentifier> | undefined };
-
 type TransactionState = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
   /** Nodes modified during this transaction, they will be checkpointed on success or restored on failure. */
   readonly nodesToCheckpoint: Set<Undoable<Node>>;
-  /**
-   * References to nodes which do not exist yet, keyed by "@id" of the referenced node.
-   *
-   * All of them must be resolved (inserted or unreferenced) at commit time. Lazily created.
-   */
-  pending: Map<NodeIdentifier, PendingParts> | undefined;
   /** Part sets modified during this transaction, they will be checkpointed on success or restored on failure. */
   readonly setsToCheckpoint: Set<NodeIdentifierSet>;
 };
@@ -94,7 +85,6 @@ class Graph extends EventTarget {
         const state: TransactionState = {
           affectedNodeIdentifiers: new Set(),
           nodesToCheckpoint: new Set(),
-          pending: undefined,
           setsToCheckpoint: new Set()
         };
 
@@ -148,20 +138,6 @@ class Graph extends EventTarget {
             throw new Error('Transaction cannot be committed after a failed upsert() or delete()', {
               cause: failure.error
             });
-          }
-
-          // Consistency at commit time: all nodes referenced by "hasPart"/"isPartOf" must exist in the graph.
-          // Only references made during this transaction are checked, the graph was consistent before the transaction.
-          if (state.pending) {
-            for (const [atId, pendingParts] of state.pending) {
-              for (const key of PART_KEYS) {
-                for (const referrerAtId of pendingParts[key] ?? EMPTY_SET) {
-                  throw new Error(
-                    `Node "${atId}" referenced by "${INVERSE_PART_KEY[key]}" of node "${referrerAtId}" does not exist`
-                  );
-                }
-              }
-            }
           }
         } catch (error) {
           for (const node of state.nodesToCheckpoint) {
@@ -308,6 +284,11 @@ class Graph extends EventTarget {
       }
     }
 
+    // Fail-fast: nodes referenced by "hasPart"/"isPartOf" must already exist, so the graph is always consistent.
+    // Only added references are checked, existing references were checked when they were added.
+    this.#assertPartsExist(atId, 'hasPart', hasPartChanges.added);
+    this.#assertPartsExist(atId, 'isPartOf', isPartOfChanges.added);
+
     const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? EMPTY_SET;
 
     // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
@@ -348,8 +329,6 @@ class Graph extends EventTarget {
       this.#identifierAliasMap.set(alias, atId);
     }
 
-    let nextEntry: GraphEntry;
-
     if (entry) {
       // Update the existing undoable node in-place, so changes can be checkpointed or restored.
       const { node: undoableNode } = entry;
@@ -364,13 +343,9 @@ class Graph extends EventTarget {
 
         Object.assign(undoableNode, node);
       }
-
-      nextEntry = entry;
     } else {
       // Copy userland node into an undoable node, so userland cannot modify it without upsert.
-      nextEntry = { node: createUndoable(node) };
-
-      this.#state.set(atId, nextEntry);
+      this.#state.set(atId, { node: createUndoable(node) });
     }
 
     // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
@@ -388,19 +363,6 @@ class Graph extends EventTarget {
 
     for (const partId of isPartOfChanges.added) {
       this.#linkPart(state, atId, 'isPartOf', partId);
-    }
-
-    // Other nodes referenced this node before it was inserted, add them to this node.
-    const pendingParts = !entry && state.pending?.get(atId);
-
-    if (pendingParts) {
-      state.pending?.delete(atId);
-
-      for (const key of PART_KEYS) {
-        for (const partId of pendingParts[key] ?? EMPTY_SET) {
-          this.#addPart(state, nextEntry, key, partId);
-        }
-      }
     }
   }
 
@@ -547,44 +509,32 @@ class Graph extends EventTarget {
     this.#markAffected(state, node);
   }
 
+  /** Throws if any of the referenced "@id" does not exist in the graph. */
+  #assertPartsExist(ownerAtId: NodeIdentifier, key: PartKey, partIds: ReadonlySet<NodeIdentifier>): void {
+    for (const partId of partIds) {
+      if (this.#state.has(partId)) {
+        continue;
+      } else if (this.#identifierAliasMap.has(partId)) {
+        throw new Error(`"${key}" of node "${ownerAtId}" must reference "@id" instead of "identifier" of "${partId}"`);
+      }
+
+      throw new Error(`Node "${partId}" referenced by "${key}" of node "${ownerAtId}" does not exist`);
+    }
+  }
+
   /** "@id" was added to the part set of the owner node, add owner "@id" to the inverse part set of the referenced node. */
   #linkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
-    const inverseKey = INVERSE_PART_KEY[key];
     const partEntry = this.#queryEntryByAtId(partId);
 
-    if (partEntry) {
-      this.#addPart(state, partEntry, inverseKey, ownerAtId);
-    } else if (this.#identifierAliasMap.has(partId)) {
-      throw new Error(`"${key}" of node "${ownerAtId}" must reference "@id" instead of "identifier" of "${partId}"`);
-    } else {
-      // The referenced node does not exist yet, it must be inserted before commit.
-      const pending = (state.pending ??= new Map());
-      let pendingParts = pending.get(partId);
-
-      pendingParts || pending.set(partId, (pendingParts = {}));
-
-      (pendingParts[inverseKey] ??= new Set()).add(ownerAtId);
-    }
+    // Referenced node must exist, as checked by #assertPartsExist().
+    partEntry && this.#addPart(state, partEntry, INVERSE_PART_KEY[key], ownerAtId);
   }
 
   /** "@id" was removed from the part set of the owner node, remove owner "@id" from the inverse part set of the referenced node. */
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
-    const inverseKey = INVERSE_PART_KEY[key];
     const partEntry = this.#queryEntryByAtId(partId);
 
-    if (partEntry) {
-      this.#deletePart(state, partEntry, inverseKey, ownerAtId);
-    } else {
-      const { pending } = state;
-      const pendingParts = pending?.get(partId);
-      const pendingPartSet = pendingParts?.[inverseKey];
-
-      if (pendingParts && pendingPartSet?.delete(ownerAtId) && !pendingPartSet.size) {
-        pendingParts[inverseKey] = undefined;
-
-        pendingParts[key]?.size || pending?.delete(partId);
-      }
-    }
+    partEntry && this.#deletePart(state, partEntry, INVERSE_PART_KEY[key], ownerAtId);
   }
 
   /** Maps "identifier" (alias) to "@id". */

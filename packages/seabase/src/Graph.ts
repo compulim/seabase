@@ -120,6 +120,7 @@ class Graph extends EventTarget {
               //               - Otherwise, the userland is passing a new `Set<NodeIdentifier>` object (validate using valibot.set(nodeIdentifierSchema)):
               //                 - Diff changes between our previous `hasPart`/`isPartOf` and the new `hasPart`/`isPartOf` passed from the userland, record all changes
               //               At this point, we should have the "list of what has changed in `hasPart`/`isPartOf`".
+              //               Also at this point, make sure `hasPart`/`isPartOf` is `NodeIdentifierSet`. If the userland pass `Set<NodeIdentifier>` to us, convert it back to `NodeIdentifierSet` (i.e. trusted). Watch out for rollback in this case.
 
               // AUTO-INVERSE: The core logic is here.
               //               - If this node become a child of another node (`node.isPartOf` added an identifier of a parent node), then, the `parent.hasPart` should point to this node. Vice versa for modifying `hasPart` first.

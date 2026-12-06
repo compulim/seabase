@@ -1002,7 +1002,7 @@ scenario(
       })
       .then('upsert should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
       .and('commit should throw', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true))
-      .and('should rollback', precondition => {
+      .and('should roll back', precondition => {
         const node = precondition.graph.queryByIdentifier('_:person-1');
 
         assert(node);
@@ -1015,7 +1015,7 @@ scenario(
 );
 
 scenario(
-  'throw when custom property value is not in an array',
+  'throw when custom property value is not contained in an array',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
@@ -1037,6 +1037,69 @@ scenario(
         return undefined;
       })
       .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);
+
+scenario(
+  'conflict should roll back @type property',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node has @type updated but hit a conflict later', precondition => {
+        let innerError: any;
+
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+
+              node['@type'].clear(); // Must use UndoableSet.
+              node['@type'].add('Doctor');
+
+              return node;
+            });
+
+            try {
+              transaction.upsert('_:person-1', node => {
+                assert(node);
+
+                node.identifier = new Set(['_:person-1']); // Intentional conflict.
+
+                return node;
+              });
+            } catch (error) {
+              innerError = error;
+            }
+          });
+        } catch (error) {
+          return { innerError, outerError: error };
+        }
+
+        return { innerError, outerError: undefined };
+      })
+      .then('conflicting upsert() should throw', (_, outcome) =>
+        assert.equal(outcome.innerError instanceof Error, true)
+      )
+      .and('edit() should throw', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true))
+      .and("the node['@type'] should roll back", precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+
+        assert.deepEqual(Array.from(node['@type']), ['Person']);
+      });
   },
   NodeTest
 );

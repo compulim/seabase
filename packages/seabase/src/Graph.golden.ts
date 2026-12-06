@@ -948,3 +948,95 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'upsert catching error should still rollback',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => {
+            return {
+              '@id': '_:person-1',
+              '@type': new Set(['Person']),
+              name: ['John Doe']
+            };
+          });
+        });
+
+        return precondition;
+      })
+      .when('editing with a conflict but caught', precondition => {
+        let innerError: any;
+
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+
+              node.name = ['Peter Doe'];
+
+              return node;
+            });
+
+            try {
+              transaction.upsert('_:person-1', node => {
+                assert(node);
+                assertPerson(node);
+
+                node.identifier = new Set(['_:person-1']); // Intentional conflict to trigger error.
+
+                return node;
+              });
+            } catch (error) {
+              innerError = error;
+            }
+          });
+        } catch (error) {
+          return { innerError, outerError: error };
+        }
+
+        return { innerError, outerError: undefined };
+      })
+      .then('upsert should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
+      .and('commit should throw', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true))
+      .and('should rollback', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'throw when custom property value is not in an array',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when('a node is upserted with custom property of primitive type', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', () => {
+              return {
+                '@id': '_:person-1',
+                '@type': new Set(['Person']),
+                name: 'John Doe' // Should throw because property value is not an array.
+              };
+            });
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);

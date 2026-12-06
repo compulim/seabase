@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   date,
+  instance,
   minSize,
   never,
   number,
@@ -47,6 +48,20 @@ const nodeCoreEntriesSchema = {
 const nodePrimitiveValueSchema = union([boolean(), number(), string()]);
 const nodeRestValueSchema = union([nodePrimitiveValueSchema, array(nodePrimitiveValueSchema)]);
 
+/**
+ * Same as `nodeSchema` except "hasPart" and "isPartOf" are only checked to be a `Set`, their values are not iterated.
+ *
+ * Caller must validate the relationship sets separately (e.g. incrementally).
+ */
+const nodeShapeSchema = pipe(
+  objectWithRest(
+    { ...nodeCoreEntriesSchema, hasPart: optional(instance(Set)), isPartOf: optional(instance(Set)) },
+    nodeRestValueSchema
+  ),
+  // Value of "@id" must not appear in the "identifier" property.
+  check(value => !value.identifier?.has(value['@id']), 'Value of "@id" must not appear in the "identifier" property')
+);
+
 const nodeSchema = pipe(
   objectWithRest(nodeCoreEntriesSchema, nodeRestValueSchema),
   // Value of "@id" must not appear in the "identifier" property.
@@ -88,4 +103,4 @@ const nodeSchema = pipe(
 // "objectWithRest" cannot be completely represented in TypeScript, the closest is "looseObject".
 type Node = InferOutput<LooseObjectSchema<typeof nodeCoreEntriesSchema, undefined>>;
 
-export { nodeSchema, type Node };
+export { nodeSchema, nodeShapeSchema, type Node };

@@ -1078,3 +1078,77 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() with an invalid replaced relationship set',
+  bdd => {
+    bdd
+      .given('a graph with a child', createGraphWithChild)
+
+      .when('the parent replaces "hasPart" with a set containing a non-reference', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:c-00001', node => ({
+              ...node!,
+              hasPart: new Set([{ '@id': '_:m-00001', name: 'John' } as { '@id': '_:m-00001' }])
+            }))
+          )
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', 'Node reference must be a blank node')
+      )
+      .and('should keep the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() with an empty replaced relationship set',
+  bdd => {
+    bdd
+      .given('a graph with a child', createGraphWithChild)
+
+      .when('the parent replaces "hasPart" with an empty set', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => transaction.upsert('_:c-00001', node => ({ ...node!, hasPart: new Set() })))
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', '"hasPart" property must not be empty, delete the property instead')
+      )
+      .and('should keep the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() with a non-set relationship property',
+  bdd => {
+    bdd
+      .given('a graph with a child', createGraphWithChild)
+
+      .when('the parent replaces "hasPart" with an array', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert(
+              '_:c-00001',
+              node => ({ ...node!, hasPart: [{ '@id': '_:m-00001' }] }) as unknown as Node
+            )
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should keep the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      );
+  },
+  facility
+);

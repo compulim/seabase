@@ -1,8 +1,8 @@
 import { createUndoable, createUndoableMap, Symbol as UndoableSymbol, type Undoable } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
-import { nodeSchema, type Node } from './schema/Node.ts';
+import { nodeShapeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
-import { type NodeReference } from './schema/NodeReference.ts';
+import { nodeReferenceSchema } from './schema/NodeReference.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
 import {
   addIdentifier,
@@ -65,7 +65,6 @@ const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 const EMPTY_IDENTIFIERS: ReadonlySet<NodeIdentifier> = Object.freeze(new Set<NodeIdentifier>());
-const EMPTY_PARTS: ReadonlySet<NodeReference> = Object.freeze(new Set<NodeReference>());
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
@@ -81,12 +80,19 @@ function recordDeleted(changes: PartSetChanges, identifier: NodeIdentifier): voi
   changes.added.delete(identifier) || changes.deleted.add(identifier);
 }
 
-/** Projects node references into "@id", an absent relationship property is an empty set. */
-function toIdentifiers(parts: ReadonlySet<NodeReference> | undefined): Set<NodeIdentifier> {
+/** Validates and projects node references into "@id", an absent relationship property is an empty set. */
+function parseIdentifiers(key: PartKey, parts: ReadonlySet<unknown> | undefined): Set<NodeIdentifier> {
   const identifiers = new Set<NodeIdentifier>();
 
-  for (const part of parts ?? EMPTY_PARTS) {
-    identifiers.add(part['@id']);
+  if (parts) {
+    if (!parts.size) {
+      // Schema requires the relationship property to be either absent or not empty.
+      throw new Error(`"${key}" property must not be empty, delete the property instead`);
+    }
+
+    for (const part of parts) {
+      identifiers.add(parse(nodeReferenceSchema, part)['@id']);
+    }
   }
 
   return identifiers;
@@ -227,28 +233,23 @@ class Graph extends EventTarget {
                 prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, undefined);
               }
 
+              // We are validating input, however, we are not using the result from parse because it could have rebuilt the
+              // object and throwing away private fields. Relationship sets are validated below, not by the schema.
+              parse(nodeShapeSchema, node);
+
               // Owned relationship sets which are modified in-place or untouched are validated incrementally on add() and
               // after the updater. Otherwise, userland replaced them (e.g. spread cloned), and they must be fully validated.
-              const isOwned = {
-                hasPart: !!node.hasPart && node.hasPart === prevPartSets.hasPart,
-                isPartOf: !!node.isPartOf && node.isPartOf === prevPartSets.isPartOf
-              } satisfies Record<PartKey, boolean>;
-
-              // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
-              if (isOwned.hasPart || isOwned.isPartOf) {
-                parse(nodeSchema, {
-                  ...node,
-                  hasPart: isOwned.hasPart ? undefined : node.hasPart,
-                  isPartOf: isOwned.isPartOf ? undefined : node.isPartOf
-                });
-              } else {
-                parse(nodeSchema, node);
-              }
-
               // Userland may move an owned set to the other key (e.g. swapping them), snapshot replaced sets before syncing.
+              // Self-references are checked after syncing.
               const replacedIds = {
-                hasPart: isOwned.hasPart ? undefined : toIdentifiers(node.hasPart),
-                isPartOf: isOwned.isPartOf ? undefined : toIdentifiers(node.isPartOf)
+                hasPart:
+                  node.hasPart && node.hasPart === prevPartSets.hasPart
+                    ? undefined
+                    : parseIdentifiers('hasPart', node.hasPart),
+                isPartOf:
+                  node.isPartOf && node.isPartOf === prevPartSets.isPartOf
+                    ? undefined
+                    : parseIdentifiers('isPartOf', node.isPartOf)
               } satisfies Record<PartKey, ReadonlySet<NodeIdentifier> | undefined>;
 
               const atId = node['@id'];

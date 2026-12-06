@@ -296,11 +296,14 @@ scenario(
           'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist'
         )
       )
-      .and('edit() should throw', (_, { editError }) =>
+      .and('the next upsert() should throw', (_, { editError }) =>
         expect(editError).toHaveProperty(
           'message',
-          'Transaction cannot be committed after a failed upsert() or delete()'
+          'upsert() and delete() cannot be called after a failed upsert() or delete()'
         )
+      )
+      .and('the error should have the failed upsert() error as cause', (_, { editError, upsertError }) =>
+        expect(editError).toHaveProperty('cause', upsertError)
       )
       .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined())
       .and('should not insert the parent', ({ graph }) => expect(graph.queryByIdentifier('_:c-3')).toBeUndefined());
@@ -470,6 +473,45 @@ scenario(
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
       .and('should roll back', ({ graph }) => expect(partsOf(graph, '_:c-1', 'hasPart')).toEqual(['_:m-1', '_:m-2']));
+  },
+  facility
+);
+
+scenario(
+  'calling delete() after a failed upsert()',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when('delete() is called after a failed upsert() is caught', ({ controller }) => {
+        let deleteError: unknown;
+
+        captureError(() =>
+          controller.edit(transaction => {
+            try {
+              transaction.upsert('_:c-1', () => {
+                throw new Error('Artificial error');
+              });
+            } catch {}
+
+            try {
+              transaction.delete('_:m-1');
+            } catch (error) {
+              deleteError = error;
+            }
+          })
+        );
+
+        return deleteError;
+      })
+
+      .then('delete() should throw', (_, error) =>
+        expect(error).toHaveProperty(
+          'message',
+          'upsert() and delete() cannot be called after a failed upsert() or delete()'
+        )
+      )
+      .and('should not delete', ({ graph }) => expect(graph.queryByIdentifier('_:m-1')).toBeDefined());
   },
   facility
 );

@@ -90,9 +90,14 @@ class Graph extends EventTarget {
         let failure: { error: unknown } | undefined;
         let updating = false;
 
-        const assertNotUpdating = (): void => {
+        const assertCallable = (): void => {
           if (updating) {
             throw new Error('upsert() and delete() cannot be called inside an updater');
+          } else if (failure) {
+            // Fail-fast: the transaction is going to be rolled back, further operations are meaningless.
+            throw new Error('upsert() and delete() cannot be called after a failed upsert() or delete()', {
+              cause: failure.error
+            });
           }
         };
 
@@ -101,7 +106,7 @@ class Graph extends EventTarget {
         try {
           transactor({
             delete: identifier => {
-              assertNotUpdating();
+              assertCallable();
 
               try {
                 return this.#delete(state, identifier);
@@ -113,7 +118,7 @@ class Graph extends EventTarget {
               }
             },
             upsert: (identifier, updater) => {
-              assertNotUpdating();
+              assertCallable();
 
               try {
                 this.#upsert(state, identifier, node => {

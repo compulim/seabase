@@ -171,7 +171,7 @@ const scenarios: readonly Scenario[] = [
       return () =>
         controller.edit(transaction =>
           transaction.upsert(childId(0), node => {
-            node!['value'] = value++;
+            node!['value'] = [value++];
 
             return node!;
           })
@@ -215,7 +215,7 @@ const scenarios: readonly Scenario[] = [
       return () =>
         controller.edit(transaction =>
           transaction.upsert('_:c-1', node => {
-            node!['value'] = value++;
+            node!['value'] = [value++];
 
             return node!;
           })
@@ -227,7 +227,8 @@ const scenarios: readonly Scenario[] = [
     setup: controller => {
       let value = 0;
 
-      return () => controller.edit(transaction => transaction.upsert('_:c-1', node => ({ ...node!, value: value++ })));
+      return () =>
+        controller.edit(transaction => transaction.upsert('_:c-1', node => ({ ...node!, value: [value++] })));
     }
   },
   {

@@ -72,7 +72,8 @@ const nodeCoreEntriesSchema = {
 
 // TODO: Add JSON literals.
 const nodePrimitiveValueSchema = union([boolean(), number(), string()]);
-const nodeRestValueSchema = union([nodePrimitiveValueSchema, array(nodePrimitiveValueSchema)]);
+// Custom property values must be an array to align with JSON-LD multi-valued properties.
+const nodeRestValueSchema = array(nodePrimitiveValueSchema);
 
 const nodeSchema = pipe(
   objectWithRest(nodeCoreEntriesSchema, nodeRestValueSchema),

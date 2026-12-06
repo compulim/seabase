@@ -53,7 +53,7 @@ const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
   hasPart: 'isPartOf',
   isPartOf: 'hasPart'
 });
-const PART_KEYS: readonly PartKey[] = Object.freeze(['hasPart', 'isPartOf']);
+const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 const EMPTY_IDENTIFIERS: ReadonlySet<NodeIdentifier> = Object.freeze(new Set<NodeIdentifier>());
 type PartsDiff = {
@@ -522,9 +522,11 @@ class Graph extends EventTarget {
     const parts = node[inverseKey] as PartSet | undefined;
 
     if (parts && hasIdentifier(parts, fromAtId)) {
+      // Already linked, do nothing.
       return;
     }
 
+    // Mark the node as touched, need to checkpoint and add to affected node list later.
     this.#touch(context, node);
 
     if (parts) {

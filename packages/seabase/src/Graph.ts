@@ -3,6 +3,7 @@ import { boolean, literal, object, optional, parse, type InferOutput } from 'val
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
+import type { NodeReference } from './schema/NodeReference.ts';
 
 type GraphTransaction = {
   delete(identifier: NodeIdentifier): boolean;
@@ -64,6 +65,9 @@ class Graph extends EventTarget {
                 return false;
               }
 
+              // AUTO-INVERSE: Work on upsert() first, then, if the node is being deleted and is a child node, all its parent should remove the deleting node from their `hasPart` property. Vice versa for deleting parent and removing it from `isPartOf` in child node.
+              //               Make sure the referenced node is recorded as affected node and checkpoint it on commit.
+
               const atId = entry.node['@id'];
 
               affectedNodeIdentifiers.add(atId);
@@ -89,7 +93,41 @@ class Graph extends EventTarget {
               const prevAtId = entry?.node['@id'];
               const prevAliases: readonly NodeIdentifier[] = Array.from(entry?.node.identifier ?? []);
 
+              // AUTO-INVERSE: For node.hasPart and node.isPartOf, instead of relying on UndoableSet<NodeReference>, create a new Set-like object called `NodeIdentifierSet`.
+              //               `Node.hasPart/isPartOf` is still of type `Set<NodeIdentifier>` to hide the detail of `NodeIdentifierSet`, userland should assume this is just a `Set<NodeIdentifier>`.
+              //               `NodeIdentifierSet` is internal to us. Cannot be constructed by userland. All data stored in `NodeIdentifierSet` is trusted/validated, the node it reference must be in the graph.
+              //               `NodeIdentifierSet` is a Set-like object and works similar to `createUndoableSet<NodeIdentifier>` (identifier, not reference).
+              //               Userland can call `NodeIdentifierSet.add/delete` and other functions to work with the set. Argument must be verified by `valibot.is(nodeIdentifierScheme, ...)`.
+              //               It expect userland might use `new Set(NodeIdentifierSet)` to spread-clone it.
+              //               The part set would largely works like `UndoableSet`, but in additional:
+              //               - It can record changes during `updater()` is being called, look at the commented out code below for API.
+              //               - It store `NodeIdentifier`, instead of `NodeReference`, it's an expected deviation from JSON-LD.
+              //               - toJSON() will return `Iterable<NodeReference>` which project from NodeIdentifier by creating object on-the-fly, so it converge to JSON-LD via JSON.stringify().
+
+              // const stopRecording = recordChanges(entry?.node.hasPart); // Start recording changes, only 1 recording session at a time or otherwise throw.
+              // entry?.node.hasPart.add({ '@id': '_:m-00001' });
+              // const { added, removed } = stopRecording(); // Get the changes, the stop function can only be called once, otherwise throw.
+
+              // AUTO-INVERSE: Before calling updater, start tracking to see what are changed on `hasPart` and `isPartOf` after `updater()`.
+              //               - `hasPart`/`isPartOf` could be `undefined` if there are no children/parents, in that case, userland could assign a new `Set<NodeIdentifier>` object to `hasPart`/`isPartOf` property
+
               const node = updater(entry?.node);
+
+              // AUTO-INVERSE: The userland could change the object behind `hasPart`/`isPartOf` property, deviate from what we pass to them.
+              //               Here, we get the change list of `hasPart`/`isPartOf`:
+              //               - If the userland keep our instance of `NodeIdentifierSet`, get the recorded changes
+              //               - The userland set the property to `undefined`, record everything has been deleted
+              //               - Otherwise, the userland is passing a new `Set<NodeIdentifier>` object (validate using valibot.set(nodeIdentifierSchema)):
+              //                 - Diff changes between our previous `hasPart`/`isPartOf` and the new `hasPart`/`isPartOf` passed from the userland, record all changes
+              //               At this point, we should have the "list of what has changed in `hasPart`/`isPartOf`".
+
+              // AUTO-INVERSE: The core logic is here.
+              //               - If this node become a child of another node (`node.isPartOf` added an identifier of a parent node), then, the `parent.hasPart` should point to this node. Vice versa for modifying `hasPart` first.
+              //                 - The reference node identifier is talking about "@id", not "identifier".
+              //                 - If the referenced node does not exist (child is adding a non-existing parent), throw.
+              //               - If this node is removing itself as a child of another node (`node.isPartOf` removed an entry), then, the `parent.hasPart` should have this node removed. Vice versa for modifying `hasPart` first.
+              //               When `edit()` had finished (i.e. commit), we should checkpoint both child node and parent node. Also their `hasPart`/`isPartOf` (which is backed by `UndoableSet` and that requires checkpointing).
+              //               Based on the logic above, all nodes referenced in `hasPart`/`isPartOf` must exists in the graph at the time of commit.
 
               // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
               parse(nodeSchema, node);

@@ -112,6 +112,11 @@ class Graph extends EventTarget {
 
     graphSource.start({
       edit: transactor => {
+        // Nested edit() (e.g. inside an updater) would commit changes of the outer transaction which may be rolled back.
+        if (this.#editing) {
+          throw new Error('edit() must not be called inside another edit()');
+        }
+
         const context: TransactionContext = {
           affectedNodeIdentifiers: new Set(),
           entriesToCheckpoint: new Set(),
@@ -144,6 +149,8 @@ class Graph extends EventTarget {
             }
           };
         }
+
+        this.#editing = true;
 
         try {
           transactor({
@@ -378,6 +385,7 @@ class Graph extends EventTarget {
 
           this.#identifierAliasMap[UndoableSymbol.restore]();
           this.#state[UndoableSymbol.restore]();
+          this.#editing = false;
 
           throw error;
         }
@@ -391,6 +399,7 @@ class Graph extends EventTarget {
 
         this.#identifierAliasMap[UndoableSymbol.checkpoint]();
         this.#state[UndoableSymbol.checkpoint]();
+        this.#editing = false;
 
         // Affected node identifiers include identifiers that are being obsoleted in the latest checkpoint, we cannot simply derive it from `entriesToCheckpoint`.
         this.dispatchEvent(new GraphChangeEvent('change', { affectedNodeIdentifiers }));
@@ -400,6 +409,8 @@ class Graph extends EventTarget {
     });
   }
 
+  /** `true` while a transaction is in progress. */
+  #editing = false;
   /** Maps "identifier" (alias) to "@id". */
   #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
   /** Maps "@id" to graph entry. */

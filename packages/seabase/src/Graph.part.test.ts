@@ -1032,3 +1032,49 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.edit() inside an updater',
+  bdd => {
+    bdd
+      .given('a graph with a child', createGraphWithChild)
+
+      .when('the updater of the parent calls edit() and the outer transaction fails', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:c-00001', node => {
+              node!.hasPart!.delete({ '@id': '_:m-00001' });
+
+              const nestedError = captureError(() =>
+                controller.edit(transaction =>
+                  transaction.upsert('_:m-00002', () => ({
+                    '@id': '_:m-00002',
+                    '@type': new Set(['Message']),
+                    isPartOf: new Set([{ '@id': '_:c-00001' }])
+                  }))
+                )
+              );
+
+              throw nestedError;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', 'edit() must not be called inside another edit()')
+      )
+      .and('should not insert the other child', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-00002')).toBeUndefined()
+      )
+      .and('should restore the parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+      .and('should be editable afterward', ({ controller, graph }) => {
+        controller.edit(transaction => transaction.delete('_:m-00001'));
+
+        expect(graph.queryByIdentifier('_:c-00001')?.hasPart).toBeUndefined();
+      });
+  },
+  facility
+);

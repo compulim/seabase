@@ -56,23 +56,29 @@ const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 const EMPTY_IDENTIFIERS: ReadonlySet<NodeIdentifier> = Object.freeze(new Set<NodeIdentifier>());
-type PartsDiff = {
-  readonly added: Iterable<NodeIdentifier>;
-  readonly removed: Iterable<NodeIdentifier>;
-};
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
 };
 
+/** Records `identifier` as added, an add after a delete cancels each other out. */
+function recordAdded(changes: PartSetChanges, identifier: NodeIdentifier): void {
+  changes.deleted.delete(identifier) || changes.added.add(identifier);
+}
+
+/** Records `identifier` as deleted, a delete after an add cancels each other out. */
+function recordDeleted(changes: PartSetChanges, identifier: NodeIdentifier): void {
+  changes.added.delete(identifier) || changes.deleted.add(identifier);
+}
+
 /** Folds net changes of `source` (made after `target`) into `target`. */
 function mergeChanges(target: PartSetChanges, source: PartSetChanges): void {
   for (const identifier of source.added) {
-    target.deleted.delete(identifier) || target.added.add(identifier);
+    recordAdded(target, identifier);
   }
 
   for (const identifier of source.deleted) {
-    target.added.delete(identifier) || target.deleted.add(identifier);
+    recordDeleted(target, identifier);
   }
 }
 
@@ -174,9 +180,9 @@ class Graph extends EventTarget {
 
               // Instead of snapshotting the relationship sets (O(N)), owned sets track changes made by the updater (O(changes)).
               const changes = {
-                hasPart: prevPartSets.hasPart && { added: new Set(), deleted: new Set() },
-                isPartOf: prevPartSets.isPartOf && { added: new Set(), deleted: new Set() }
-              } satisfies Record<PartKey, PartSetChanges | undefined>;
+                hasPart: { added: new Set(), deleted: new Set() },
+                isPartOf: { added: new Set(), deleted: new Set() }
+              } satisfies Record<PartKey, PartSetChanges>;
 
               prevPartSets.hasPart && setsToCheckpoint.add(prevPartSets.hasPart);
               prevPartSets.isPartOf && setsToCheckpoint.add(prevPartSets.isPartOf);
@@ -194,10 +200,6 @@ class Graph extends EventTarget {
               } finally {
                 prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, outerChanges.hasPart);
                 prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, outerChanges.isPartOf);
-
-                // Changes made in this (inner) upsert are also changes made by the updater of the outer upsert.
-                outerChanges.hasPart && changes.hasPart && mergeChanges(outerChanges.hasPart, changes.hasPart);
-                outerChanges.isPartOf && changes.isPartOf && mergeChanges(outerChanges.isPartOf, changes.isPartOf);
               }
 
               // Owned relationship sets which are modified in-place or untouched are validated incrementally on add() and
@@ -309,7 +311,7 @@ class Graph extends EventTarget {
 
               // Auto-inverse "hasPart" and "isPartOf" by diffing against the dirty state before the updater is called.
               for (const key of PART_KEYS) {
-                const { added, removed } = this.#normalizeParts(
+                const { added, deleted } = this.#normalizeParts(
                   context,
                   undoableNode,
                   key,
@@ -323,9 +325,12 @@ class Graph extends EventTarget {
                   this.#link(context, atId, key, id);
                 }
 
-                for (const id of removed) {
+                for (const id of deleted) {
                   this.#unlink(context, atId, key, id);
                 }
+
+                // Changes made in this (inner) upsert are also changes made by the updater of the outer upsert.
+                outerChanges[key] && mergeChanges(outerChanges[key], changes[key]);
               }
             })
           });
@@ -396,22 +401,61 @@ class Graph extends EventTarget {
     }
   }
 
-  /** Validates and diffs an owned relationship set kept by the updater, only tracked changes are visited. */
-  #normalizeOwnedParts(
+  /**
+   * Makes sure the relationship property of the node is a part set owned by the graph, also merges `extraIds` into it.
+   *
+   * Changes made in-place are tracked during the updater, so validating and diffing them is proportional to the number
+   * of changes and not the size of the set. If userland replaced the set (e.g. spread cloned), the owned set is synced
+   * to it and the differences are recorded as changes, which is proportional to the size of the set.
+   *
+   * @returns Net changes of "@id" in the relationship property since before the updater
+   */
+  #normalizeParts(
+    context: TransactionContext,
     node: Undoable<Node>,
     key: PartKey,
-    parts: PartSet,
-    changes: PartSetChanges | undefined,
+    ownedSet: PartSet | undefined,
+    changes: PartSetChanges,
     prevAliases: ReadonlySet<NodeIdentifier>,
     extraIds: ReadonlySet<NodeIdentifier> | undefined
-  ): PartsDiff {
+  ): PartSetChanges {
+    const parts = node[key];
+
+    if (!ownedSet) {
+      if (!parts && !extraIds?.size) {
+        return changes;
+      }
+
+      ownedSet = new PartSet();
+      context.setsToCheckpoint.add(ownedSet);
+    }
+
+    if (parts !== ownedSet) {
+      // The replaced set is already validated by the schema.
+      const nextIds = new Set<NodeIdentifier>();
+
+      for (const part of parts ?? []) {
+        nextIds.add(part['@id']);
+      }
+
+      for (const id of identifiersOf(ownedSet)) {
+        nextIds.has(id) || (deleteIdentifier(ownedSet, id) && recordDeleted(changes, id));
+      }
+
+      for (const id of nextIds) {
+        addIdentifier(ownedSet, id) && recordAdded(changes, id);
+      }
+    }
+
+    for (const id of extraIds ?? EMPTY_IDENTIFIERS) {
+      addIdentifier(ownedSet, id) && recordAdded(changes, id);
+    }
+
     const atId = node['@id'];
     const aliases = node.identifier;
-    // Tracked changes are net changes: added were not in the set before the updater, deleted were.
-    const added: NodeIdentifier[] = changes ? Array.from(changes.added) : [];
 
-    // Values are validated as node references on add(), only need to check if they are referencing itself.
-    for (const id of added) {
+    // Values are validated as node references on add(), only need to check if new values are referencing itself.
+    for (const id of changes.added) {
       if (id === atId || aliases?.has(id)) {
         throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
       }
@@ -419,88 +463,21 @@ class Graph extends EventTarget {
 
     // New aliases must not be referenced by the relationship property.
     for (const alias of aliases ?? EMPTY_IDENTIFIERS) {
-      if (!prevAliases.has(alias) && hasIdentifier(parts, alias)) {
+      if (!prevAliases.has(alias) && hasIdentifier(ownedSet, alias)) {
         throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
       }
     }
 
-    for (const id of extraIds ?? EMPTY_IDENTIFIERS) {
-      addIdentifier(parts, id) && added.push(id);
-    }
-
-    // Schema requires the relationship property to be either absent or not empty.
-    if (!parts.size) {
+    if (ownedSet.size) {
+      node[key] = ownedSet;
+    } else if (parts) {
+      // Schema requires the relationship property to be either absent or not empty.
       throw new Error(`"${key}" property must not be empty, delete the property instead`);
+    } else {
+      delete node[key];
     }
 
-    return { added, removed: changes?.deleted ?? EMPTY_IDENTIFIERS };
-  }
-
-  /**
-   * Makes sure the relationship property of the node is a part set owned by the graph, also merges `extraIds` into it.
-   *
-   * If the owned set is kept (modified in-place or untouched), only changes tracked during the updater are validated and
-   * diffed, which is proportional to the number of changes and not the size of the set. Otherwise, the set is replaced
-   * by userland and is copied into a new owned set.
-   *
-   * @returns "@id" added to or removed from the relationship property since before the updater
-   */
-  #normalizeParts(
-    context: TransactionContext,
-    node: Undoable<Node>,
-    key: PartKey,
-    ownedSet: PartSet | undefined,
-    changes: PartSetChanges | undefined,
-    prevAliases: ReadonlySet<NodeIdentifier>,
-    extraIds: ReadonlySet<NodeIdentifier> | undefined
-  ): PartsDiff {
-    const parts = node[key];
-
-    if (parts && parts === ownedSet) {
-      return this.#normalizeOwnedParts(node, key, ownedSet, changes, prevAliases, extraIds);
-    }
-
-    // Content of the owned set before the updater is current content minus added plus deleted.
-    let prevIds: ReadonlySet<NodeIdentifier> = EMPTY_IDENTIFIERS;
-
-    if (ownedSet) {
-      const set = new Set(identifiersOf(ownedSet));
-
-      for (const id of changes?.added ?? EMPTY_IDENTIFIERS) {
-        set.delete(id);
-      }
-
-      for (const id of changes?.deleted ?? EMPTY_IDENTIFIERS) {
-        set.add(id);
-      }
-
-      prevIds = set;
-    }
-
-    if (!parts && !extraIds?.size) {
-      return { added: EMPTY_IDENTIFIERS, removed: prevIds };
-    }
-
-    // Userland replaced the set (e.g. spread cloned) and it is fully validated, copy it into a new part set we own.
-    const nextIds = new Set<NodeIdentifier>();
-
-    for (const part of parts ?? []) {
-      nextIds.add(part['@id']);
-    }
-
-    for (const id of extraIds ?? EMPTY_IDENTIFIERS) {
-      nextIds.add(id);
-    }
-
-    const nextParts = new PartSet(nextIds);
-
-    context.setsToCheckpoint.add(nextParts);
-    node[key] = nextParts;
-
-    return {
-      added: prevIds.size ? nextIds.difference(prevIds) : nextIds,
-      removed: prevIds.size ? prevIds.difference(nextIds) : EMPTY_IDENTIFIERS
-    };
+    return changes;
   }
 
   /** Node `fromAtId` is now linking to node `toAtId` via `key`, link the inverse from node `toAtId` to node `fromAtId`. */

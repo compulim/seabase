@@ -339,6 +339,7 @@ class Graph extends EventTarget {
                 const { added, deleted } = this.#normalizeParts(
                   targetEntry,
                   key,
+                  !prevPartSets[key],
                   replacedIds[key],
                   changes[key],
                   prevAliases,
@@ -430,12 +431,14 @@ class Graph extends EventTarget {
    * of changes and not the size of the set. If userland replaced the set (e.g. spread cloned), the trusted set is synced
    * to it and the differences are recorded as changes, which is proportional to the size of the set.
    *
+   * @param untracked `true` if the trusted set did not exist before the updater, changes to it were not tracked
    * @param replacedIds "@id" of the set replaced by userland (empty if removed), `undefined` if the trusted set is kept
    * @returns Net changes of "@id" in the relationship property since before the updater
    */
   #normalizeParts(
     entry: GraphEntry,
     key: PartKey,
+    untracked: boolean,
     replacedIds: ReadonlySet<NodeIdentifier> | undefined,
     changes: PartSetChanges,
     prevAliases: ReadonlySet<NodeIdentifier>,
@@ -464,6 +467,14 @@ class Graph extends EventTarget {
 
     for (const id of extraIds ?? EMPTY_IDENTIFIERS) {
       addIdentifier(parts, id) && recordAdded(changes, id);
+    }
+
+    if (untracked) {
+      // The set was created during the updater (e.g. linked by another upsert), changes made by the updater were not
+      // tracked. Everything in it is considered added, linking is idempotent.
+      for (const id of identifiersOf(parts)) {
+        changes.added.add(id);
+      }
     }
 
     const atId = node['@id'];

@@ -786,3 +786,40 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.edit() should restore a relationship set modified and then detached on failure',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the parents are removed one by one and then the transaction fails', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:m-00001', node => {
+              node!.isPartOf!.delete({ '@id': '_:c-00001' });
+
+              return node!;
+            });
+
+            transaction.upsert('_:m-00001', node => ({ ...node!, isPartOf: undefined }));
+
+            throw new Error('Artificial error');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
+      .and('should restore the parents of the child', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:c-00001', '_:c-00002'])
+      )
+      .and('should restore the parents', ({ graph }) => {
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001']);
+        expect(partIds(graph.queryByIdentifier('_:c-00002'), 'hasPart')).toEqual(['_:m-00001']);
+      })
+      .and('should be undoable after restore', ({ graph }) =>
+        expect(isUndoable(graph.queryByIdentifier('_:m-00001')?.isPartOf)).toBe(true)
+      );
+  },
+  facility
+);

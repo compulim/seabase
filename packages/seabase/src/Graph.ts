@@ -42,12 +42,14 @@ type PendingLinks = { readonly [K in PartKey]: Set<NodeIdentifier> };
 
 type TransactionContext = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
-  /** Nodes modified during the transaction, they will be checkpointed on success or restored on failure. */
+  /**
+   * Nodes modified during the transaction, they will be checkpointed on success or restored on failure.
+   *
+   * Relationship sets are never shared, they are only modified via their own node, which must be added here first.
+   */
   readonly nodesToCheckpoint: Set<Undoable<Node>>;
   /** Pending inverse links keyed by "@id" of nodes which do not exist yet, all of them must be resolved before commit. */
   readonly pendingLinks: Map<NodeIdentifier, PendingLinks>;
-  /** Relationship sets modified during the transaction, they will be checkpointed on success or restored on failure. */
-  readonly setsToCheckpoint: Set<PartSet>;
 };
 
 const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
@@ -118,11 +120,10 @@ class Graph extends EventTarget {
         const context: TransactionContext = {
           affectedNodeIdentifiers: new Set(),
           nodesToCheckpoint: new Set(),
-          pendingLinks: new Map(),
-          setsToCheckpoint: new Set()
+          pendingLinks: new Map()
         };
 
-        const { affectedNodeIdentifiers, nodesToCheckpoint, pendingLinks, setsToCheckpoint } = context;
+        const { affectedNodeIdentifiers, nodesToCheckpoint, pendingLinks } = context;
 
         // A failed upsert() or delete() may leave the graph partially modified (e.g. updater modified the node in-place
         // before validation failed), the transaction must not be committed even if the transactor caught the error.
@@ -196,9 +197,6 @@ class Graph extends EventTarget {
                 hasPart: { added: new Set(), deleted: new Set() },
                 isPartOf: { added: new Set(), deleted: new Set() }
               } satisfies Record<PartKey, PartSetChanges>;
-
-              prevPartSets.hasPart && setsToCheckpoint.add(prevPartSets.hasPart);
-              prevPartSets.isPartOf && setsToCheckpoint.add(prevPartSets.isPartOf);
 
               // Updater may call upsert() on the same node recursively, the outer tracker must be restored.
               const outerChanges = {
@@ -331,7 +329,6 @@ class Graph extends EventTarget {
               // Auto-inverse "hasPart" and "isPartOf" by diffing against the dirty state before the updater is called.
               for (const key of PART_KEYS) {
                 const { added, deleted } = this.#normalizeParts(
-                  context,
                   undoableNode,
                   key,
                   prevPartSets[key],
@@ -369,11 +366,13 @@ class Graph extends EventTarget {
           }
         } catch (error) {
           for (const node of nodesToCheckpoint) {
+            // Restore the node first, so it holds relationship sets from the last checkpoint, then restore those sets.
+            // Sets created in this transaction are dropped by the node, sets detached in this transaction are re-attached.
+            // Nodes inserted in this transaction are restored to the userland node with userland sets (not undoable), they
+            // will be removed from the graph anyway.
             node[UndoableSymbol.restore]();
-          }
-
-          for (const set of setsToCheckpoint) {
-            set[UndoableSymbol.restore]();
+            (node.hasPart as Partial<PartSet> | undefined)?.[UndoableSymbol.restore]?.();
+            (node.isPartOf as Partial<PartSet> | undefined)?.[UndoableSymbol.restore]?.();
           }
 
           this.#identifierAliasMap[UndoableSymbol.restore]();
@@ -384,11 +383,10 @@ class Graph extends EventTarget {
 
         // Nothing failed, checkpoint all affected nodes and data structure.
         for (const node of nodesToCheckpoint) {
+          // Sets detached in this transaction are not checkpointed, they are no longer reachable after the node is.
           node[UndoableSymbol.checkpoint]();
-        }
-
-        for (const set of setsToCheckpoint) {
-          set[UndoableSymbol.checkpoint]();
+          (node.hasPart as PartSet | undefined)?.[UndoableSymbol.checkpoint]();
+          (node.isPartOf as PartSet | undefined)?.[UndoableSymbol.checkpoint]();
         }
 
         this.#identifierAliasMap[UndoableSymbol.checkpoint]();
@@ -432,7 +430,6 @@ class Graph extends EventTarget {
    * @returns Net changes of "@id" in the relationship property since before the updater
    */
   #normalizeParts(
-    context: TransactionContext,
     node: Undoable<Node>,
     key: PartKey,
     ownedSet: PartSet | undefined,
@@ -447,7 +444,6 @@ class Graph extends EventTarget {
       }
 
       ownedSet = new PartSet();
-      context.setsToCheckpoint.add(ownedSet);
     }
 
     if (replacedIds) {
@@ -520,13 +516,9 @@ class Graph extends EventTarget {
     this.#touch(context, node);
 
     if (parts) {
-      context.setsToCheckpoint.add(parts);
       addIdentifier(parts, fromAtId);
     } else {
-      const set = new PartSet([fromAtId]);
-
-      context.setsToCheckpoint.add(set);
-      node[inverseKey] = set;
+      node[inverseKey] = new PartSet([fromAtId]);
     }
   }
 
@@ -559,7 +551,6 @@ class Graph extends EventTarget {
       // Schema requires the relationship property to be either absent or not empty.
       delete node[inverseKey];
     } else {
-      context.setsToCheckpoint.add(parts);
       deleteIdentifier(parts, fromAtId);
     }
   }

@@ -19,6 +19,7 @@ import {
 } from 'valibot';
 import { isNodeIdentifierSet, type NodeIdentifierSet } from '../NodeIdentifierSet.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './NodeIdentifier.ts';
+import allIdentifiers from './private/allIdentifiers.ts';
 
 // Trusted sets are validated when they are modified, re-validating every identifier would be O(n) on every upsert.
 const nodeIdentifierSetSchema = union([
@@ -27,20 +28,10 @@ const nodeIdentifierSetSchema = union([
 ]);
 
 /** Returns `true` if the set contains "@id" or any "identifier" of the node, without iterating the set. */
-function hasSelfIdentifier(
-  partSet: ReadonlySet<NodeIdentifier>,
-  atId: NodeIdentifier,
-  identifier: ReadonlySet<NodeIdentifier> | undefined
-): boolean {
-  if (partSet.has(atId)) {
-    return true;
-  }
-
-  if (identifier) {
-    for (const alias of identifier) {
-      if (partSet.has(alias)) {
-        return true;
-      }
+function hasIdentifier(partSet: ReadonlySet<NodeIdentifier>, identifiers: Iterable<NodeIdentifier>): boolean {
+  for (const alias of identifiers) {
+    if (partSet.has(alias)) {
+      return true;
     }
   }
 
@@ -81,12 +72,12 @@ const nodeSchema = pipe(
   check(value => !value.identifier?.has(value['@id']), 'Value of "@id" must not appear in the "identifier" property'),
   // "hasPart" property must not contains "@id" or "identifier" of itself.
   check(
-    value => !value.hasPart || !hasSelfIdentifier(value.hasPart, value['@id'], value.identifier),
+    value => !value.hasPart || !hasIdentifier(value.hasPart, allIdentifiers(value)),
     '"hasPart" property must not contains "@id" or "identifier" of this node'
   ),
   // "isPartOf" property must not contains "@id" or "identifier" of itself.
   check(
-    value => !value.isPartOf || !hasSelfIdentifier(value.isPartOf, value['@id'], value.identifier),
+    value => !value.isPartOf || !hasIdentifier(value.isPartOf, allIdentifiers(value)),
     '"isPartOf" property must not contains "@id" or "identifier" of this node'
   )
 );

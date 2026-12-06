@@ -2,6 +2,7 @@ import { createUndoable, createUndoableMap, Symbol as UndoableSymbol, type Undoa
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
+import { type NodeReference } from './schema/NodeReference.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
 import {
   addIdentifier,
@@ -56,6 +57,7 @@ const INVERSE_PART_KEY: Readonly<Record<PartKey, PartKey>> = Object.freeze({
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 const EMPTY_IDENTIFIERS: ReadonlySet<NodeIdentifier> = Object.freeze(new Set<NodeIdentifier>());
+const EMPTY_PARTS: ReadonlySet<NodeReference> = Object.freeze(new Set<NodeReference>());
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
@@ -69,6 +71,17 @@ function recordAdded(changes: PartSetChanges, identifier: NodeIdentifier): void 
 /** Records `identifier` as deleted, a delete after an add cancels each other out. */
 function recordDeleted(changes: PartSetChanges, identifier: NodeIdentifier): void {
   changes.added.delete(identifier) || changes.deleted.add(identifier);
+}
+
+/** Projects node references into "@id", an absent relationship property is an empty set. */
+function toIdentifiers(parts: ReadonlySet<NodeReference> | undefined): Set<NodeIdentifier> {
+  const identifiers = new Set<NodeIdentifier>();
+
+  for (const part of parts ?? EMPTY_PARTS) {
+    identifiers.add(part['@id']);
+  }
+
+  return identifiers;
 }
 
 /** Folds net changes of `source` (made after `target`) into `target`. */
@@ -220,6 +233,12 @@ class Graph extends EventTarget {
                 parse(nodeSchema, node);
               }
 
+              // Userland may move an owned set to the other key (e.g. swapping them), snapshot replaced sets before syncing.
+              const replacedIds = {
+                hasPart: isOwned.hasPart ? undefined : toIdentifiers(node.hasPart),
+                isPartOf: isOwned.isPartOf ? undefined : toIdentifiers(node.isPartOf)
+              } satisfies Record<PartKey, ReadonlySet<NodeIdentifier> | undefined>;
+
               const atId = node['@id'];
 
               if (entry) {
@@ -316,6 +335,7 @@ class Graph extends EventTarget {
                   undoableNode,
                   key,
                   prevPartSets[key],
+                  replacedIds[key],
                   changes[key],
                   prevAliases,
                   pending?.[key]
@@ -408,6 +428,7 @@ class Graph extends EventTarget {
    * of changes and not the size of the set. If userland replaced the set (e.g. spread cloned), the owned set is synced
    * to it and the differences are recorded as changes, which is proportional to the size of the set.
    *
+   * @param replacedIds "@id" of the set replaced by userland (empty if removed), `undefined` if the owned set is kept
    * @returns Net changes of "@id" in the relationship property since before the updater
    */
   #normalizeParts(
@@ -415,14 +436,13 @@ class Graph extends EventTarget {
     node: Undoable<Node>,
     key: PartKey,
     ownedSet: PartSet | undefined,
+    replacedIds: ReadonlySet<NodeIdentifier> | undefined,
     changes: PartSetChanges,
     prevAliases: ReadonlySet<NodeIdentifier>,
     extraIds: ReadonlySet<NodeIdentifier> | undefined
   ): PartSetChanges {
-    const parts = node[key];
-
     if (!ownedSet) {
-      if (!parts && !extraIds?.size) {
+      if (!replacedIds?.size && !extraIds?.size) {
         return changes;
       }
 
@@ -430,19 +450,12 @@ class Graph extends EventTarget {
       context.setsToCheckpoint.add(ownedSet);
     }
 
-    if (parts !== ownedSet) {
-      // The replaced set is already validated by the schema.
-      const nextIds = new Set<NodeIdentifier>();
-
-      for (const part of parts ?? []) {
-        nextIds.add(part['@id']);
-      }
-
+    if (replacedIds) {
       for (const id of identifiersOf(ownedSet)) {
-        nextIds.has(id) || (deleteIdentifier(ownedSet, id) && recordDeleted(changes, id));
+        replacedIds.has(id) || (deleteIdentifier(ownedSet, id) && recordDeleted(changes, id));
       }
 
-      for (const id of nextIds) {
+      for (const id of replacedIds) {
         addIdentifier(ownedSet, id) && recordAdded(changes, id);
       }
     }
@@ -470,7 +483,7 @@ class Graph extends EventTarget {
 
     if (ownedSet.size) {
       node[key] = ownedSet;
-    } else if (parts) {
+    } else if (!replacedIds) {
       // Schema requires the relationship property to be either absent or not empty.
       throw new Error(`"${key}" property must not be empty, delete the property instead`);
     } else {

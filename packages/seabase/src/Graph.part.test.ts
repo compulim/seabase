@@ -718,3 +718,71 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() swapping "hasPart" and "isPartOf" of a node',
+  bdd => {
+    bdd
+      .given('a graph with a child', createGraphWithChild)
+      .and('the child has a child', precondition => {
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:m-00002', () => ({
+            '@id': '_:m-00002',
+            '@type': new Set(['Message']),
+            isPartOf: new Set([{ '@id': '_:m-00001' }])
+          }))
+        );
+
+        return precondition;
+      })
+
+      .when('the relationship sets are swapped', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => ({ ...node!, hasPart: node!.isPartOf, isPartOf: node!.hasPart }))
+        )
+      )
+
+      .then('should have the old parents as children', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'hasPart')).toEqual(['_:c-00001', '_:c-00002'])
+      )
+      .and('should have the old child as parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual(['_:m-00002'])
+      )
+      .and('should inverse the old parents', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:c-00001')?.hasPart).toBeUndefined();
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'isPartOf')).toEqual(['_:m-00001']);
+        expect(partIds(graph.queryByIdentifier('_:c-00002'), 'isPartOf')).toEqual(['_:m-00001']);
+      })
+      .and('should inverse the old child', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:m-00002')?.isPartOf).toBeUndefined();
+        expect(partIds(graph.queryByIdentifier('_:m-00002'), 'hasPart')).toEqual(['_:m-00001']);
+      });
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() moving "isPartOf" to "hasPart" of a node',
+  bdd => {
+    bdd
+      .given('a graph with a child', createGraphWithChild)
+
+      .when('the parents become children', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => ({ ...node!, hasPart: node!.isPartOf, isPartOf: undefined }))
+        )
+      )
+
+      .then('should have the old parents as children', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'hasPart')).toEqual(['_:c-00001', '_:c-00002'])
+      )
+      .and('should have no parents', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-00001')?.isPartOf).toBeUndefined()
+      )
+      .and('should inverse the old parents', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:c-00001')?.hasPart).toBeUndefined();
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'isPartOf')).toEqual(['_:m-00001']);
+      });
+  },
+  facility
+);

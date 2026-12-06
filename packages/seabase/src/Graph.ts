@@ -1,6 +1,5 @@
 import { createUndoable, createUndoableMap, Symbol as UndoableSymbol, type Undoable } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, set, type InferOutput } from 'valibot';
-import { EMPTY_ITERATOR } from './noOp.ts';
 import {
   addIdentifier,
   checkpoint as checkpointNodeIdentifierSet,
@@ -11,6 +10,7 @@ import {
   type NodeIdentifierSet,
   type NodeIdentifierSetChanges
 } from './NodeIdentifierSet.ts';
+import { EMPTY_ITERATOR, EMPTY_SET } from './noOp.ts';
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
@@ -44,11 +44,9 @@ type TransactionState = {
   readonly setsToCheckpoint: Set<NodeIdentifierSet>;
 };
 
-const INVERSE_PART_KEY = Object.freeze({ hasPart: 'isPartOf', isPartOf: 'hasPart' } as const);
+const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
-const PART_KEYS: readonly PartKey[] = Object.freeze(['hasPart', 'isPartOf']);
-
-const EMPTY_SET: ReadonlySet<NodeIdentifier> = Object.freeze(new Set<NodeIdentifier>());
+const INVERSE_PART_KEY = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
 
 const NO_CHANGES: NodeIdentifierSetChanges = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
 
@@ -108,6 +106,7 @@ class Graph extends EventTarget {
               try {
                 return this.#delete(state, identifier);
               } catch (error) {
+                // We need to catch here to let the post-transactor code know it need to rollback.
                 failure ??= { error };
 
                 throw error;
@@ -127,6 +126,7 @@ class Graph extends EventTarget {
                   }
                 });
               } catch (error) {
+                // We need to catch here to let the post-transactor code know it need to rollback.
                 failure ??= { error };
 
                 throw error;
@@ -135,6 +135,7 @@ class Graph extends EventTarget {
           });
 
           if (failure) {
+            // Rethrow error during delete()/upsert() so we can rollback.
             throw new Error('Transaction cannot be committed after a failed upsert() or delete()', {
               cause: failure.error
             });

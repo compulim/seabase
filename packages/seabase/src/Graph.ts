@@ -98,6 +98,26 @@ function parseIdentifiers(key: PartKey, parts: ReadonlySet<unknown> | undefined)
   return identifiers;
 }
 
+/**
+ * Syncs the trusted set to the "@id" of the set replaced by userland, and merges the differences into `changes`, so
+ * they are net changes since before the updater. If the trusted set does not exist yet, all "@id" are recorded as added.
+ */
+function syncReplacedParts(
+  replacedIds: ReadonlySet<NodeIdentifier>,
+  trustedParts: PartSet | undefined,
+  changes: PartSetChanges
+): void {
+  if (trustedParts) {
+    for (const id of identifiersOf(trustedParts)) {
+      replacedIds.has(id) || (deleteIdentifier(trustedParts, id) && recordDeleted(changes, id));
+    }
+  }
+
+  for (const id of replacedIds) {
+    (!trustedParts || addIdentifier(trustedParts, id)) && recordAdded(changes, id);
+  }
+}
+
 class GraphChangeEvent extends Event {
   constructor(_type: 'change', eventInitDict: GraphChangeEventInit) {
     super('change');
@@ -240,19 +260,24 @@ class Graph extends EventTarget {
               parse(nodeShapeSchema, node);
 
               // Owned relationship sets which are modified in-place or untouched are validated incrementally on add() and
-              // after the updater. Otherwise, userland replaced them (e.g. spread cloned), and they must be fully validated.
-              // Userland may move an owned set to the other key (e.g. swapping them), snapshot replaced sets before syncing.
-              // Self-references are checked after syncing.
+              // after the updater. Otherwise, userland replaced them (e.g. spread cloned), they are fully validated, and the
+              // trusted sets are synced to them with differences merged into changes.
+              const isReplaced = {
+                hasPart: !node.hasPart || node.hasPart !== prevPartSets.hasPart,
+                isPartOf: !node.isPartOf || node.isPartOf !== prevPartSets.isPartOf
+              } satisfies Record<PartKey, boolean>;
+
+              // Userland may move an owned set to the other key (e.g. swapping them), snapshot both before syncing.
               const replacedIds = {
-                hasPart:
-                  node.hasPart && node.hasPart === prevPartSets.hasPart
-                    ? undefined
-                    : parseIdentifiers('hasPart', node.hasPart),
-                isPartOf:
-                  node.isPartOf && node.isPartOf === prevPartSets.isPartOf
-                    ? undefined
-                    : parseIdentifiers('isPartOf', node.isPartOf)
+                hasPart: isReplaced.hasPart ? parseIdentifiers('hasPart', node.hasPart) : undefined,
+                isPartOf: isReplaced.isPartOf ? parseIdentifiers('isPartOf', node.isPartOf) : undefined
               } satisfies Record<PartKey, ReadonlySet<NodeIdentifier> | undefined>;
+
+              for (const key of PART_KEYS) {
+                const ids = replacedIds[key];
+
+                ids && syncReplacedParts(ids, prevPartSets[key], changes[key]);
+              }
 
               const atId = node['@id'];
 
@@ -350,8 +375,8 @@ class Graph extends EventTarget {
                 const { added, deleted } = this.#normalizeParts(
                   targetEntry,
                   key,
-                  replacedIds[key],
                   changes[key],
+                  isReplaced[key],
                   prevAliases,
                   pending?.[key]
                 );
@@ -438,18 +463,17 @@ class Graph extends EventTarget {
   /**
    * Makes sure the relationship property of the node is the trusted set of the entry, also merges `extraIds` into it.
    *
-   * Changes made in-place are tracked during the updater, so validating and diffing them is proportional to the number
-   * of changes and not the size of the set. If userland replaced the set (e.g. spread cloned), the trusted set is synced
-   * to it and the differences are recorded as changes, which is proportional to the size of the set.
+   * Changes made by userland (either in-place or by replacing the set) are already applied to the trusted set, so
+   * validating them is proportional to the number of changes and not the size of the set.
    *
-   * @param replacedIds "@id" of the set replaced by userland (empty if removed), `undefined` if the trusted set is kept
+   * @param isReplaced `true` if userland replaced or removed the set, otherwise, the trusted set is kept
    * @returns Net changes of "@id" in the relationship property since before the updater
    */
   #normalizeParts(
     entry: GraphEntry,
     key: PartKey,
-    replacedIds: ReadonlySet<NodeIdentifier> | undefined,
     changes: PartSetChanges,
+    isReplaced: boolean,
     prevAliases: ReadonlySet<NodeIdentifier>,
     extraIds: ReadonlySet<NodeIdentifier> | undefined
   ): PartSetChanges {
@@ -457,21 +481,12 @@ class Graph extends EventTarget {
     let parts = entry.parts[key];
 
     if (!parts) {
-      if (!replacedIds?.size && !extraIds?.size) {
+      if (!changes.added.size && !extraIds?.size) {
         return changes;
       }
 
-      parts = entry.parts[key] = new PartSet();
-    }
-
-    if (replacedIds) {
-      for (const id of identifiersOf(parts)) {
-        replacedIds.has(id) || (deleteIdentifier(parts, id) && recordDeleted(changes, id));
-      }
-
-      for (const id of replacedIds) {
-        addIdentifier(parts, id) && recordAdded(changes, id);
-      }
+      // Changes are already applied to the existing trusted set, otherwise, create it with the changes.
+      parts = entry.parts[key] = new PartSet(changes.added);
     }
 
     for (const id of extraIds ?? EMPTY_IDENTIFIERS) {
@@ -497,7 +512,7 @@ class Graph extends EventTarget {
 
     if (parts.size) {
       node[key] = parts;
-    } else if (!replacedIds) {
+    } else if (!isReplaced) {
       // Schema requires the relationship property to be either absent or not empty.
       throw new Error(`"${key}" property must not be empty, delete the property instead`);
     } else {

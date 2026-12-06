@@ -823,3 +823,157 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() with a relationship set detached, modified, and then re-attached',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents and a new parent', () => {
+        const precondition = createGraphWithChild();
+
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:c-00003', () => ({ '@id': '_:c-00003', '@type': new Set(['Conversation']) }))
+        );
+
+        return precondition;
+      })
+
+      .when('the set is detached, a parent is added to it, and then it is re-attached', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => {
+            const isPartOf = node!.isPartOf!;
+
+            delete node!.isPartOf;
+            isPartOf.add({ '@id': '_:c-00003' });
+            node!.isPartOf = isPartOf;
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should have the new parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:m-00001'), 'isPartOf')).toEqual([
+          '_:c-00001',
+          '_:c-00002',
+          '_:c-00003'
+        ])
+      )
+      .and('should inverse the new parent', ({ graph }) =>
+        expect(partIds(graph.queryByIdentifier('_:c-00003'), 'hasPart')).toEqual(['_:m-00001'])
+      )
+      .and('should keep the old parents', ({ graph }) => {
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001']);
+        expect(partIds(graph.queryByIdentifier('_:c-00002'), 'hasPart')).toEqual(['_:m-00001']);
+      });
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() with a relationship set detached, modified, and not re-attached',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents and a new parent', () => {
+        const precondition = createGraphWithChild();
+
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:c-00003', () => ({ '@id': '_:c-00003', '@type': new Set(['Conversation']) }))
+        );
+
+        return precondition;
+      })
+
+      .when('the set is detached and a parent is added to it', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => {
+            const isPartOf = node!.isPartOf!;
+
+            delete node!.isPartOf;
+            isPartOf.add({ '@id': '_:c-00003' });
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should have no parents', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-00001')?.isPartOf).toBeUndefined()
+      )
+      .and('should unlink all parents', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:c-00001')?.hasPart).toBeUndefined();
+        expect(graph.queryByIdentifier('_:c-00002')?.hasPart).toBeUndefined();
+        expect(graph.queryByIdentifier('_:c-00003')?.hasPart).toBeUndefined();
+      });
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() should keep the same relationship set after all parts are removed and added back',
+  bdd => {
+    bdd
+      .given('a graph with a child of 2 parents', createGraphWithChild)
+
+      .when('the child is removed from its parents and added back', ({ controller, graph }) => {
+        const before = graph.queryByIdentifier('_:c-00001')?.hasPart;
+
+        controller.edit(transaction => transaction.upsert('_:m-00001', node => ({ ...node!, isPartOf: undefined })));
+
+        const removed = graph.queryByIdentifier('_:c-00001')?.hasPart;
+
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', node => ({ ...node!, isPartOf: new Set([{ '@id': '_:c-00001' }]) }))
+        );
+
+        return { before, removed, after: graph.queryByIdentifier('_:c-00001')?.hasPart };
+      })
+
+      .then('should remove the property when empty', (_, { removed }) => expect(removed).toBeUndefined())
+      .and('should re-attach the same set', (_, { after, before }) => expect(after).toBe(before))
+      .and('should have the child', (_, { after }) =>
+        expect(after && Array.from(after, part => part['@id'])).toEqual(['_:m-00001'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() should restore a relationship set created lazily on failure',
+  bdd => {
+    bdd
+      .given('a graph with parents', createGraphWithParents)
+
+      .when('a child is linked and then the transaction fails', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:m-00001', () => ({
+              '@id': '_:m-00001',
+              '@type': new Set(['Message']),
+              isPartOf: new Set([{ '@id': '_:c-00001' }])
+            }));
+
+            throw new Error('Artificial error');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
+      .and('should not have the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-00001')).toBeUndefined())
+      .and('should not have the property on the parent', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-00001')?.hasPart).toBeUndefined()
+      )
+      .and('should link again in a later transaction', ({ controller, graph }) => {
+        controller.edit(transaction =>
+          transaction.upsert('_:m-00001', () => ({
+            '@id': '_:m-00001',
+            '@type': new Set(['Message']),
+            isPartOf: new Set([{ '@id': '_:c-00001' }])
+          }))
+        );
+
+        expect(partIds(graph.queryByIdentifier('_:c-00001'), 'hasPart')).toEqual(['_:m-00001']);
+      });
+  },
+  facility
+);

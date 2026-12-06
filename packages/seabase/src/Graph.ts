@@ -29,6 +29,13 @@ type GraphUnderlyingSource = {
 
 type GraphEntry = {
   readonly node: Undoable<Node>;
+  /**
+   * Trusted relationship sets of the node, created lazily and never replaced, so they are checkpointed and restored here.
+   *
+   * The relationship property of the node is either absent (the set must be empty) or this set. If userland passes a
+   * different set, it is copied into this set.
+   */
+  readonly parts: { [K in PartKey]?: PartSet };
   // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "temporal" property.
   // TODO: Consider using a jump list for quick searching. If jump list is desirable, then build an OM for that.
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
@@ -43,11 +50,10 @@ type PendingLinks = { readonly [K in PartKey]: Set<NodeIdentifier> };
 type TransactionContext = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
   /**
-   * Nodes modified during the transaction, they will be checkpointed on success or restored on failure.
-   *
-   * Relationship sets are never shared, they are only modified via their own node, which must be added here first.
+   * Entries modified during the transaction, their nodes and relationship sets will be checkpointed on success or
+   * restored on failure. Relationship sets are only modified via their own entry, which must be added here first.
    */
-  readonly nodesToCheckpoint: Set<Undoable<Node>>;
+  readonly entriesToCheckpoint: Set<GraphEntry>;
   /** Pending inverse links keyed by "@id" of nodes which do not exist yet, all of them must be resolved before commit. */
   readonly pendingLinks: Map<NodeIdentifier, PendingLinks>;
 };
@@ -119,11 +125,11 @@ class Graph extends EventTarget {
       edit: transactor => {
         const context: TransactionContext = {
           affectedNodeIdentifiers: new Set(),
-          nodesToCheckpoint: new Set(),
+          entriesToCheckpoint: new Set(),
           pendingLinks: new Map()
         };
 
-        const { affectedNodeIdentifiers, nodesToCheckpoint, pendingLinks } = context;
+        const { affectedNodeIdentifiers, entriesToCheckpoint, pendingLinks } = context;
 
         // A failed upsert() or delete() may leave the graph partially modified (e.g. updater modified the node in-place
         // before validation failed), the transaction must not be committed even if the transactor caught the error.
@@ -163,7 +169,7 @@ class Graph extends EventTarget {
 
               // Unlink from all parents and children, so no nodes will be referencing the deleted node.
               for (const key of PART_KEYS) {
-                const parts = entry.node[key] as PartSet | undefined;
+                const parts = entry.parts[key];
 
                 for (const id of parts ? identifiersOf(parts) : EMPTY_IDENTIFIERS) {
                   this.#unlink(context, atId, key, id);
@@ -180,17 +186,17 @@ class Graph extends EventTarget {
               const entry = this.#queryEntryByIdentifier(identifier);
 
               // Updater may modify the existing undoable node in-place, it must be restored if anything failed.
-              entry && nodesToCheckpoint.add(entry.node);
+              entry && entriesToCheckpoint.add(entry);
 
               // Snapshot before calling updater, as updater may modify the existing node in-place.
               const prevAtId = entry?.node['@id'];
               const prevAliases: ReadonlySet<NodeIdentifier> = new Set(entry?.node.identifier);
 
-              // Relationship sets are always part sets owned by the graph, updater may modify them in-place.
+              // Trusted relationship sets, updater may modify them in-place, even if they are detached from the node.
               const prevPartSets = {
-                hasPart: entry?.node.hasPart as PartSet | undefined,
-                isPartOf: entry?.node.isPartOf as PartSet | undefined
-              } satisfies Record<PartKey, unknown>;
+                hasPart: entry?.parts.hasPart,
+                isPartOf: entry?.parts.isPartOf
+              } satisfies Record<PartKey, PartSet | undefined>;
 
               // Instead of snapshotting the relationship sets (O(N)), owned sets track changes made by the updater (O(changes)).
               const changes = {
@@ -295,11 +301,13 @@ class Graph extends EventTarget {
                 this.#identifierAliasMap.set(alias, atId);
               }
 
-              let undoableNode: Undoable<Node>;
+              let targetEntry: GraphEntry;
 
               if (entry) {
                 // Update the existing undoable node in-place, so changes can be checkpointed or restored.
-                undoableNode = entry.node;
+                targetEntry = entry;
+
+                const undoableNode = entry.node;
 
                 // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
                 if (undoableNode !== node) {
@@ -313,12 +321,12 @@ class Graph extends EventTarget {
                 }
               } else {
                 // Copy userland node into an undoable node, so userland cannot modify it without upsert.
-                undoableNode = createUndoable(node);
+                targetEntry = { node: createUndoable(node), parts: {} };
 
-                // Relationship sets of the new node will be replaced by undoable sets, it must be checkpointed.
-                nodesToCheckpoint.add(undoableNode);
+                // Relationship sets of the new node will be replaced by trusted sets, it must be checkpointed.
+                entriesToCheckpoint.add(targetEntry);
 
-                this.#state.set(atId, { node: undoableNode });
+                this.#state.set(atId, targetEntry);
               }
 
               // Inverse links pointing to this node before it is inserted, userland cannot see them, so they are merged.
@@ -329,9 +337,8 @@ class Graph extends EventTarget {
               // Auto-inverse "hasPart" and "isPartOf" by diffing against the dirty state before the updater is called.
               for (const key of PART_KEYS) {
                 const { added, deleted } = this.#normalizeParts(
-                  undoableNode,
+                  targetEntry,
                   key,
-                  prevPartSets[key],
                   replacedIds[key],
                   changes[key],
                   prevAliases,
@@ -365,14 +372,10 @@ class Graph extends EventTarget {
             throw new Error(`Node "${atId}" referenced in "${referrerKey}" of node "${referrerId}" does not exist`);
           }
         } catch (error) {
-          for (const node of nodesToCheckpoint) {
-            // Restore the node first, so it holds relationship sets from the last checkpoint, then restore those sets.
-            // Sets created in this transaction are dropped by the node, sets detached in this transaction are re-attached.
-            // Nodes inserted in this transaction are restored to the userland node with userland sets (not undoable), they
-            // will be removed from the graph anyway.
+          for (const { node, parts } of entriesToCheckpoint) {
             node[UndoableSymbol.restore]();
-            (node.hasPart as Partial<PartSet> | undefined)?.[UndoableSymbol.restore]?.();
-            (node.isPartOf as Partial<PartSet> | undefined)?.[UndoableSymbol.restore]?.();
+            parts.hasPart?.[UndoableSymbol.restore]();
+            parts.isPartOf?.[UndoableSymbol.restore]();
           }
 
           this.#identifierAliasMap[UndoableSymbol.restore]();
@@ -382,17 +385,16 @@ class Graph extends EventTarget {
         }
 
         // Nothing failed, checkpoint all affected nodes and data structure.
-        for (const node of nodesToCheckpoint) {
-          // Sets detached in this transaction are not checkpointed, they are no longer reachable after the node is.
+        for (const { node, parts } of entriesToCheckpoint) {
           node[UndoableSymbol.checkpoint]();
-          (node.hasPart as PartSet | undefined)?.[UndoableSymbol.checkpoint]();
-          (node.isPartOf as PartSet | undefined)?.[UndoableSymbol.checkpoint]();
+          parts.hasPart?.[UndoableSymbol.checkpoint]();
+          parts.isPartOf?.[UndoableSymbol.checkpoint]();
         }
 
         this.#identifierAliasMap[UndoableSymbol.checkpoint]();
         this.#state[UndoableSymbol.checkpoint]();
 
-        // Affected node identifiers include identifiers that are being obsoleted in the latest checkpoint, we cannot simply derive it from `nodesToCheckpoint`.
+        // Affected node identifiers include identifiers that are being obsoleted in the latest checkpoint, we cannot simply derive it from `entriesToCheckpoint`.
         this.dispatchEvent(new GraphChangeEvent('change', { affectedNodeIdentifiers }));
 
         return Object.freeze(affectedNodeIdentifiers);
@@ -406,12 +408,14 @@ class Graph extends EventTarget {
   #state = createUndoableMap<NodeIdentifier, GraphEntry>();
 
   /** Marks the node as modified by auto-inversing, so it will be checkpointed or restored, and reported as affected. */
-  #touch({ affectedNodeIdentifiers, nodesToCheckpoint }: TransactionContext, node: Undoable<Node>): void {
-    if (nodesToCheckpoint.has(node)) {
+  #touch({ affectedNodeIdentifiers, entriesToCheckpoint }: TransactionContext, entry: GraphEntry): void {
+    if (entriesToCheckpoint.has(entry)) {
       return;
     }
 
-    nodesToCheckpoint.add(node);
+    const { node } = entry;
+
+    entriesToCheckpoint.add(entry);
     affectedNodeIdentifiers.add(node['@id']);
 
     for (const alias of node.identifier ?? []) {
@@ -420,44 +424,46 @@ class Graph extends EventTarget {
   }
 
   /**
-   * Makes sure the relationship property of the node is a part set owned by the graph, also merges `extraIds` into it.
+   * Makes sure the relationship property of the node is the trusted set of the entry, also merges `extraIds` into it.
    *
    * Changes made in-place are tracked during the updater, so validating and diffing them is proportional to the number
-   * of changes and not the size of the set. If userland replaced the set (e.g. spread cloned), the owned set is synced
+   * of changes and not the size of the set. If userland replaced the set (e.g. spread cloned), the trusted set is synced
    * to it and the differences are recorded as changes, which is proportional to the size of the set.
    *
-   * @param replacedIds "@id" of the set replaced by userland (empty if removed), `undefined` if the owned set is kept
+   * @param replacedIds "@id" of the set replaced by userland (empty if removed), `undefined` if the trusted set is kept
    * @returns Net changes of "@id" in the relationship property since before the updater
    */
   #normalizeParts(
-    node: Undoable<Node>,
+    entry: GraphEntry,
     key: PartKey,
-    ownedSet: PartSet | undefined,
     replacedIds: ReadonlySet<NodeIdentifier> | undefined,
     changes: PartSetChanges,
     prevAliases: ReadonlySet<NodeIdentifier>,
     extraIds: ReadonlySet<NodeIdentifier> | undefined
   ): PartSetChanges {
-    if (!ownedSet) {
+    const { node } = entry;
+    let parts = entry.parts[key];
+
+    if (!parts) {
       if (!replacedIds?.size && !extraIds?.size) {
         return changes;
       }
 
-      ownedSet = new PartSet();
+      parts = entry.parts[key] = new PartSet();
     }
 
     if (replacedIds) {
-      for (const id of identifiersOf(ownedSet)) {
-        replacedIds.has(id) || (deleteIdentifier(ownedSet, id) && recordDeleted(changes, id));
+      for (const id of identifiersOf(parts)) {
+        replacedIds.has(id) || (deleteIdentifier(parts, id) && recordDeleted(changes, id));
       }
 
       for (const id of replacedIds) {
-        addIdentifier(ownedSet, id) && recordAdded(changes, id);
+        addIdentifier(parts, id) && recordAdded(changes, id);
       }
     }
 
     for (const id of extraIds ?? EMPTY_IDENTIFIERS) {
-      addIdentifier(ownedSet, id) && recordAdded(changes, id);
+      addIdentifier(parts, id) && recordAdded(changes, id);
     }
 
     const atId = node['@id'];
@@ -472,13 +478,13 @@ class Graph extends EventTarget {
 
     // New aliases must not be referenced by the relationship property.
     for (const alias of aliases ?? EMPTY_IDENTIFIERS) {
-      if (!prevAliases.has(alias) && hasIdentifier(ownedSet, alias)) {
+      if (!prevAliases.has(alias) && hasIdentifier(parts, alias)) {
         throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
       }
     }
 
-    if (ownedSet.size) {
-      node[key] = ownedSet;
+    if (parts.size) {
+      node[key] = parts;
     } else if (!replacedIds) {
       // Schema requires the relationship property to be either absent or not empty.
       throw new Error(`"${key}" property must not be empty, delete the property instead`);
@@ -504,22 +510,18 @@ class Graph extends EventTarget {
       return;
     }
 
-    const { node } = entry;
-    const parts = node[inverseKey] as PartSet | undefined;
+    const parts = (entry.parts[inverseKey] ??= new PartSet());
 
-    if (parts && hasIdentifier(parts, fromAtId)) {
+    if (hasIdentifier(parts, fromAtId)) {
       // Already linked, do nothing.
       return;
     }
 
     // Mark the node as touched, need to checkpoint and add to affected node list later.
-    this.#touch(context, node);
+    this.#touch(context, entry);
 
-    if (parts) {
-      addIdentifier(parts, fromAtId);
-    } else {
-      node[inverseKey] = new PartSet([fromAtId]);
-    }
+    addIdentifier(parts, fromAtId);
+    entry.node[inverseKey] = parts;
   }
 
   /** Node `fromAtId` is no longer linking to node `toAtId` via `key`, unlink the inverse from node `toAtId` to node `fromAtId`. */
@@ -538,21 +540,17 @@ class Graph extends EventTarget {
       return;
     }
 
-    const { node } = entry;
-    const parts = node[inverseKey] as PartSet | undefined;
+    const parts = entry.parts[inverseKey];
 
     if (!parts || !hasIdentifier(parts, fromAtId)) {
       return;
     }
 
-    this.#touch(context, node);
+    this.#touch(context, entry);
+    deleteIdentifier(parts, fromAtId);
 
-    if (parts.size === 1) {
-      // Schema requires the relationship property to be either absent or not empty.
-      delete node[inverseKey];
-    } else {
-      deleteIdentifier(parts, fromAtId);
-    }
+    // Schema requires the relationship property to be either absent or not empty.
+    parts.size || delete entry.node[inverseKey];
   }
 
   #queryEntryByAtId(atId: NodeIdentifier): GraphEntry | undefined {

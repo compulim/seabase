@@ -2,6 +2,7 @@ import {
   array,
   boolean,
   check,
+  custom,
   date,
   minSize,
   never,
@@ -16,8 +17,35 @@ import {
   type LooseObjectSchema,
   type ObjectEntries
 } from 'valibot';
-import { nodeIdentifierSchema } from './NodeIdentifier.ts';
-import { nodeReferenceSchema } from './NodeReference.ts';
+import { isNodeIdentifierSet, type NodeIdentifierSet } from '../NodeIdentifierSet.ts';
+import { nodeIdentifierSchema, type NodeIdentifier } from './NodeIdentifier.ts';
+
+// Trusted sets are validated when they are modified, re-validating every identifier would be O(n) on every upsert.
+const nodeIdentifierSetSchema = union([
+  custom<NodeIdentifierSet>(value => isNodeIdentifierSet(value) && !!value.size, 'Must be a non-empty set'),
+  pipe(set(nodeIdentifierSchema), minSize(1))
+]);
+
+/** Returns `true` if the set contains "@id" or any "identifier" of the node, without iterating the set. */
+function hasSelfIdentifier(
+  partSet: ReadonlySet<NodeIdentifier>,
+  atId: NodeIdentifier,
+  identifier: ReadonlySet<NodeIdentifier> | undefined
+): boolean {
+  if (partSet.has(atId)) {
+    return true;
+  }
+
+  if (identifier) {
+    for (const alias of identifier) {
+      if (partSet.has(alias)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 const nodeCoreEntriesSchema = {
   /** Do not set @context, assumed "https://schema.org" */
@@ -29,11 +57,11 @@ const nodeCoreEntriesSchema = {
   /** Aliasing identifier, can be changed. */
   identifier: optional(pipe(set(nodeIdentifierSchema), minSize(1))),
 
-  /** List of nodes owned by this node (list of children). */
-  hasPart: optional(pipe(set(nodeReferenceSchema), minSize(1))),
+  /** "@id" of nodes owned by this node (list of children), automatically inversed with "isPartOf". */
+  hasPart: optional(nodeIdentifierSetSchema),
 
-  /** List of nodes owning this node (list of parent). */
-  isPartOf: optional(pipe(set(nodeReferenceSchema), minSize(1))),
+  /** "@id" of nodes owning this node (list of parent), automatically inversed with "hasPart". */
+  isPartOf: optional(nodeIdentifierSetSchema),
 
   /**
    * Date-like object for sorting purpose.
@@ -52,37 +80,15 @@ const nodeSchema = pipe(
   // Value of "@id" must not appear in the "identifier" property.
   check(value => !value.identifier?.has(value['@id']), 'Value of "@id" must not appear in the "identifier" property'),
   // "hasPart" property must not contains "@id" or "identifier" of itself.
-  check(value => {
-    if (!value.hasPart) {
-      return true;
-    }
-
-    const selfIdentifiers = new Set([value['@id'], ...(value.identifier ?? [])]);
-
-    for (const hasPartId of value.hasPart) {
-      if (selfIdentifiers.has(hasPartId['@id'])) {
-        return false;
-      }
-    }
-
-    return true;
-  }, '"hasPart" property must not contains "@id" or "identifier" of this node'),
+  check(
+    value => !value.hasPart || !hasSelfIdentifier(value.hasPart, value['@id'], value.identifier),
+    '"hasPart" property must not contains "@id" or "identifier" of this node'
+  ),
   // "isPartOf" property must not contains "@id" or "identifier" of itself.
-  check(value => {
-    if (!value.isPartOf) {
-      return true;
-    }
-
-    const selfIdentifiers = new Set([value['@id'], ...(value.identifier ?? [])]);
-
-    for (const isPartOfId of value.isPartOf) {
-      if (selfIdentifiers.has(isPartOfId['@id'])) {
-        return false;
-      }
-    }
-
-    return true;
-  }, '"isPartOf" property must not contains "@id" or "identifier" of this node')
+  check(
+    value => !value.isPartOf || !hasSelfIdentifier(value.isPartOf, value['@id'], value.identifier),
+    '"isPartOf" property must not contains "@id" or "identifier" of this node'
+  )
 );
 
 // "objectWithRest" cannot be completely represented in TypeScript, the closest is "looseObject".

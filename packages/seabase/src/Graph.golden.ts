@@ -104,7 +104,7 @@ scenario(
             '@id': '_:child',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child']),
-            isPartOf: new Set([{ '@id': '_:parent' }])
+            isPartOf: new Set(['_:parent'])
           }));
 
           transaction.upsert('_:parent', () => ({
@@ -140,7 +140,7 @@ scenario(
           transaction.upsert('_:parent', () => ({
             '@id': '_:parent',
             '@type': new Set(['Conversation']),
-            hasPart: new Set([{ '@id': '_:child' }]),
+            hasPart: new Set(['_:child']),
             identifier: new Set(['urn:com-example:parent'])
           }));
 
@@ -152,7 +152,7 @@ scenario(
         })
       )
       .then('"isPartOf" property in child node should be set automatically', ({ graph }) => {
-        assert.deepEqual(Array.from(graph.queryByIdentifier('_:child')!.hasPart!), ['_:parent']);
+        assert.deepEqual(Array.from(graph.queryByIdentifier('_:child')!.isPartOf!), ['_:parent']);
       })
       .and('return value should include @id and identifier of both parent and child', (_, affectedNodeIds) => {
         assert.deepEqual(Array.from(affectedNodeIds).sort(), [
@@ -238,7 +238,7 @@ scenario(
             '@id': '_:child-1',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:1']),
-            isPartOf: new Set([{ '@id': '_:parent' }]),
+            isPartOf: new Set(['_:parent']),
             temporal: new Date()
           }));
 
@@ -246,7 +246,7 @@ scenario(
             '@id': '_:child-2',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:2']),
-            isPartOf: new Set([{ '@id': '_:parent' }]),
+            isPartOf: new Set(['_:parent']),
             temporal: new Date()
           }));
 

@@ -90,7 +90,7 @@ describe('PartSet', () => {
     const set = new PartSet(['_:a', '_:b']);
     const changes: PartSetChanges = { added: new Set(), deleted: new Set() };
 
-    expect(trackChanges(set, changes)).toBeUndefined();
+    trackChanges(set, changes);
 
     set.add({ '@id': '_:c' });
     set.delete({ '@id': '_:c' });
@@ -99,7 +99,8 @@ describe('PartSet', () => {
     set.delete({ '@id': '_:b' });
     set.add({ '@id': '_:d' });
 
-    expect(trackChanges(set, undefined)).toBe(changes);
+    trackChanges(set, undefined);
+
     expect(Array.from(changes.added)).toEqual(['_:d']);
     expect(Array.from(changes.deleted)).toEqual(['_:b']);
 

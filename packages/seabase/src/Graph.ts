@@ -92,17 +92,6 @@ function toIdentifiers(parts: ReadonlySet<NodeReference> | undefined): Set<NodeI
   return identifiers;
 }
 
-/** Folds net changes of `source` (made after `target`) into `target`. */
-function mergeChanges(target: PartSetChanges, source: PartSetChanges): void {
-  for (const identifier of source.added) {
-    recordAdded(target, identifier);
-  }
-
-  for (const identifier of source.deleted) {
-    recordDeleted(target, identifier);
-  }
-}
-
 class GraphChangeEvent extends Event {
   constructor(_type: 'change', eventInitDict: GraphChangeEventInit) {
     super('change');
@@ -135,6 +124,15 @@ class Graph extends EventTarget {
         // before validation failed), the transaction must not be committed even if the transactor caught the error.
         let failure: { readonly error: unknown } | undefined;
 
+        // Updater must not call upsert() or delete(), otherwise, the node being updated could be modified behind its back.
+        let updating = false;
+
+        function assertNotUpdating(): void {
+          if (updating) {
+            throw new Error('upsert() and delete() must not be called inside an updater');
+          }
+        }
+
         function guard<T extends unknown[], R>(fn: (...args: T) => R): (...args: T) => R {
           return (...args) => {
             try {
@@ -150,6 +148,8 @@ class Graph extends EventTarget {
         try {
           transactor({
             delete: guard(identifier => {
+              assertNotUpdating();
+
               identifier = parse(nodeIdentifierSchema, identifier);
 
               const entry = this.#queryEntryByIdentifier(identifier);
@@ -181,6 +181,8 @@ class Graph extends EventTarget {
               return true;
             }),
             upsert: guard((identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void => {
+              assertNotUpdating();
+
               identifier = parse(nodeIdentifierSchema, identifier);
 
               const entry = this.#queryEntryByIdentifier(identifier);
@@ -204,19 +206,18 @@ class Graph extends EventTarget {
                 isPartOf: { added: new Set(), deleted: new Set() }
               } satisfies Record<PartKey, PartSetChanges>;
 
-              // Updater may call upsert() on the same node recursively, the outer tracker must be restored.
-              const outerChanges = {
-                hasPart: prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, changes.hasPart),
-                isPartOf: prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, changes.isPartOf)
-              } satisfies Record<PartKey, PartSetChanges | undefined>;
+              prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, changes.hasPart);
+              prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, changes.isPartOf);
+              updating = true;
 
               let node: Node;
 
               try {
                 node = updater(entry?.node);
               } finally {
-                prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, outerChanges.hasPart);
-                prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, outerChanges.isPartOf);
+                updating = false;
+                prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, undefined);
+                prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, undefined);
               }
 
               // Owned relationship sets which are modified in-place or untouched are validated incrementally on add() and
@@ -339,7 +340,6 @@ class Graph extends EventTarget {
                 const { added, deleted } = this.#normalizeParts(
                   targetEntry,
                   key,
-                  !prevPartSets[key],
                   replacedIds[key],
                   changes[key],
                   prevAliases,
@@ -353,9 +353,6 @@ class Graph extends EventTarget {
                 for (const id of deleted) {
                   this.#unlink(context, atId, key, id);
                 }
-
-                // Changes made in this (inner) upsert are also changes made by the updater of the outer upsert.
-                outerChanges[key] && mergeChanges(outerChanges[key], changes[key]);
               }
             })
           });
@@ -431,14 +428,12 @@ class Graph extends EventTarget {
    * of changes and not the size of the set. If userland replaced the set (e.g. spread cloned), the trusted set is synced
    * to it and the differences are recorded as changes, which is proportional to the size of the set.
    *
-   * @param untracked `true` if the trusted set did not exist before the updater, changes to it were not tracked
    * @param replacedIds "@id" of the set replaced by userland (empty if removed), `undefined` if the trusted set is kept
    * @returns Net changes of "@id" in the relationship property since before the updater
    */
   #normalizeParts(
     entry: GraphEntry,
     key: PartKey,
-    untracked: boolean,
     replacedIds: ReadonlySet<NodeIdentifier> | undefined,
     changes: PartSetChanges,
     prevAliases: ReadonlySet<NodeIdentifier>,
@@ -467,14 +462,6 @@ class Graph extends EventTarget {
 
     for (const id of extraIds ?? EMPTY_IDENTIFIERS) {
       addIdentifier(parts, id) && recordAdded(changes, id);
-    }
-
-    if (untracked) {
-      // The set was created during the updater (e.g. linked by another upsert), changes made by the updater were not
-      // tracked. Everything in it is considered added, linking is idempotent.
-      for (const id of identifiersOf(parts)) {
-        changes.added.add(id);
-      }
     }
 
     const atId = node['@id'];

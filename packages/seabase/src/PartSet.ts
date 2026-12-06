@@ -43,8 +43,8 @@ type PartSetInternals = {
   deleteIdentifier: (set: PartSet, identifier: NodeIdentifier) => boolean;
   hasIdentifier: (set: PartSet, identifier: NodeIdentifier) => boolean;
   identifiersOf: (set: PartSet) => ReadonlySet<NodeIdentifier>;
-  /** Tracks changes made via `add()`/`delete()`/`clear()`, returns the previous tracker so it can be restored. */
-  trackChanges: (set: PartSet, changes: PartSetChanges | undefined) => PartSetChanges | undefined;
+  /** Tracks changes made via `add()`/`delete()`/`clear()`, pass `undefined` to stop tracking. */
+  trackChanges: (set: PartSet, changes: PartSetChanges | undefined) => void;
 };
 
 // Graph-internal functions which can access private fields, populated by the static block of `PartSet`.
@@ -89,11 +89,7 @@ class PartSet extends Set<NodeReference> {
     internals.hasIdentifier = (set, identifier) => set.#identifiers.has(identifier);
     internals.identifiersOf = set => set.#identifiers;
     internals.trackChanges = (set, changes) => {
-      const prevChanges = set.#changes;
-
       set.#changes = changes;
-
-      return prevChanges;
     };
   }
 

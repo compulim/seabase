@@ -1,7 +1,7 @@
 import { Symbol as UndoableSymbol } from '@compulim/undoability';
 import { expect } from 'expect';
 import { describe, it } from 'node:test';
-import { PartSet, trackChanges, type PartSetChanges } from './PartSet.ts';
+import { PartSet, recordChanges } from './PartSet.ts';
 import { type NodeReference } from './schema/NodeReference.ts';
 
 describe('PartSet', () => {
@@ -88,9 +88,7 @@ describe('PartSet', () => {
 
   it('should track net changes', () => {
     const set = new PartSet(['_:a', '_:b']);
-    const changes: PartSetChanges = { added: new Set(), deleted: new Set() };
-
-    trackChanges(set, changes);
+    const stop = recordChanges(set);
 
     set.add({ '@id': '_:c' });
     set.delete({ '@id': '_:c' });
@@ -99,7 +97,7 @@ describe('PartSet', () => {
     set.delete({ '@id': '_:b' });
     set.add({ '@id': '_:d' });
 
-    trackChanges(set, undefined);
+    const changes = stop();
 
     expect(Array.from(changes.added)).toEqual(['_:d']);
     expect(Array.from(changes.deleted)).toEqual(['_:b']);
@@ -107,5 +105,37 @@ describe('PartSet', () => {
     set.add({ '@id': '_:e' });
 
     expect(changes.added.has('_:e')).toBe(false);
+  });
+
+  it('should throw if the set is already recording', () => {
+    const set = new PartSet();
+
+    recordChanges(set);
+
+    expect(() => recordChanges(set)).toThrow('Changes of the set are already being recorded');
+  });
+
+  it('should throw if stop() is called twice', () => {
+    const set = new PartSet();
+    const stop = recordChanges(set);
+
+    stop();
+
+    expect(() => stop()).toThrow('Recording of changes has already stopped');
+  });
+
+  it('should not stop a newer recording session with a stale stop()', () => {
+    const set = new PartSet();
+    const staleStop = recordChanges(set);
+
+    staleStop();
+
+    const stop = recordChanges(set);
+
+    expect(() => staleStop()).toThrow('Recording of changes has already stopped');
+
+    set.add({ '@id': '_:a' });
+
+    expect(Array.from(stop().added)).toEqual(['_:a']);
   });
 });

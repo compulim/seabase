@@ -10,7 +10,7 @@ import {
   hasIdentifier,
   identifiersOf,
   PartSet,
-  trackChanges,
+  recordChanges,
   type PartSetChanges
 } from './PartSet.ts';
 
@@ -213,24 +213,26 @@ class Graph extends EventTarget {
                 isPartOf: entry?.parts.isPartOf
               } satisfies Record<PartKey, PartSet | undefined>;
 
-              // Instead of snapshotting the relationship sets (O(N)), owned sets track changes made by the updater (O(changes)).
-              const changes = {
-                hasPart: { added: new Set(), deleted: new Set() },
-                isPartOf: { added: new Set(), deleted: new Set() }
-              } satisfies Record<PartKey, PartSetChanges>;
+              // Instead of snapshotting the relationship sets (O(N)), owned sets record changes made by the updater (O(changes)).
+              const stopRecording = {
+                hasPart: prevPartSets.hasPart && recordChanges(prevPartSets.hasPart),
+                isPartOf: prevPartSets.isPartOf && recordChanges(prevPartSets.isPartOf)
+              } satisfies Record<PartKey, (() => PartSetChanges) | undefined>;
 
-              prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, changes.hasPart);
-              prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, changes.isPartOf);
               updating = true;
 
+              let changes: Record<PartKey, PartSetChanges>;
               let node: Node;
 
               try {
                 node = updater(entry?.node);
               } finally {
                 updating = false;
-                prevPartSets.hasPart && trackChanges(prevPartSets.hasPart, undefined);
-                prevPartSets.isPartOf && trackChanges(prevPartSets.isPartOf, undefined);
+
+                changes = {
+                  hasPart: stopRecording.hasPart?.() ?? { added: new Set(), deleted: new Set() },
+                  isPartOf: stopRecording.isPartOf?.() ?? { added: new Set(), deleted: new Set() }
+                };
               }
 
               // We are validating input, however, we are not using the result from parse because it could have rebuilt the

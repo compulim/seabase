@@ -3,11 +3,11 @@ import { parse } from 'valibot';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import { nodeReferenceSchema, type NodeReference } from './schema/NodeReference.ts';
 
-/** Net changes made by userland to a relationship set while change tracking is enabled. */
+/** Net changes made by userland to a relationship set during a recording session. */
 type PartSetChanges = {
-  /** Identifiers that were not in the set before tracking started. */
+  /** Identifiers that were not in the set before recording started. */
   readonly added: Set<NodeIdentifier>;
-  /** Identifiers that were in the set before tracking started. */
+  /** Identifiers that were in the set before recording started. */
   readonly deleted: Set<NodeIdentifier>;
 };
 
@@ -43,8 +43,12 @@ type PartSetInternals = {
   deleteIdentifier: (set: PartSet, identifier: NodeIdentifier) => boolean;
   hasIdentifier: (set: PartSet, identifier: NodeIdentifier) => boolean;
   identifiersOf: (set: PartSet) => ReadonlySet<NodeIdentifier>;
-  /** Tracks changes made via `add()`/`delete()`/`clear()`, pass `undefined` to stop tracking. */
-  trackChanges: (set: PartSet, changes: PartSetChanges | undefined) => void;
+  /**
+   * Starts recording changes made via `add()`/`delete()`/`clear()`, throws if the set is already recording.
+   *
+   * @returns Function to stop recording and return the net changes, it must be called exactly once, even on failure
+   */
+  recordChanges: (set: PartSet) => () => PartSetChanges;
 };
 
 // Graph-internal functions which can access private fields, populated by the static block of `PartSet`.
@@ -88,8 +92,24 @@ class PartSet extends Set<NodeReference> {
     internals.deleteIdentifier = (set, identifier) => set.#identifiers.delete(identifier);
     internals.hasIdentifier = (set, identifier) => set.#identifiers.has(identifier);
     internals.identifiersOf = set => set.#identifiers;
-    internals.trackChanges = (set, changes) => {
+    internals.recordChanges = set => {
+      if (set.#changes) {
+        throw new Error('Changes of the set are already being recorded');
+      }
+
+      const changes: PartSetChanges = { added: new Set(), deleted: new Set() };
+
       set.#changes = changes;
+
+      return () => {
+        if (set.#changes !== changes) {
+          throw new Error('Recording of changes has already stopped');
+        }
+
+        set.#changes = undefined;
+
+        return changes;
+      };
     };
   }
 
@@ -182,7 +202,7 @@ class PartSet extends Set<NodeReference> {
   }
 }
 
-const { addIdentifier, deleteIdentifier, hasIdentifier, identifiersOf, trackChanges } = internals;
+const { addIdentifier, deleteIdentifier, hasIdentifier, identifiersOf, recordChanges } = internals;
 
 // Native set methods (e.g. `difference`) read values from the native internal slots of `this`, which is empty.
 // Run them against identifiers instead, so values are compared by "@id" rather than by identity.
@@ -213,4 +233,4 @@ for (const name of SET_METHOD_NAMES) {
     });
 }
 
-export { addIdentifier, deleteIdentifier, hasIdentifier, identifiersOf, PartSet, trackChanges, type PartSetChanges };
+export { addIdentifier, deleteIdentifier, hasIdentifier, identifiersOf, PartSet, recordChanges, type PartSetChanges };

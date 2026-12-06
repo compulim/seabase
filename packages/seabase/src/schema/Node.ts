@@ -48,10 +48,18 @@ const nodeCoreEntriesSchema = {
   /** Aliasing identifier, can be changed. */
   identifier: optional(pipe(set(nodeIdentifierSchema), minSize(1))),
 
-  /** "@id" of nodes owned by this node (list of children), automatically inversed with "isPartOf". */
+  /**
+   * "@id" of nodes owned by this node (list of children), automatically inversed with "isPartOf".
+   *
+   * Note: use `toJSON()` to get a JSON-LD compatible value.
+   */
   hasPart: optional(nodeIdentifierSetSchema),
 
-  /** "@id" of nodes owning this node (list of parent), automatically inversed with "hasPart". */
+  /**
+   * "@id" of nodes owning this node (list of parent), automatically inversed with "hasPart".
+   *
+   * Note: use `toJSON()` to get a JSON-LD compatible value.
+   */
   isPartOf: optional(nodeIdentifierSetSchema),
 
   /**

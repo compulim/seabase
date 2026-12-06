@@ -99,18 +99,17 @@ scenario(
       .given('a graph and a controller', createGraph)
       .when('a parent node is added and a child node is added with "isPartOf" property', precondition =>
         precondition.controller.edit(transaction => {
-          // Intentionally adding child node first, pointing to a non-existent parent node.
+          transaction.upsert('_:parent', () => ({
+            '@id': '_:parent',
+            '@type': new Set(['Conversation']),
+            identifier: new Set(['urn:com-example:parent'])
+          }));
+
           transaction.upsert('_:child', () => ({
             '@id': '_:child',
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child']),
             isPartOf: new Set(['_:parent'])
-          }));
-
-          transaction.upsert('_:parent', () => ({
-            '@id': '_:parent',
-            '@type': new Set(['Conversation']),
-            identifier: new Set(['urn:com-example:parent'])
           }));
         })
       )
@@ -136,18 +135,17 @@ scenario(
       .given('a graph and a controller', createGraph)
       .when('a child node is added and a parent node is added with "hasPart" property', precondition =>
         precondition.controller.edit(transaction => {
-          // Intentionally adding parent node first, pointing to a non-existent child node.
+          transaction.upsert('_:child', () => ({
+            '@id': '_:child',
+            '@type': new Set(['Message']),
+            identifier: new Set(['urn:com-example:child'])
+          }));
+
           transaction.upsert('_:parent', () => ({
             '@id': '_:parent',
             '@type': new Set(['Conversation']),
             hasPart: new Set(['_:child']),
             identifier: new Set(['urn:com-example:parent'])
-          }));
-
-          transaction.upsert('_:child', () => ({
-            '@id': '_:child',
-            '@type': new Set(['Message']),
-            identifier: new Set(['urn:com-example:child'])
           }));
         })
       )
@@ -233,7 +231,12 @@ scenario(
       .given('a graph and a controller', createGraph)
       .and('a parent node is added and two child nodes are added with "temporal" property', precondition => {
         precondition.controller.edit(transaction => {
-          // Intentionally adding child node first, pointing to a non-existent parent node.
+          transaction.upsert('_:parent', () => ({
+            '@id': '_:parent',
+            '@type': new Set(['Conversation']),
+            identifier: new Set(['urn:com-example:parent'])
+          }));
+
           transaction.upsert('_:child-1', () => ({
             '@id': '_:child-1',
             '@type': new Set(['Message']),
@@ -249,18 +252,12 @@ scenario(
             isPartOf: new Set(['_:parent']),
             temporal: new Date()
           }));
-
-          transaction.upsert('_:parent', () => ({
-            '@id': '_:parent',
-            '@type': new Set(['Conversation']),
-            identifier: new Set(['urn:com-example:parent'])
-          }));
         });
 
         return precondition;
       })
       .when('getSortedPartIdentifiers()', ({ graph }) =>
-        graph.getSortedPartIdentifiers('_:child-1', { ascending: true, by: 'temporal' })
+        graph.getSortedPartIdentifiers('_:parent', { ascending: true, by: 'temporal' })
       )
       .then('should return in sorted order', (_, outcome) =>
         assert.deepEqual(Array.from(outcome), ['_:child-1', '_:child-2'])

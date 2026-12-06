@@ -102,7 +102,7 @@ class Graph extends EventTarget {
               //               The part set would largely works like `UndoableSet`, but in additional:
               //               - It can record changes during `updater()` is being called, look at the commented out code below for API.
               //               - It store `NodeIdentifier`, instead of `NodeReference`, it's an expected deviation from JSON-LD.
-              //               - toJSON() will return `Iterable<NodeReference>` which project from NodeIdentifier by creating object on-the-fly, so it converge to JSON-LD via JSON.stringify().
+              //               - toJSON() will return `Iterable<NodeReference>` which project from NodeIdentifier by creating object on-the-fly, so it converge to JSON-LD via JSON.stringify(). However, we don't have a story for toJSON() yet, will add later.
 
               // const stopRecording = recordChanges(entry?.node.hasPart); // Start recording changes, only 1 recording session at a time or otherwise throw.
               // entry?.node.hasPart.add({ '@id': '_:m-00001' });

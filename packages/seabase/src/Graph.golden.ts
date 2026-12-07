@@ -1330,49 +1330,49 @@ scenario(
 // Note: This is the second approach to "prevent node being edited outside of upsert()".
 //       When the property is being modified outside of upsert(), the setter should throw immediately.
 
-// scenario(
-//   'editing custom property outside of edit should succeed but fail immediately',
-//   bdd => {
-//     bdd
-//       .given('a graph and a controller', createGraph)
-//       .and('a node', precondition => {
-//         precondition.controller.edit(transaction => {
-//           transaction.upsert('_:person-1', () => ({
-//             '@id': '_:person-1',
-//             '@type': new Set(['Person']),
-//             name: ['John Doe']
-//           }));
-//         });
+scenario(
+  'editing custom property outside of edit should succeed but fail immediately',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
 
-//         return precondition;
-//       })
-//       .when('query the node and modify its custom property', precondition => {
-//         let error1: any;
-//         let error2: any;
-//         const node = precondition.graph.queryByIdentifier('_:person-1');
+        return precondition;
+      })
+      .when('query the node and modify its custom property', precondition => {
+        let error1: any;
+        let error2: any;
+        const node = precondition.graph.queryByIdentifier('_:person-1');
 
-//         assert(node);
-//         assertPerson(node);
-//         assert(node.name);
+        assert(node);
+        assertPerson(node);
+        assert(node.name);
 
-//         try {
-//           node.name[0] = 'Peter Doe'; // Note: this should be UndoableArray.
-//         } catch (error) {
-//           error1 = error;
-//         }
+        try {
+          node.name[0] = 'Peter Doe'; // Note: this should be UndoableArray.
+        } catch (error) {
+          error1 = error;
+        }
 
-//         try {
-//           node.name = ['Peter Doe']; // Note: this should be Undoable.
-//         } catch (error) {
-//           error2 = error;
-//         }
+        try {
+          node.name = ['Peter Doe']; // Note: this should be Undoable.
+        } catch (error) {
+          error2 = error;
+        }
 
-//         return { error1, error2 };
-//       })
-//       .then('should throw on UndoableArray index setter', (_, outcome) =>
-//         assert.equal(outcome.error1 instanceof Error, true)
-//       )
-//       .and('should throw on Undoable setter', (_, outcome) => assert.equal(outcome.error2 instanceof Error, true));
-//   },
-//   NodeTest
-// );
+        return { error1, error2 };
+      })
+      .then('should throw on UndoableArray index setter', (_, outcome) =>
+        assert.equal(outcome.error1 instanceof Error, true)
+      )
+      .and('should throw on Undoable setter', (_, outcome) => assert.equal(outcome.error2 instanceof Error, true));
+  },
+  NodeTest
+);

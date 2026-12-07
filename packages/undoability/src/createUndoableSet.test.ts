@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createUndoableSet } from './createUndoableSet.ts';
+import { createUndoableSet, UndoableSet } from './createUndoableSet.ts';
 import * as Symbol from './symbol.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -336,23 +336,88 @@ scenario(
     bdd
       .given('two undoable sets', () => ({ set1: createUndoableSet([1]), set2: createUndoableSet([2]) }))
 
+      .when('add() of one set is called on another set', ({ set1, set2 }) => {
+        // Methods are shared on the prototype, same as `Set.prototype.add.call(otherSet)`.
+        set1.add.call(set2, 3);
+      })
+
+      .then('should add to the other set', ({ set1, set2 }) => {
+        expect(Array.from(set1)).toEqual([1]);
+        expect(Array.from(set2)).toEqual([2, 3]);
+      })
+
+      .when('restore() of one set is called on another set', ({ set1, set2 }) => set1[Symbol.restore].call(set2))
+
+      .then('should return `true`', (_, outcome) => expect(outcome).toBe(true))
+      .and('should restore the other set', ({ set1, set2 }) => {
+        expect(Array.from(set1)).toEqual([1]);
+        expect(Array.from(set2)).toEqual([2]);
+      });
+
+    bdd
+      .given('an undoable set and a Set', () => ({ plainSet: new Set([1]), set: createUndoableSet([1]) }))
+
       .when(
-        'add() of one set is called on another set',
-        ({ set1, set2 }) =>
+        'add() of the undoable set is called on the Set',
+        ({ plainSet, set }) =>
           () =>
-            set1.add.call(set2, 3)
+            set.add.call(plainSet, 2)
       )
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should not modify the Set', ({ plainSet }) => expect(Array.from(plainSet)).toEqual([1]))
 
       .when(
-        'checkpoint() of one set is called on another set',
-        ({ set1, set2 }) =>
+        'checkpoint() of the undoable set is called on the Set',
+        ({ plainSet, set }) =>
           () =>
-            set1[Symbol.checkpoint].call(set2)
+            set[Symbol.checkpoint].call(plainSet)
       )
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
+
+    bdd
+      .given('a subclass of undoable set', () => {
+        class LoggingSet<T> extends UndoableSet<T> {
+          readonly log: unknown[] = [];
+
+          override add(value: T): this {
+            this.log.push(value);
+
+            return super.add(value);
+          }
+        }
+
+        return { set: new LoggingSet([1]) };
+      })
+
+      .when('a value is added and then restored', ({ set }) => {
+        set.add(2);
+
+        return set[Symbol.restore]();
+      })
+
+      .then('should call the override', ({ set }) => expect(set.log).toEqual([2]))
+      .and('should restore', ({ set }, outcome) => {
+        expect(outcome).toBe(true);
+        expect(Array.from(set)).toEqual([1]);
+      })
+      .and('should be an instance of UndoableSet', ({ set }) => expect(set).toBeInstanceOf(UndoableSet))
+      .and('should not be prevented from extensions by UndoableSet', ({ set }) =>
+        expect(Object.isExtensible(set)).toBe(true)
+      );
+
+    bdd
+      .given('an unmodified undoable set', () => createUndoableSet([1, 2]))
+
+      .when('checkpoint() and restore() are called', set => [set[Symbol.checkpoint](), set[Symbol.restore]()])
+
+      .then('should return `false`', (_, outcome) => expect(outcome).toEqual([false, false]))
+
+      .when('the same value is added and a missing value is deleted', set => [set.add(1) === set, set.delete(3)])
+
+      .then('should return as Set', (_, outcome) => expect(outcome).toEqual([true, false]))
+      .and('restore() should return `false`', set => expect(set[Symbol.restore]()).toBe(false));
   },
   facility
 );

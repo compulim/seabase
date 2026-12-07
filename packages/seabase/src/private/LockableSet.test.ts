@@ -1,9 +1,18 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { checkpoint, create, restore } from './LockableSet.ts';
+import { Symbol as UndoableSymbol, UndoableSet } from '@compulim/undoability';
+import { createLockableSet, type LockableSet } from './LockableSet.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
+
+function checkpoint(set: LockableSet<unknown>): boolean {
+  return set[UndoableSymbol.checkpoint]();
+}
+
+function restore(set: LockableSet<unknown>): boolean {
+  return set[UndoableSymbol.restore]();
+}
 
 function captureError(fn: () => void): unknown {
   try {
@@ -17,7 +26,7 @@ function captureError(fn: () => void): unknown {
 
 function createSet() {
   const state = { writable: true };
-  const set = create(
+  const set = createLockableSet(
     {
       assertWritable: () => {
         if (!state.writable) {
@@ -110,6 +119,32 @@ scenario(
       .and('should not restore', ({ set }) => {
         expect(restore(set)).toBe(false);
         expect(set.size).toBe(0);
+      });
+  },
+  facility
+);
+
+scenario(
+  'LockableSet is an UndoableSet',
+  bdd => {
+    bdd
+      .given('a set', () => createSet())
+
+      .when('inspected', () => {})
+
+      .then('should be an instance of UndoableSet and Set', ({ set }) => {
+        expect(set).toBeInstanceOf(UndoableSet);
+        expect(set).toBeInstanceOf(Set);
+      })
+      .and('should have no own properties', ({ set }) => expect(Reflect.ownKeys(set)).toEqual([]))
+      .and('should not be extensible', ({ set }) => expect(Object.isExtensible(set)).toBe(false))
+      .and('should have a frozen prototype', ({ set }) =>
+        expect(Object.isFrozen(Object.getPrototypeOf(set))).toBe(true)
+      )
+      .and('should not be constructible via constructor', ({ set }) => {
+        const Constructor = set.constructor as new () => unknown;
+
+        expect(() => new Constructor()).toThrow(TypeError);
       });
   },
   facility

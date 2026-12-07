@@ -16,12 +16,7 @@ import {
   type NodeIdentifierSetChanges
 } from './NodeIdentifierSet.ts';
 import { EMPTY_SET } from './noOp.ts';
-import {
-  checkpoint as checkpointLockableSet,
-  create as createLockableSet,
-  restore as restoreLockableSet,
-  type LockableSet
-} from './private/LockableSet.ts';
+import { createLockableSet, type LockableSet } from './private/LockableSet.ts';
 import { replaceArrayValues } from './private/replaceValues.ts';
 import { SetSlot } from './private/SetSlot.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -111,6 +106,14 @@ function validateCustomPropertyValue(value: unknown): CustomPropertyValue {
 }
 
 /** Custom properties are any string keys other than standard properties and members of `Node`. */
+function checkpointUndoableSet(set: LockableSet<unknown>): boolean {
+  return set[UndoableSymbol.checkpoint]();
+}
+
+function restoreUndoableSet(set: LockableSet<unknown>): boolean {
+  return set[UndoableSymbol.restore]();
+}
+
 function isCustomKey(key: string | symbol): key is string {
   return typeof key === 'string' && key !== '@context' && !(key in Node.prototype);
 }
@@ -518,16 +521,16 @@ class Node extends ProxyBase {
     readonly isPartOf: SetSlot<NodeIdentifierSet>;
   } = Object.freeze({
     '@type': new SetSlot({
-      checkpoint: checkpointLockableSet,
+      checkpoint: checkpointUndoableSet,
       create: () =>
         createLockableSet({ assertWritable: () => this.#assertUnlocked(), validate: validateType }, ['Thing']),
       isLocked: () => this.#isLocked,
       name: '@type',
       required: true,
-      restore: restoreLockableSet
+      restore: restoreUndoableSet
     }),
     identifier: new SetSlot({
-      checkpoint: checkpointLockableSet,
+      checkpoint: checkpointUndoableSet,
       create: () =>
         createLockableSet({
           assertWritable: () => this.#assertUnlocked(),
@@ -543,7 +546,7 @@ class Node extends ProxyBase {
         }),
       isLocked: () => this.#isLocked,
       name: 'identifier',
-      restore: restoreLockableSet
+      restore: restoreUndoableSet
     }),
     hasPart: this.#createPartSlot('hasPart'),
     isPartOf: this.#createPartSlot('isPartOf')

@@ -3,7 +3,7 @@ import { Symbol as UndoableSymbol } from '@compulim/undoability';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { addPart, assertValid, lock, Node, unlock } from './Node.ts';
-import { checkpoint as checkpointLockableSet, type LockableSet } from './private/LockableSet.ts';
+import type { LockableSet } from './private/LockableSet.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
 
@@ -110,7 +110,7 @@ scenario(
       .when('set to a Set with same values in different order', node => {
         node['@type'] = new Set(['Person', 'Thing']);
 
-        return checkpointLockableSet(node['@type'] as LockableSet<string>);
+        return (node['@type'] as LockableSet<string>)[UndoableSymbol.checkpoint]();
       })
 
       .then('should not modify the set', (_, changed) => expect(changed).toBe(false))
@@ -119,7 +119,7 @@ scenario(
       .when('set to a Set with some values replaced', node => {
         node['@type'] = new Set(['Person', 'Employee']);
 
-        return checkpointLockableSet(node['@type'] as LockableSet<string>);
+        return (node['@type'] as LockableSet<string>)[UndoableSymbol.checkpoint]();
       })
 
       .then('should modify the set', (_, changed) => expect(changed).toBe(true))

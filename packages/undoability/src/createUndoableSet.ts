@@ -2,12 +2,6 @@
 // eslint-disable-next-line import/no-namespace
 import * as Symbol from './symbol.ts';
 
-/** Undoable version of the `Set`, read-writeable, use `[Symbol.checkpoint]()` or `[Symbol.restore]()` to save or discard changes. */
-type UndoableSet<T> = Set<T> & {
-  readonly [Symbol.checkpoint]: () => boolean;
-  readonly [Symbol.restore]: () => boolean;
-};
-
 type UndoableSetState<T> = {
   /** Checkpointed values which were deleted and then re-added since the last checkpoint or restore, they enumerate last. */
   readonly moved: Set<T>;
@@ -28,11 +22,8 @@ const DELETED = globalThis.Symbol('DELETED');
 // Original methods are used to modify the internal slot of the dirty set, bypassing the overrides.
 const { add: setAdd, clear: setClear, delete: setDelete, has: setHas } = Set.prototype;
 
+/** The value must not be in the dirty set. */
 function addValue<T>({ moved, overlay, set, target }: UndoableSetState<T>, value: T): void {
-  if (setHas.call(set, value)) {
-    return;
-  }
-
   setAdd.call(set, value);
 
   if (overlay.get(value) === DELETED) {
@@ -124,73 +115,89 @@ function checkpointUndoableSet<T>(state: UndoableSetState<T>): boolean {
 }
 
 /**
- * Creates an undoable `Set`, values of `initial` will become the checkpointed values.
+ * Undoable version of the `Set`, read-writeable, use `[Symbol.checkpoint]()` or `[Symbol.restore]()` to save or discard
+ * changes. Values of `initial` will become the checkpointed values.
  *
  * - The undoable set is a genuine `Set` instance, all `Set` members (e.g. `has()`, `size`, iterators, `union()`) work
  *   on the dirty values.
  * - Changes made via `add()`, `delete()`, and `clear()` are dirty until `[Symbol.checkpoint]()` or `[Symbol.restore]()`
  *   is called.
+ * - Bookkeeping is allocated on the first change, an unmodified set costs the same as a `Set`.
  * - No properties can be added and the prototype cannot be changed, only `Set` members and the operations are allowed.
- * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]`, they are not own properties of the set.
- * - State is kept in closures of each set, not in a module-level store, so multiple copies of this package can work on
- *   sets created by each other.
+ *   Subclasses should call `Object.preventExtensions(this)` at the end of their constructor.
+ * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]` on the shared frozen prototype.
+ * - State is kept in private fields of each set, not in a module-level store, so multiple copies of this package can
+ *   work on sets created by each other.
  * - Calling `Set.prototype.add/delete/clear` directly on the undoable set bypasses change tracking and is not supported.
  */
-function createUndoableSet<T>(initial?: Iterable<T> | null | undefined): UndoableSet<T> {
-  const target = new Set<T>(initial);
-  const set = new Set<T>(target);
-  const state: UndoableSetState<T> = { moved: new Set<T>(), overlay: new Map(), set, target };
+class UndoableSet<T> extends Set<T> {
+  constructor(initial?: Iterable<T> | null | undefined) {
+    // `Set` constructor calls `this.add()`, populate after super() so initial values are checkpointed values.
+    super();
 
-  function assertReceiver(receiver: unknown): void {
-    if (receiver !== set) {
-      throw new TypeError('Method called on incompatible receiver.');
+    if (initial) {
+      for (const value of initial) {
+        setAdd.call(this, value);
+      }
     }
+
+    // Subclasses add their own private fields after this constructor returns, they should prevent extensions themselves.
+    new.target === UndoableSet && Object.preventExtensions(this);
   }
 
-  const methods = {
-    add(this: unknown, value: T): Set<T> {
-      assertReceiver(this);
-      addValue(state, value);
+  /** Allocated on the first change, until then, the dirty values are the checkpointed values. */
+  #state: UndoableSetState<T> | undefined;
 
-      return set;
-    },
-    clear(this: unknown): void {
-      assertReceiver(this);
-      clearValues(state);
-    },
-    delete(this: unknown, value: T): boolean {
-      assertReceiver(this);
-
-      return deleteValue(state, value);
-    },
-    [Symbol.checkpoint](this: unknown): boolean {
-      assertReceiver(this);
-
-      return checkpointUndoableSet(state);
-    },
-    [Symbol.restore](this: unknown): boolean {
-      assertReceiver(this);
-
-      return restoreUndoableSet(state);
-    }
-  };
-
-  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(methods);
-
-  for (const key of Reflect.ownKeys(descriptors)) {
-    // Same as `Set.prototype`, methods are not enumerable.
-    (descriptors[key] as PropertyDescriptor).enumerable = false;
+  static {
+    // Same as `Set.prototype`, methods are not enumerable. No methods can be overwritten.
+    Object.freeze(this.prototype);
   }
 
-  // Overrides are placed on a per-set frozen prototype, so the set itself has no own properties.
-  const prototype = Object.freeze(Object.create(Set.prototype, descriptors));
+  #getOrCreateState(): UndoableSetState<T> {
+    // No changes are pending before the state is created, the dirty values are the checkpointed values.
+    return (this.#state ??= { moved: new Set(), overlay: new Map(), set: this, target: new Set(this) });
+  }
 
-  Object.setPrototypeOf(set, prototype);
+  override add(value: T): this {
+    // Accessing the private field throws TypeError if the receiver is not an undoable set.
+    this.#state;
 
-  // No properties can be added, and the prototype cannot be changed.
-  Object.preventExtensions(set);
+    setHas.call(this, value) || addValue(this.#getOrCreateState(), value);
 
-  return set as UndoableSet<T>;
+    return this;
+  }
+
+  override clear(): void {
+    this.#state;
+
+    // An empty dirty set means all checkpointed values are already deleted.
+    this.size && clearValues(this.#getOrCreateState());
+  }
+
+  override delete(value: T): boolean {
+    this.#state;
+
+    return setHas.call(this, value) && deleteValue(this.#getOrCreateState(), value);
+  }
+
+  /** Saves changes made since the last checkpoint or restore, returns `true` if there were changes, otherwise, `false`. */
+  [Symbol.checkpoint](): boolean {
+    const state = this.#state;
+
+    return !!state && checkpointUndoableSet(state);
+  }
+
+  /** Discards changes made since the last checkpoint or restore, returns `true` if there were changes, otherwise, `false`. */
+  [Symbol.restore](): boolean {
+    const state = this.#state;
+
+    return !!state && restoreUndoableSet(state);
+  }
 }
 
-export { createUndoableSet, type UndoableSet };
+/** Creates an undoable `Set`, values of `initial` will become the checkpointed values. Same as `new UndoableSet(initial)`. */
+function createUndoableSet<T>(initial?: Iterable<T> | null | undefined): UndoableSet<T> {
+  return new UndoableSet(initial);
+}
+
+export { createUndoableSet, UndoableSet };

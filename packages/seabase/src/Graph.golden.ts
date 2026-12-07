@@ -613,7 +613,7 @@ scenario(
               assert(node);
               assertPerson(node);
 
-              (node as { '@id': string })['@id'] = '_:person-2'; // Conflict;
+              (node as { '@id': string })['@id'] = '_:person-2'; // Conflict, @id is getter-only.
               node.name = ['Peter Doe'];
 
               return node;

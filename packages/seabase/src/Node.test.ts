@@ -407,3 +407,43 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'A failed bulk edit',
+  bdd => {
+    bdd
+      .given('an unlocked node with "@type" of "Thing" and "Person"', () => {
+        const node = createUnlockedNode();
+
+        node['@type'] = new Set(['Thing', 'Person']);
+
+        return node;
+      })
+
+      .when('a setter throws midway and the error is caught', node => {
+        const error = captureError(() => ((node as { '@type': unknown })['@type'] = ['Employee', '']));
+
+        lock(node);
+
+        return { error, validationError: captureError(() => assertValid(node)) };
+      })
+
+      .then('should throw from the setter', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+      .and('should be partially modified', node => expect(Array.from(node['@type'])).toEqual(['Employee']))
+      .and('should fail validation with the error as cause', (_, { error, validationError }) => {
+        expect(validationError).toBeInstanceOf(Error);
+        expect((validationError as Error).cause).toBe(error);
+      })
+
+      .when('unlocked again', node => {
+        unlock(node);
+        node['@type'] = new Set(['Person']);
+        lock(node);
+
+        return captureError(() => assertValid(node));
+      })
+
+      .then('should pass validation', (_, error) => expect(error).toBeUndefined());
+  },
+  facility
+);

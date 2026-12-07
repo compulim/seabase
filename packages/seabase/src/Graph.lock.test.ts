@@ -175,12 +175,42 @@ scenario(
       )
 
       .when('a node is inserted', ({ controller, graph }) => {
-        controller.edit(transaction => transaction.upsert('_:c', () => ({ '@id': '_:c', '@type': new Set(['Thing']) })));
+        controller.edit(transaction =>
+          transaction.upsert('_:c', () => ({ '@id': '_:c', '@type': new Set(['Thing']) }))
+        );
 
         return graph.queryByIdentifier('_:c')!;
       })
 
       .then('should be locked', (_, node) => tryModify(node).forEach(error => expect(error).toBeInstanceOf(Error)));
+  },
+  facility
+);
+
+scenario(
+  'updater catching a failed bulk edit',
+  bdd => {
+    bdd
+      .given('a graph with 2 nodes', createGraph)
+
+      .when('the updater catches an error thrown by a setter and returns the node', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:a', node => {
+              try {
+                node!['name'] = ['AA', {}];
+              } catch {
+                // Intentionally ignored, the node is partially modified.
+              }
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should roll back', ({ graph }) => expect(graph.queryByIdentifier('_:a')!['name']).toEqual(['A']));
   },
   facility
 );

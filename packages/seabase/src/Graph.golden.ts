@@ -1172,6 +1172,48 @@ scenario(
   NodeTest
 );
 
+scenario(
+  'delete node, conflict, should rollback',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is deleted and an exception happen inside edit()', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.delete('_:person-1');
+
+            throw new Error('Artificial error');
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
+      .and('should rollback the deletion', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
 // Note: Today, '@type' and custom property can be edited at anytime, inside/outside of `upsert()`.
 //       But `NodeIdentifierSet` use a different paradigm and cannot be edited outside of `upsert()`.
 

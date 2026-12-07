@@ -30,8 +30,15 @@ type NodeIdentifierSetInternals = {
   addIdentifier(set: NodeIdentifierSet, identifier: NodeIdentifier): boolean;
   /** Saves changes made since the last checkpoint or restore. */
   checkpoint(set: NodeIdentifierSet): void;
-  /** Creates a trusted set, identifiers must be validated. Initial identifiers are not considered as changes. */
-  create(identifiers?: Iterable<NodeIdentifier> | undefined): NodeIdentifierSet;
+  /**
+   * Creates a trusted set, identifiers must be validated. Initial identifiers are not considered as changes.
+   *
+   * @param assertAddable Called with the identifier before userland adds it, throws to reject the identifier.
+   */
+  create(
+    identifiers?: Iterable<NodeIdentifier> | undefined,
+    assertAddable?: ((identifier: NodeIdentifier) => void) | undefined
+  ): NodeIdentifierSet;
   /** Deletes an identifier without permission check, returns `true` if it was deleted. */
   deleteIdentifier(set: NodeIdentifierSet, identifier: NodeIdentifier): boolean;
   /** Returns `true` if the value is a trusted set. */
@@ -57,17 +64,24 @@ const internals = {} as NodeIdentifierSetInternals;
  * - Userland should treat it as a `Set<NodeIdentifier>`, values are stored in the native internal slot
  * - All identifiers in the set are validated
  * - Userland can only modify the set inside an updater of the node owning the set, `add()` validates the argument
+ * - Graph-internal `addIdentifier()` bypasses validation, including the `assertAddable` passed to `create()`
  * - Changes are journaled lazily (no allocation until the first change), checkpoint is O(1), restore is O(changes)
  * - Calling `Set.prototype.add/delete/clear` directly on the set bypasses change tracking and is not supported
  */
 class NodeIdentifierSet extends Set<NodeIdentifier> {
-  constructor(token: typeof CONSTRUCT_TOKEN, identifiers?: Iterable<NodeIdentifier> | undefined) {
+  constructor(
+    token: typeof CONSTRUCT_TOKEN,
+    identifiers?: Iterable<NodeIdentifier> | undefined,
+    assertAddable?: ((identifier: NodeIdentifier) => void) | undefined
+  ) {
     // `Set` constructor calls `this.add()`, populate after super() to skip validation and journaling.
     super();
 
     if (token !== CONSTRUCT_TOKEN) {
       throw new TypeError('Illegal constructor');
     }
+
+    this.#assertAddable = assertAddable;
 
     if (identifiers) {
       for (const identifier of identifiers) {
@@ -76,6 +90,7 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
     }
   }
 
+  #assertAddable: ((identifier: NodeIdentifier) => void) | undefined;
   /** Net changes since the last checkpoint or restore, `undefined` if there are none. */
   #journal: Map<NodeIdentifier, typeof ADDED | typeof DELETED> | undefined;
   /** Token of the current recording session, `undefined` if not recording. */
@@ -88,7 +103,8 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
     internals.checkpoint = set => {
       set.#journal = undefined;
     };
-    internals.create = identifiers => new NodeIdentifierSet(CONSTRUCT_TOKEN, identifiers);
+    internals.create = (identifiers, assertAddable) =>
+      new NodeIdentifierSet(CONSTRUCT_TOKEN, identifiers, assertAddable);
     internals.deleteIdentifier = (set, identifier) => set.#delete(identifier);
     internals.isNodeIdentifierSet = (value): value is NodeIdentifierSet =>
       typeof value === 'object' && value !== null && #journal in value;
@@ -175,6 +191,8 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
     if (!is(nodeIdentifierSchema, value)) {
       throw new TypeError('Value must be a node identifier');
     }
+
+    this.#assertAddable?.(value);
 
     this.#add(value) && this.#recordAdd(value);
 

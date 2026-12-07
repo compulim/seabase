@@ -210,3 +210,36 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'NodeIdentifierSet with assertAddable',
+  bdd => {
+    bdd
+      .given('a set rejecting "_:self" being recorded', () => {
+        const set = create(undefined, identifier => {
+          if (identifier === '_:self') {
+            throw new Error('Rejected');
+          }
+        });
+
+        return { set, stopRecording: recordChanges(set) };
+      })
+
+      .when('a rejected identifier is added', ({ set }) => captureError(() => set.add('_:self')))
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Rejected'))
+      .and('should not add', ({ set }) => expect(set.size).toBe(0))
+
+      .when('an accepted identifier is added', ({ set }) => set.add('_:a'))
+
+      .then('should add', ({ set }) => expect(Array.from(set)).toEqual(['_:a']))
+
+      .when('a rejected identifier is added by the graph', ({ set }) => addIdentifier(set, '_:self'))
+
+      .then('should bypass assertAddable', ({ set }) => expect(set.has('_:self')).toBe(true))
+      .and('should only record userland changes', ({ stopRecording }) =>
+        expect(Array.from(stopRecording().added)).toEqual(['_:a'])
+      );
+  },
+  facility
+);

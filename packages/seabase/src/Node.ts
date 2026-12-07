@@ -42,7 +42,11 @@ type NodeChanges = {
 type NodeInternals = {
   /** Adds an identifier to "hasPart" or "isPartOf" without permission check, returns `true` if it was added. */
   addPart(node: Node, key: PartKey, partId: NodeIdentifier): boolean;
-  /** Throws if constraints across properties are not met, e.g. "@type" must not be empty. */
+  /**
+   * Throws if constraints which cannot be checked on write are not met, e.g. "@type" must not be empty.
+   *
+   * "hasPart"/"isPartOf" must not contain "@id" or "identifier" of the node, this is checked on write instead.
+   */
   assertValid(node: Node): void;
   /** Deletes an identifier from "hasPart" or "isPartOf" without permission check, returns `true` if it was deleted. */
   deletePart(node: Node, key: PartKey, partId: NodeIdentifier): boolean;
@@ -209,7 +213,8 @@ class ProxyBase {
  * - "@id", required, set at constructor, permanent
  * - "@type", required, `Set<string>` with at least 1 value, defaults to "Thing"
  * - "identifier", optional, `Set<NodeIdentifier>`, must not contain "@id"
- * - "hasPart"/"isPartOf", optional, `Set<NodeIdentifier>`, journaled for auto-inversing by the graph
+ * - "hasPart"/"isPartOf", optional, `Set<NodeIdentifier>`, journaled for auto-inversing by the graph, must not contain
+ *   "@id" or "identifier", checked on write, e.g. to move a value from "hasPart" to "identifier", delete it first
  * - "temporal", optional, frozen `Date`
  *
  * Other string keys are custom properties, their values must be arrays of primitives.
@@ -382,16 +387,6 @@ class Node extends ProxyBase {
     } else if (!this.#atType.size) {
       throw new Error('"@type" must have at least 1 value');
     }
-
-    const identifier = this.#identifier;
-
-    for (const key of PART_KEYS) {
-      const set = this.#parts[key];
-
-      if (set?.size && (set.has(this.#atId) || identifier?.values().some(identifier => set.has(identifier)))) {
-        throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
-      }
-    }
   }
 
   #hasOwnProperty(key: string | symbol): boolean {
@@ -554,6 +549,8 @@ class Node extends ProxyBase {
 
         if (identifier === this.#atId) {
           throw new Error('Value of "@id" must not appear in the "identifier" property');
+        } else if (this.#parts.hasPart?.has(identifier) || this.#parts.isPartOf?.has(identifier)) {
+          throw new Error('Value of "hasPart" or "isPartOf" must not appear in the "identifier" property');
         }
 
         return identifier;
@@ -565,7 +562,11 @@ class Node extends ProxyBase {
     let set = this.#parts[key];
 
     if (!set) {
-      set = this.#parts[key] = createNodeIdentifierSet();
+      set = this.#parts[key] = createNodeIdentifierSet(undefined, identifier => {
+        if (identifier === this.#atId || this.#identifier?.has(identifier)) {
+          throw new Error(`"${key}" property must not contain "@id" or "identifier" of this node`);
+        }
+      });
 
       // Created by userland while unlocked, changes must be recorded. Created by graph (addPart) while locked.
       this.#isLocked || this.#startRecordingPart(key, set);

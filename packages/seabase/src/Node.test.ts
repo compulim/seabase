@@ -266,6 +266,59 @@ scenario(
 );
 
 scenario(
+  '"hasPart"/"isPartOf" referencing the node itself',
+  bdd => {
+    bdd
+      .given('an unlocked node with an identifier', () => {
+        const node = createUnlockedNode();
+
+        node.identifier = new Set(['urn:example:alias']);
+
+        return node;
+      })
+
+      .when('"@id" is added to "hasPart"', node => captureError(() => node.hasPart?.add('_:node')))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not modify', node => expect(node.hasPart?.size).toBe(0))
+
+      .when('"identifier" is added to "isPartOf"', node => captureError(() => node.isPartOf?.add('urn:example:alias')))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not modify', node => expect(node.isPartOf?.size).toBe(0))
+
+      .when('"hasPart" is set to include "@id"', node =>
+        captureError(() => (node.hasPart = new Set(['_:other', '_:node'])))
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not add "@id"', node => expect(node.hasPart?.has('_:node')).toBe(false))
+
+      .when('a value of "hasPart" is added to "identifier"', node => {
+        node.hasPart?.add('_:part');
+
+        return captureError(() => node.identifier?.add('_:part'));
+      })
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not modify "identifier"', node =>
+        expect(Array.from(node.identifier ?? [])).toEqual(['urn:example:alias'])
+      )
+
+      .when('the value is deleted from "hasPart" first, then added to "identifier"', node => {
+        node.hasPart?.delete('_:part');
+        node.identifier?.add('_:part');
+      })
+
+      .then('should move the value', node => {
+        expect(node.hasPart?.has('_:part')).toBe(false);
+        expect(node.identifier?.has('_:part')).toBe(true);
+      });
+  },
+  facility
+);
+
+scenario(
   'Replacing "hasPart"',
   bdd => {
     bdd

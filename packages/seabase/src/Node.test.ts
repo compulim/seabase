@@ -31,6 +31,15 @@ function edit<T>(node: Node, fn: () => T): EditResult<T> {
   }
 }
 
+/** Calls `update()`, then restores the node to its last checkpoint. */
+function editAndRestore<T>(node: Node, fn: () => T): EditResult<T> {
+  const result = edit(node, fn);
+
+  node[UndoableSymbol.restore]();
+
+  return result;
+}
+
 scenario(
   'A new node',
   bdd => {
@@ -552,6 +561,68 @@ scenario(
 
       .then('should throw', (_, { error }) => expect(error).toBeInstanceOf(Error))
       .and('should be locked', node => expect(() => (node['@type'] = new Set(['Thing']))).toThrow());
+  },
+  facility
+);
+
+scenario(
+  'Custom properties with holes',
+  bdd => {
+    bdd
+      .given('a node with a custom property', () => {
+        const node = new Node('_:node');
+
+        update(node, () => (node['name'] = ['John', 'Doe']));
+        node[UndoableSymbol.checkpoint]();
+
+        return node;
+      })
+
+      .when('an element is deleted', node => editAndRestore(node, () => delete (node['name'] as string[])[0]))
+
+      .then('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+
+      .when('"length" is increased', node => editAndRestore(node, () => ((node['name'] as string[]).length = 5)))
+
+      .then('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+
+      .when('an element is set beyond the end', node =>
+        editAndRestore(node, () => ((node['name'] as string[])[5] = 'X'))
+      )
+
+      .then('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+
+      .when('an accessor is defined', node =>
+        edit(node, () =>
+          captureError(() => Object.defineProperty(node['name'], 0, { configurable: true, get: () => 'X' }))
+        )
+      )
+
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
+
+      .when('a hole is made and then filled', node =>
+        edit(node, () => {
+          const name = node['name'] as string[];
+
+          name.length = 3;
+          name[2] = 'Smith';
+        })
+      )
+
+      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined())
+
+      .when('spliced', node => edit(node, () => (node['name'] as string[]).splice(1, 1)))
+
+      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined())
+
+      .when('a hole is made and then the property is deleted', node =>
+        edit(node, () => {
+          (node['name'] as string[]).length = 10;
+          delete node['name'];
+        })
+      )
+
+      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined());
   },
   facility
 );

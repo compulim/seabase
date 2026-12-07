@@ -816,3 +816,46 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() returning empty "hasPart"/"isPartOf"',
+  bdd => {
+    bdd
+      .given('a graph with a parent and a child', () => {
+        const precondition = createGraph();
+
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:parent', () => ({ '@id': '_:parent', '@type': new Set(['Thing']) }));
+          transaction.upsert('_:child', () => ({
+            '@id': '_:child',
+            '@type': new Set(['Thing']),
+            isPartOf: new Set(['_:parent'])
+          }));
+        });
+
+        return precondition;
+      })
+
+      .when('the parent is replaced with an empty "hasPart" and an empty "isPartOf"', ({ controller }) => {
+        const result = { hasPart: new Set<string>(), isPartOf: new Set<string>() };
+
+        controller.edit(transaction =>
+          transaction.upsert('_:parent', node => Object.assign(result, { ...node, ...result }) as unknown as Node)
+        );
+
+        return result;
+      })
+
+      .then('should remove "hasPart" from the parent', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:parent')).not.toHaveProperty('hasPart')
+      )
+      .and('should remove "isPartOf" from the child', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:child')).not.toHaveProperty('isPartOf')
+      )
+      .and('should not modify the returned object', (_, result) => {
+        expect(result).toHaveProperty('hasPart');
+        expect(result).toHaveProperty('isPartOf');
+      });
+  },
+  facility
+);

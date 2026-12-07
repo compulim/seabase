@@ -278,8 +278,13 @@ class Node extends ProxyBase {
           return this.#hasSet(key) ? this.#getSet(key) : undefined;
         },
         set(this: Node, value: unknown) {
-          // Values are replaced in-place, the set instance is never replaced.
-          this.#bulkEdit(() => replaceSetValues(this.#getOrCreateSet(key), value, key));
+          this.#bulkEdit(() => {
+            // Clearing an absent optional set is no-op, so it is not created.
+            const set = typeof value === 'undefined' && key !== '@type' ? this.#getSet(key) : this.#getOrCreateSet(key);
+
+            // Values are replaced in-place, the set instance is never replaced.
+            set && replaceSetValues(set, value, key);
+          });
         }
       };
     }
@@ -327,6 +332,7 @@ class Node extends ProxyBase {
 
     this.#isLocked = false;
     this.#bulkEditError = undefined;
+    this.#changedCustomValues = undefined;
 
     // Userland can only modify part sets while they are being recorded.
     for (const key of PART_KEYS) {
@@ -382,6 +388,23 @@ class Node extends ProxyBase {
       throw new Error('Node was partially modified by a failed bulk edit', { cause: this.#bulkEditError.error });
     } else if (!this.#atType.size) {
       throw new Error('"@type" must have at least 1 value');
+    }
+
+    const changedCustomValues = this.#changedCustomValues;
+
+    if (changedCustomValues) {
+      // Only check arrays which are still in use, arrays of deleted properties are irrelevant.
+      for (const [key, { values }] of this.#customProperties) {
+        if (changedCustomValues.has(values)) {
+          for (let index = 0; index < values.length; index++) {
+            if (!Object.hasOwn(values, index)) {
+              throw new TypeError(`Custom property "${key}" must not contain holes`);
+            }
+
+            assertCustomPropertyValue(values[index]);
+          }
+        }
+      }
     }
   }
 
@@ -460,12 +483,19 @@ class Node extends ProxyBase {
     const exposed: CustomPropertyValue[] = new Proxy(values, {
       defineProperty: (target, key, descriptor) => {
         this.#assertUnlocked();
+
+        if ('get' in descriptor || 'set' in descriptor) {
+          throw new TypeError('Cannot define accessor on a custom property');
+        }
+
         key === 'length' || !('value' in descriptor) || assertCustomPropertyValue(descriptor.value);
+        this.#markCustomValuesChanged(values);
 
         return Reflect.defineProperty(target, key, descriptor);
       },
       deleteProperty: (target, key) => {
         this.#assertUnlocked();
+        this.#markCustomValuesChanged(values);
 
         return Reflect.deleteProperty(target, key);
       },
@@ -476,6 +506,7 @@ class Node extends ProxyBase {
 
         this.#assertUnlocked();
         key === 'length' || assertCustomPropertyValue(value);
+        this.#markCustomValuesChanged(values);
 
         return Reflect.set(target, key, value);
       }
@@ -483,6 +514,18 @@ class Node extends ProxyBase {
 
     return { exposed, values };
   }
+
+  /**
+   * Array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after the updater returned.
+   *
+   * Holes could be made by deleting an element, increasing `length`, or setting an element beyond the end.
+   */
+  #markCustomValuesChanged(values: CustomPropertyValue[]): void {
+    (this.#changedCustomValues ??= new Set()).add(values);
+  }
+
+  /** Custom property arrays modified in-place while unlocked, they must be checked for holes before locking. */
+  #changedCustomValues: Set<CustomPropertyValue[]> | undefined;
 
   #setCustomProperty(key: string, value: unknown): void {
     if (typeof value === 'undefined') {

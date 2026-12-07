@@ -341,14 +341,27 @@ class Graph extends EventTarget {
       throw new TypeError('Updater must return a node');
     }
 
+    // Empty "hasPart"/"isPartOf" means absent, e.g. `{ ...node, hasPart: new Set() }` clears relationships.
+    // Copy before removing them, so the object returned by userland is not modified.
+    for (const key of PART_KEYS) {
+      const value: unknown = (result as Record<string, unknown>)[key];
+
+      if (value instanceof Set && !value.size) {
+        const { [key]: _, ...rest } = result as Record<string, unknown>;
+
+        result = rest;
+      }
+    }
+
     return parse(nodeSchema, result);
   }
 
   /** Copies all properties of the validated object into the unlocked node, properties absent in the object are removed. */
   #assignNode(node: Node, init: NodeInit): void {
     // Copy part sets before assigning, they could be our own part sets swapped by userland, e.g. `{ hasPart: node.isPartOf }`.
-    const hasPart = init.hasPart === node.hasPart ? init.hasPart : init.hasPart && new Set(init.hasPart);
-    const isPartOf = init.isPartOf === node.isPartOf ? init.isPartOf : init.isPartOf && new Set(init.isPartOf);
+    // Only read our part sets when the init has them, reading while unlocked would create absent sets.
+    const hasPart = init.hasPart && (init.hasPart === node.hasPart ? init.hasPart : new Set(init.hasPart));
+    const isPartOf = init.isPartOf && (init.isPartOf === node.isPartOf ? init.isPartOf : new Set(init.isPartOf));
 
     node['@type'] = init['@type'];
     node.identifier = init.identifier;

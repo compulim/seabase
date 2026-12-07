@@ -259,6 +259,23 @@ const scenarios: readonly Scenario[] = [
       )
   },
   {
+    // Expected O(n): every child is detached from the parent, then restored by rollback.
+    name: 'Parent clears "hasPart" in-place and roll back (expected O(n))',
+    setup: controller => () => {
+      try {
+        controller.edit(transaction => {
+          transaction.upsert('_:c-1', node => {
+            node!.hasPart!.clear();
+
+            return node!;
+          });
+
+          throw new Error('Artificial error');
+        });
+      } catch {}
+    }
+  },
+  {
     name: 'Reference a non-existent parent and roll back',
     setup: controller => () => {
       try {

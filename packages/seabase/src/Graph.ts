@@ -41,7 +41,7 @@ type TransactionState = {
   /** Nodes modified during this transaction, they will be checkpointed on success or restored on failure. */
   readonly nodesToCheckpoint: Set<Undoable<Node>>;
   /** Part sets modified during this transaction, they will be checkpointed on success or restored on failure. */
-  readonly setsToCheckpoint: Set<NodeIdentifierSet>;
+  readonly partSetsToCheckpoint: Set<NodeIdentifierSet>;
 };
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
@@ -83,7 +83,7 @@ class Graph extends EventTarget {
         const state: TransactionState = {
           affectedNodeIdentifiers: new Set(),
           nodesToCheckpoint: new Set(),
-          setsToCheckpoint: new Set()
+          partSetsToCheckpoint: new Set()
         };
 
         // A failed upsert()/delete() may have partially modified the graph, the transaction must not be committed.
@@ -150,7 +150,7 @@ class Graph extends EventTarget {
             node[UndoableSymbol.restore]();
           }
 
-          for (const partSet of state.setsToCheckpoint) {
+          for (const partSet of state.partSetsToCheckpoint) {
             restoreNodeIdentifierSet(partSet);
           }
 
@@ -167,7 +167,7 @@ class Graph extends EventTarget {
           node[UndoableSymbol.checkpoint]();
         }
 
-        for (const partSet of state.setsToCheckpoint) {
+        for (const partSet of state.partSetsToCheckpoint) {
           checkpointNodeIdentifierSet(partSet);
         }
 
@@ -221,7 +221,7 @@ class Graph extends EventTarget {
   #upsert(state: TransactionState, identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void {
     identifier = parse(nodeIdentifierSchema, identifier);
 
-    const { affectedNodeIdentifiers, nodesToCheckpoint, setsToCheckpoint } = state;
+    const { affectedNodeIdentifiers, nodesToCheckpoint, partSetsToCheckpoint } = state;
     const entry = this.#queryEntryByIdentifier(identifier);
 
     // Updater may modify the existing undoable node in-place, it must be restored if anything failed.
@@ -235,8 +235,8 @@ class Graph extends EventTarget {
 
     // Userland can only modify part sets of this node while they are being recorded, i.e. inside the updater.
     // Changes made by userland are journaled in the set, it must be restored if anything failed.
-    prevHasPart && setsToCheckpoint.add(prevHasPart);
-    prevIsPartOf && setsToCheckpoint.add(prevIsPartOf);
+    prevHasPart && partSetsToCheckpoint.add(prevHasPart);
+    prevIsPartOf && partSetsToCheckpoint.add(prevIsPartOf);
 
     const stopRecordingHasPart = prevHasPart && recordChanges(prevHasPart);
     const stopRecordingIsPartOf = prevIsPartOf && recordChanges(prevIsPartOf);
@@ -486,7 +486,7 @@ class Graph extends EventTarget {
         return;
       }
 
-      state.setsToCheckpoint.add(partSet);
+      state.partSetsToCheckpoint.add(partSet);
     } else {
       node[key] = createNodeIdentifierSet([partId]);
       state.nodesToCheckpoint.add(node);
@@ -504,7 +504,7 @@ class Graph extends EventTarget {
       return;
     }
 
-    state.setsToCheckpoint.add(partSet);
+    state.partSetsToCheckpoint.add(partSet);
 
     if (!partSet.size) {
       // The part set is dropped from the node, it will be restored on rollback via `setsToCheckpoint`.

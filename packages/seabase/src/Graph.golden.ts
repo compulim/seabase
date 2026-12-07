@@ -1103,3 +1103,70 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'failing upsert should stop subsequent edits',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('upsert twice with first failing', precondition => {
+        let secondUpsert = NodeTest.mock.fn(() => {
+          throw new Error('should not call');
+        });
+
+        let innerError1: any;
+        let innerError2: any;
+        let outerError: any;
+
+        try {
+          precondition.controller.edit(transaction => {
+            try {
+              transaction.upsert('_:person-1', node => {
+                assert(node);
+
+                node.identifier = new Set(['_:person-1']);
+
+                return node;
+              });
+            } catch (error) {
+              innerError1 = error;
+            }
+
+            try {
+              transaction.upsert('_:person-1', secondUpsert);
+            } catch (error) {
+              innerError2 = error;
+            }
+          });
+        } catch (error) {
+          outerError = error;
+        }
+
+        return { innerError1, innerError2, outerError, secondUpsert };
+      })
+      .then('should throw on first upsert()', (_, outcome) => assert.equal(outcome.innerError1 instanceof Error, true))
+      .and('should throw on second upsert() saying further operations are blocked', (_, outcome) => {
+        assert.equal(outcome.innerError2 instanceof Error, true);
+        assert.equal(
+          (outcome.innerError2 as Error).message,
+          'upsert() and delete() cannot be called after a failed upsert() or delete()'
+        );
+      })
+      .and('second updater should never been called', (_, outcome) =>
+        assert.equal(outcome.secondUpsert.mock.callCount(), 0)
+      )
+      .and('should throw on commit', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true));
+  },
+  NodeTest
+);

@@ -207,9 +207,11 @@ class Graph extends EventTarget {
 
     // Auto-inverse: parents no longer have this node as a child, and children no longer have this node as a parent.
     // The deleted node itself is not modified, it is restored with the state on rollback.
-    for (const key of PART_KEYS) {
-      for (const partId of node[key] ?? EMPTY_SET) {
-        this.#unlinkPart(state, atId, key, partId);
+    for (const partKey of PART_KEYS) {
+      if (node[partKey]) {
+        for (const partId of node[partKey]) {
+          this.#unlinkPart(state, atId, partKey, partId);
+        }
       }
     }
 

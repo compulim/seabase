@@ -29,7 +29,7 @@ function createGraphWithPerson(): { readonly controller: GraphController; readon
       '@id': '_:person',
       '@type': new Set(['Person']),
       identifier: new Set(['urn:com-example:person-1', 'urn:com-example:person-2']),
-      name: 'John Doe'
+      name: ['John Doe']
     }))
   );
 
@@ -115,7 +115,7 @@ scenario(
             '@id': '_:person',
             '@type': new Set(['Person']),
             identifier: new Set(['urn:com-example:person-1', 'urn:com-example:person-2']),
-            name: 'Jane Doe'
+            name: ['Jane Doe']
           }))
         )
       )
@@ -128,10 +128,10 @@ scenario(
         ])
       )
       .and('should replace the node', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', 'Jane Doe')
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['Jane Doe'])
       )
       .and('should be queryable by identifier', ({ graph }) =>
-        expect(graph.queryByIdentifier('urn:com-example:person-2')).toHaveProperty('name', 'Jane Doe')
+        expect(graph.queryByIdentifier('urn:com-example:person-2')).toHaveProperty('name', ['Jane Doe'])
       );
   },
   facility
@@ -471,7 +471,7 @@ scenario(
               '@id': '_:person',
               '@type': new Set(['Person']),
               identifier: new Set(['urn:com-example:person-3']),
-              name: 'Jane Doe'
+              name: ['Jane Doe']
             }));
 
             transaction.delete('_:another');
@@ -487,7 +487,7 @@ scenario(
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
       .and('should rollback the update', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', 'John Doe')
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       )
       .and('should rollback the identifier change', ({ graph }) => {
         expect(graph.queryByIdentifier('urn:com-example:person-1')).toHaveProperty('@id', '_:person');
@@ -516,7 +516,7 @@ scenario(
 
       .then('should throw the same error', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
       .and('should rollback the deletion', ({ graph }) => {
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', 'John Doe');
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe']);
         expect(graph.queryByIdentifier('urn:com-example:person-1')).toHaveProperty('@id', '_:person');
         expect(graph.queryByIdentifier('urn:com-example:person-2')).toHaveProperty('@id', '_:person');
       })
@@ -551,7 +551,7 @@ scenario(
       .when('the node is updated and then the transactor throws', ({ controller }) =>
         captureError(() =>
           controller.edit(transaction => {
-            transaction.upsert('_:person', () => ({ '@id': '_:person', '@type': new Set(['Thing']), age: 42 }));
+            transaction.upsert('_:person', () => ({ '@id': '_:person', '@type': new Set(['Thing']), age: [42] }));
 
             throw new Error('Artificial error');
           })
@@ -560,7 +560,7 @@ scenario(
 
       .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
       .and('should restore properties of the previously queried node', ({ node }) => {
-        expect(node).toHaveProperty('name', 'John Doe');
+        expect(node).toHaveProperty('name', ['John Doe']);
         expect(node).not.toHaveProperty('age');
         expect(Array.from(node?.['@type'] ?? [])).toEqual(['Person']);
       })
@@ -578,17 +578,17 @@ scenario(
       .given('a graph and a controller', createGraph)
       .and('a userland node', precondition => ({
         ...precondition,
-        userlandNode: { '@id': '_:person', '@type': new Set(['Person']), name: 'John Doe' } as const
+        userlandNode: { '@id': '_:person', '@type': new Set(['Person']), name: ['John Doe'] } as const
       }))
 
       .when('the userland node is upserted and then modified', ({ controller, userlandNode }) => {
         controller.edit(transaction => transaction.upsert('_:person', () => userlandNode));
 
-        (userlandNode as { name: string }).name = 'Jane Doe';
+        (userlandNode as { name: readonly string[] }).name = ['Jane Doe'];
       })
 
       .then('should not be affected by the modification', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', 'John Doe')
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       );
   },
   facility
@@ -629,7 +629,7 @@ scenario(
           transaction.upsert('urn:com-example:person-1', node => {
             existingNode = node;
 
-            return { ...node!, name: 'Jane Doe' };
+            return { ...node!, name: ['Jane Doe'] };
           })
         );
 
@@ -640,7 +640,7 @@ scenario(
         expect(existingNode).toHaveProperty('@id', '_:person')
       )
       .and('should update the node', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', 'Jane Doe')
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['Jane Doe'])
       );
   },
   facility
@@ -712,7 +712,7 @@ scenario(
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
       .and('should keep the existing node', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', 'John Doe')
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       )
       .and('should not add the new identifier', ({ graph }) =>
         expect(graph.queryByIdentifier('urn:com-example:person-3')).toBeUndefined()
@@ -735,7 +735,7 @@ scenario(
         captureError(() =>
           controller.edit(transaction =>
             transaction.upsert('_:person', node => {
-              (node as unknown as { name: string }).name = 'Jane Doe';
+              (node as unknown as { name: string[] }).name = ['Jane Doe'];
 
               return { ...node!, '@id': '_:another-person' };
             })
@@ -744,7 +744,7 @@ scenario(
       )
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should restore the in-place modification', ({ node }) => expect(node).toHaveProperty('name', 'John Doe'))
+      .and('should restore the in-place modification', ({ node }) => expect(node).toHaveProperty('name', ['John Doe']))
       .and('should not add a node with the new @id', ({ graph }) =>
         expect(graph.queryByIdentifier('_:another-person')).toBeUndefined()
       );

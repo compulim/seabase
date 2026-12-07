@@ -58,7 +58,7 @@ scenario(
       }))
 
       .when('parsed with "hasPart" containing its "@id"', node =>
-        safeParse(nodeSchema, { ...node, hasPart: new Set([{ '@id': '_:other' }, { '@id': '_:person' }]) })
+        safeParse(nodeSchema, { ...node, hasPart: new Set(['_:other', '_:person']) })
       )
 
       .then('should fail', (_, result) => expect(result).toHaveProperty('success', false))
@@ -69,7 +69,7 @@ scenario(
       )
 
       .when('parsed with "hasPart" containing its "identifier"', node =>
-        safeParse(nodeSchema, { ...node, hasPart: new Set([{ '@id': 'urn:com-example:person' }]) })
+        safeParse(nodeSchema, { ...node, hasPart: new Set(['urn:com-example:person']) })
       )
 
       .then('should fail', (_, result) => expect(result).toHaveProperty('success', false))
@@ -82,7 +82,7 @@ scenario(
       .when('parsed with "hasPart" containing other nodes only', node =>
         safeParse(nodeSchema, {
           ...node,
-          hasPart: new Set([{ '@id': '_:other' }, { '@id': 'urn:com-example:other' }])
+          hasPart: new Set(['_:other', 'urn:com-example:other'])
         })
       )
 
@@ -102,7 +102,7 @@ scenario(
       }))
 
       .when('parsed with "isPartOf" containing its "@id"', node =>
-        safeParse(nodeSchema, { ...node, isPartOf: new Set([{ '@id': '_:other' }, { '@id': '_:person' }]) })
+        safeParse(nodeSchema, { ...node, isPartOf: new Set(['_:other', '_:person']) })
       )
 
       .then('should fail', (_, result) => expect(result).toHaveProperty('success', false))
@@ -113,7 +113,7 @@ scenario(
       )
 
       .when('parsed with "isPartOf" containing its "identifier"', node =>
-        safeParse(nodeSchema, { ...node, isPartOf: new Set([{ '@id': 'urn:com-example:person' }]) })
+        safeParse(nodeSchema, { ...node, isPartOf: new Set(['urn:com-example:person']) })
       )
 
       .then('should fail', (_, result) => expect(result).toHaveProperty('success', false))
@@ -126,7 +126,7 @@ scenario(
       .when('parsed with "isPartOf" containing other nodes only', node =>
         safeParse(nodeSchema, {
           ...node,
-          isPartOf: new Set([{ '@id': '_:other' }, { '@id': 'urn:com-example:other' }])
+          isPartOf: new Set(['_:other', 'urn:com-example:other'])
         })
       )
 

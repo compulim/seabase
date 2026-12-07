@@ -2,7 +2,8 @@ import { scenario } from '@testduet/given-when-then';
 import { Symbol as UndoableSymbol } from '@compulim/undoability';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { addPart, assertValid, lock, Node, unlock } from './Node.ts';
+import { getOrCreatePartSet, Node, update, type NodeChanges } from './Node.ts';
+import { addIdentifier } from './NodeIdentifierSet.ts';
 import type { LockableSet } from './private/LockableSet.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -17,12 +18,17 @@ function captureError(fn: () => void): unknown {
   return undefined;
 }
 
-function createUnlockedNode(): Node {
-  const node = new Node('_:node');
+type EditResult<T> = { changes?: NodeChanges | undefined; error?: unknown; result?: T | undefined };
 
-  unlock(node);
+/** Calls `update()` and captures its result, the error thrown by `update()`, and the value returned by `fn`. */
+function edit<T>(node: Node, fn: () => T): EditResult<T> {
+  let result: T | undefined;
 
-  return node;
+  try {
+    return { changes: update(node, () => void (result = fn())), result };
+  } catch (error) {
+    return { error, result };
+  }
 }
 
 scenario(
@@ -82,17 +88,18 @@ scenario(
   'Reading optional Set properties on an unlocked node',
   bdd => {
     bdd
-      .given('an unlocked node', () => createUnlockedNode())
+      .given('a node', () => new Node('_:node'))
 
-      .when('"identifier" is modified in-place', node => node.identifier?.add('urn:example:1'))
+      .when('"identifier" is modified in-place', node => edit(node, () => node.identifier?.add('urn:example:1')))
 
       .then('should have "identifier"', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:example:1']))
 
-      .when('"identifier" is emptied and the node is locked', node => {
-        node.identifier?.clear();
-        node.hasPart; // Reading an empty Set should not make it present.
-        lock(node);
-      })
+      .when('"identifier" is emptied', node =>
+        edit(node, () => {
+          node.identifier?.clear();
+          node.hasPart; // Reading an empty Set should not make it present.
+        })
+      )
 
       .then('should not have "identifier"', node => expect(node).not.toHaveProperty('identifier'))
       .and('should not have "hasPart"', node => expect(node).not.toHaveProperty('hasPart'))
@@ -107,11 +114,13 @@ scenario(
   'Setting "@id"',
   bdd => {
     bdd
-      .given('an unlocked node', () => createUnlockedNode())
+      .given('a node', () => new Node('_:node'))
 
-      .when('"@id" is set', node => captureError(() => ((node as { '@id': string })['@id'] = '_:other')))
+      .when('"@id" is set', node =>
+        edit(node, () => captureError(() => ((node as { '@id': string })['@id'] = '_:other')))
+      )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
       .and('should not modify', node => expect(node['@id']).toBe('_:node'));
   },
   facility
@@ -121,19 +130,17 @@ scenario(
   'Replacing "@type" with a Set',
   bdd => {
     bdd
-      .given('an unlocked node with "@type" of "Thing" and "Person" checkpointed', () => {
-        const node = createUnlockedNode();
+      .given('a node with "@type" of "Thing" and "Person" checkpointed', () => {
+        const node = new Node('_:node');
 
-        node['@type'] = new Set(['Thing', 'Person']);
-        lock(node);
+        update(node, () => (node['@type'] = new Set(['Thing', 'Person'])));
         node[UndoableSymbol.checkpoint]();
-        unlock(node);
 
         return node;
       })
 
       .when('set to a Set with same values in different order', node => {
-        node['@type'] = new Set(['Person', 'Thing']);
+        update(node, () => (node['@type'] = new Set(['Person', 'Thing'])));
 
         return (node['@type'] as LockableSet<string>)[UndoableSymbol.checkpoint]();
       })
@@ -142,7 +149,7 @@ scenario(
       .and('should keep the order', node => expect(Array.from(node['@type'])).toEqual(['Thing', 'Person']))
 
       .when('set to a Set with some values replaced', node => {
-        node['@type'] = new Set(['Person', 'Employee']);
+        update(node, () => (node['@type'] = new Set(['Person', 'Employee'])));
 
         return (node['@type'] as LockableSet<string>)[UndoableSymbol.checkpoint]();
       })
@@ -159,31 +166,35 @@ scenario(
   'Replacing "@type" with other iterables',
   bdd => {
     bdd
-      .given('an unlocked node with "@type" of "Thing" and "Person"', () => {
-        const node = createUnlockedNode();
+      .given('a node with "@type" of "Thing" and "Person"', () => {
+        const node = new Node('_:node');
 
-        node['@type'] = new Set(['Thing', 'Person']);
+        update(node, () => (node['@type'] = new Set(['Thing', 'Person'])));
 
         return node;
       })
 
       .when('set to an array', node => {
-        (node as { '@type': unknown })['@type'] = ['Person', 'Employee'];
+        update(node, () => ((node as { '@type': unknown })['@type'] = ['Person', 'Employee']));
       })
 
       .then('should replace values', node => expect(Array.from(node['@type'])).toEqual(['Person', 'Employee']))
 
       .when('set to an iterator over itself', node => {
-        (node as { '@type': unknown })['@type'] = node['@type'].values();
+        update(node, () => ((node as { '@type': unknown })['@type'] = node['@type'].values()));
       })
 
       .then('should not modify', node => expect(Array.from(node['@type'])).toEqual(['Person', 'Employee']))
 
       .when('set to a generator', node => {
-        (node as { '@type': unknown })['@type'] = (function* () {
-          yield 'Employee';
-          yield 'Manager';
-        })();
+        update(
+          node,
+          () =>
+            ((node as { '@type': unknown })['@type'] = (function* () {
+              yield 'Employee';
+              yield 'Manager';
+            })())
+        );
       })
 
       .then('should replace values', node => expect(Array.from(node['@type'])).toEqual(['Employee', 'Manager']))
@@ -191,27 +202,31 @@ scenario(
       .when('set to the same set', node => {
         const set = node['@type'];
 
-        node['@type'] = set;
+        update(node, () => (node['@type'] = set));
 
         return set;
       })
 
       .then('should keep the same set', (node, set) => expect(node['@type']).toBe(set))
 
-      .when('set to a non-iterable', node => captureError(() => ((node as { '@type': unknown })['@type'] = 123)))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
-      .and('should not modify', node => expect(Array.from(node['@type'])).toEqual(['Employee', 'Manager']))
-
-      .when('set to a string', node => captureError(() => ((node as { '@type': unknown })['@type'] = 'Person')))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
-
-      .when('set to a Set with an invalid value', node =>
-        captureError(() => ((node as { '@type': unknown })['@type'] = new Set([''])))
+      .when('set to a non-iterable', node =>
+        edit(node, () => captureError(() => ((node as { '@type': unknown })['@type'] = 123)))
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError));
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
+      .and('should not modify', node => expect(Array.from(node['@type'])).toEqual(['Employee', 'Manager']))
+
+      .when('set to a string', node =>
+        edit(node, () => captureError(() => ((node as { '@type': unknown })['@type'] = 'Person')))
+      )
+
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
+
+      .when('set to a Set with an invalid value', node =>
+        edit(node, () => captureError(() => ((node as { '@type': unknown })['@type'] = new Set(['']))))
+      )
+
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError));
   },
   facility
 );
@@ -220,15 +235,12 @@ scenario(
   'Replacing "@type" with an empty Set',
   bdd => {
     bdd
-      .given('an unlocked node', () => createUnlockedNode())
+      .given('a node', () => new Node('_:node'))
 
-      .when('set to an empty Set', node => {
-        node['@type'] = new Set();
+      .when('set to an empty Set', node => edit(node, () => (node['@type'] = new Set())))
 
-        return captureError(() => assertValid(node));
-      })
-
-      .then('should fail validation', (_, error) => expect(error).toBeInstanceOf(Error));
+      .then('should fail validation', (_, { error }) => expect(error).toBeInstanceOf(Error))
+      .and('should be locked', node => expect(() => (node['@type'] = new Set(['Thing']))).toThrow());
   },
   facility
 );
@@ -237,30 +249,32 @@ scenario(
   'Replacing "identifier"',
   bdd => {
     bdd
-      .given('an unlocked node with an identifier', () => {
-        const node = createUnlockedNode();
+      .given('a node with an identifier', () => {
+        const node = new Node('_:node');
 
-        node.identifier = new Set(['urn:a', 'urn:b']);
+        update(node, () => (node.identifier = new Set(['urn:a', 'urn:b'])));
 
         return node;
       })
 
       .when('set to a Set with some values replaced', node => {
-        node.identifier = new Set(['urn:b', 'urn:c']);
+        update(node, () => (node.identifier = new Set(['urn:b', 'urn:c'])));
       })
 
       .then('should replace values', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:b', 'urn:c']))
 
-      .when('set to a Set containing "@id"', node => captureError(() => (node.identifier = new Set(['_:node']))))
+      .when('set to a Set containing "@id"', node =>
+        edit(node, () => captureError(() => (node.identifier = new Set(['_:node']))))
+      )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
+      .and('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(Error))
 
       .when('set to undefined', node => {
-        node.identifier = undefined;
-        lock(node);
+        update(node, () => (node.identifier = undefined));
       })
 
-      .then('should not have "identifier" when locked', node => expect(node).not.toHaveProperty('identifier'));
+      .then('should not have "identifier"', node => expect(node).not.toHaveProperty('identifier'));
   },
   facility
 );
@@ -269,49 +283,55 @@ scenario(
   '"hasPart"/"isPartOf" referencing the node itself',
   bdd => {
     bdd
-      .given('an unlocked node with an identifier', () => {
-        const node = createUnlockedNode();
+      .given('a node with an identifier', () => {
+        const node = new Node('_:node');
 
-        node.identifier = new Set(['urn:example:alias']);
+        update(node, () => (node.identifier = new Set(['urn:example:alias'])));
 
         return node;
       })
 
-      .when('"@id" is added to "hasPart"', node => captureError(() => node.hasPart?.add('_:node')))
+      .when('"@id" is added to "hasPart"', node => edit(node, () => captureError(() => node.hasPart?.add('_:node'))))
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node.hasPart?.size).toBe(0))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
+      .and('should not modify', node => expect(node).not.toHaveProperty('hasPart'))
 
-      .when('"identifier" is added to "isPartOf"', node => captureError(() => node.isPartOf?.add('urn:example:alias')))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node.isPartOf?.size).toBe(0))
-
-      .when('"hasPart" is set to include "@id"', node =>
-        captureError(() => (node.hasPart = new Set(['_:other', '_:node'])))
+      .when('"identifier" is added to "isPartOf"', node =>
+        edit(node, () => captureError(() => node.isPartOf?.add('urn:example:alias')))
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
+      .and('should not modify', node => expect(node).not.toHaveProperty('isPartOf'))
+
+      .when('"hasPart" is set to include "@id"', node =>
+        edit(node, () => captureError(() => (node.hasPart = new Set(['_:other', '_:node']))))
+      )
+
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
       .and('should not add "@id"', node => expect(node.hasPart?.has('_:node')).toBe(false))
 
-      .when('a value of "hasPart" is added to "identifier"', node => {
-        node.hasPart?.add('_:part');
+      .when('a value of "hasPart" is added to "identifier"', node =>
+        edit(node, () => {
+          node.hasPart = new Set(['_:part']);
 
-        return captureError(() => node.identifier?.add('_:part'));
-      })
+          return captureError(() => node.identifier?.add('_:part'));
+        })
+      )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
       .and('should not modify "identifier"', node =>
         expect(Array.from(node.identifier ?? [])).toEqual(['urn:example:alias'])
       )
 
       .when('the value is deleted from "hasPart" first, then added to "identifier"', node => {
-        node.hasPart?.delete('_:part');
-        node.identifier?.add('_:part');
+        update(node, () => {
+          node.hasPart?.delete('_:part');
+          node.identifier?.add('_:part');
+        });
       })
 
       .then('should move the value', node => {
-        expect(node.hasPart?.has('_:part')).toBe(false);
+        expect(node).not.toHaveProperty('hasPart');
         expect(node.identifier?.has('_:part')).toBe(true);
       });
   },
@@ -325,18 +345,15 @@ scenario(
       .given('a node with parts', () => {
         const node = new Node('_:node');
 
-        addPart(node, 'hasPart', '_:a');
-        addPart(node, 'hasPart', '_:b');
-        unlock(node);
+        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:a');
+        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:b');
 
         return node;
       })
 
-      .when('set to a Set with some values replaced', node => {
-        node.hasPart = new Set(['_:b', '_:c']);
-
-        return lock(node);
-      })
+      .when('set to a Set with some values replaced', node =>
+        update(node, () => (node.hasPart = new Set(['_:b', '_:c'])))
+      )
 
       .then('should replace values', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b', '_:c']))
       .and('should report changes', (_, { hasPart, isPartOf }) => {
@@ -356,17 +373,12 @@ scenario(
       .given('a node with parts', () => {
         const node = new Node('_:node');
 
-        addPart(node, 'hasPart', '_:a');
-        unlock(node);
+        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:a');
 
         return node;
       })
 
-      .when('set to a spread of itself', node => {
-        node.hasPart = new Set(node.hasPart);
-
-        return lock(node);
-      })
+      .when('set to a spread of itself', node => update(node, () => (node.hasPart = new Set(node.hasPart))))
 
       .then('should report no changes', (_, { hasPart }) => {
         expect(hasPart.added.size).toBe(0);
@@ -380,12 +392,12 @@ scenario(
   'Setting "temporal"',
   bdd => {
     bdd
-      .given('an unlocked node', () => createUnlockedNode())
+      .given('a node', () => new Node('_:node'))
 
       .when('set to a date', node => {
         const date = new Date(1_000);
 
-        node.temporal = date;
+        update(node, () => (node.temporal = date));
 
         return date;
       })
@@ -396,13 +408,15 @@ scenario(
       })
       .and('should be frozen', node => expect(() => node.temporal?.setTime(0)).toThrow())
 
-      .when('set to an invalid date', node => captureError(() => (node.temporal = new Date(NaN))))
+      .when('set to an invalid date', node => edit(node, () => captureError(() => (node.temporal = new Date(NaN)))))
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
 
-      .when('set to a non-date', node => captureError(() => ((node as { temporal: unknown }).temporal = 1_000)))
+      .when('set to a non-date', node =>
+        edit(node, () => captureError(() => ((node as { temporal: unknown }).temporal = 1_000)))
+      )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError));
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError));
   },
   facility
 );
@@ -411,25 +425,27 @@ scenario(
   'Custom properties',
   bdd => {
     bdd
-      .given('an unlocked node', () => createUnlockedNode())
+      .given('a node', () => new Node('_:node'))
 
       .when('a custom property is set', node => {
-        node['name'] = ['John Doe'];
+        update(node, () => (node['name'] = ['John Doe']));
       })
 
       .then('should have the property', node => expect(node['name']).toEqual(['John Doe']))
       .and('should be enumerable', node => expect({ ...node }).toHaveProperty('name', ['John Doe']))
 
-      .when('an invalid value is pushed', node => captureError(() => (node['name'] as unknown[]).push({})))
+      .when('an invalid value is pushed', node =>
+        edit(node, () => captureError(() => (node['name'] as unknown[]).push({})))
+      )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
 
-      .when('set to a non-array', node => captureError(() => (node['name'] = 'John Doe')))
+      .when('set to a non-array', node => edit(node, () => captureError(() => (node['name'] = 'John Doe'))))
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
 
       .when('deleted', node => {
-        delete node['name'];
+        update(node, () => delete node['name']);
       })
 
       .then('should not have the property', node => expect(node).not.toHaveProperty('name'));
@@ -442,27 +458,28 @@ scenario(
   bdd => {
     bdd
       .given('a checkpointed node', () => {
-        const node = createUnlockedNode();
+        const node = new Node('_:node');
 
-        node['@type'] = new Set(['Person']);
-        node.identifier = new Set(['urn:a']);
-        node.temporal = new Date(1_000);
-        node['name'] = ['John Doe'];
-        lock(node);
+        update(node, () => {
+          node['@type'] = new Set(['Person']);
+          node.identifier = new Set(['urn:a']);
+          node.temporal = new Date(1_000);
+          node['name'] = ['John Doe'];
+        });
         node[UndoableSymbol.checkpoint]();
 
         return node;
       })
 
       .when('modified and restored', node => {
-        unlock(node);
-        node['@type'] = new Set(['Employee']);
-        node.identifier = new Set(['urn:b']);
-        node.temporal = new Date(2_000);
-        (node['name'] as string[]).push('Johnny');
-        node['age'] = [30];
-        addPart(node, 'hasPart', '_:a');
-        lock(node);
+        update(node, () => {
+          node['@type'] = new Set(['Employee']);
+          node.identifier = new Set(['urn:b']);
+          node.temporal = new Date(2_000);
+          (node['name'] as string[]).push('Johnny');
+          node['age'] = [30];
+        });
+        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:a');
         node[UndoableSymbol.restore]();
       })
 
@@ -475,13 +492,11 @@ scenario(
       })
       .and('should restore "hasPart"', node => expect(node).not.toHaveProperty('hasPart'))
 
-      .when('restored while unlocked', node => {
-        unlock(node);
+      .when('restored while being updated', node =>
+        edit(node, () => captureError(() => node[UndoableSymbol.restore]()))
+      )
 
-        return captureError(() => node[UndoableSymbol.restore]());
-      })
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error));
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error));
   },
   facility
 );
@@ -490,38 +505,53 @@ scenario(
   'A failed bulk edit',
   bdd => {
     bdd
-      .given('an unlocked node with "@type" of "Thing" and "Person"', () => {
-        const node = createUnlockedNode();
+      .given('a node with "@type" of "Thing" and "Person"', () => {
+        const node = new Node('_:node');
 
-        node['@type'] = new Set(['Thing', 'Person']);
+        update(node, () => (node['@type'] = new Set(['Thing', 'Person'])));
 
         return node;
       })
 
-      .when('a setter throws midway and the error is caught', node => {
-        const error = captureError(() => ((node as { '@type': unknown })['@type'] = ['Employee', '']));
+      .when('a setter throws midway and the error is caught', node =>
+        edit(node, () => captureError(() => ((node as { '@type': unknown })['@type'] = ['Employee', ''])))
+      )
 
-        lock(node);
-
-        return { error, validationError: captureError(() => assertValid(node)) };
-      })
-
-      .then('should throw from the setter', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+      .then('should throw from the setter', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
       .and('should be partially modified', node => expect(Array.from(node['@type'])).toEqual(['Employee']))
-      .and('should fail validation with the error as cause', (_, { error, validationError }) => {
-        expect(validationError).toBeInstanceOf(Error);
-        expect((validationError as Error).cause).toBe(error);
+      .and('should fail the update with the error as cause', (_, { error, result }) => {
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).cause).toBe(result);
       })
 
-      .when('unlocked again', node => {
-        unlock(node);
-        node['@type'] = new Set(['Person']);
-        lock(node);
+      .when('updated again', node => edit(node, () => (node['@type'] = new Set(['Person']))))
 
-        return captureError(() => assertValid(node));
-      })
+      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined());
+  },
+  facility
+);
 
-      .then('should pass validation', (_, error) => expect(error).toBeUndefined());
+scenario(
+  'An updater which throws',
+  bdd => {
+    bdd
+      .given('a node', () => new Node('_:node'))
+
+      .when('the updater throws after modifying the node', node =>
+        edit(node, () => {
+          node['@type'] = new Set(['Person']);
+
+          throw new Error('artificial');
+        })
+      )
+
+      .then('should rethrow the error', (_, { error }) => expect(error).toHaveProperty('message', 'artificial'))
+      .and('should be locked', node => expect(() => (node['@type'] = new Set(['Thing']))).toThrow())
+
+      .when('updated inside its own updater', node => edit(node, () => update(node, () => {})))
+
+      .then('should throw', (_, { error }) => expect(error).toBeInstanceOf(Error))
+      .and('should be locked', node => expect(() => (node['@type'] = new Set(['Thing']))).toThrow());
   },
   facility
 );

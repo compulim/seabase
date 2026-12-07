@@ -6,10 +6,8 @@ import {
 } from '@compulim/undoability';
 import { parse } from 'valibot';
 import {
-  addIdentifier,
   checkpoint as checkpointNodeIdentifierSet,
   create as createNodeIdentifierSet,
-  deleteIdentifier,
   recordChanges,
   restore as restoreNodeIdentifierSet,
   type NodeIdentifierSet,
@@ -40,24 +38,21 @@ type NodeChanges = {
 };
 
 type NodeInternals = {
-  /** Adds an identifier to "hasPart" or "isPartOf" without permission check, returns `true` if it was added. */
-  addPart(node: Node, key: PartKey, partId: NodeIdentifier): boolean;
   /**
-   * Throws if constraints which cannot be checked on write are not met, e.g. "@type" must not be empty.
+   * Returns "hasPart" or "isPartOf" set of the node, creates it if absent.
    *
-   * "hasPart"/"isPartOf" must not contain "@id" or "identifier" of the node, this is checked on write instead.
+   * The set must be modified via `addIdentifier()`/`deleteIdentifier()`, which bypass permission check.
    */
-  assertValid(node: Node): void;
-  /** Deletes an identifier from "hasPart" or "isPartOf" without permission check, returns `true` if it was deleted. */
-  deletePart(node: Node, key: PartKey, partId: NodeIdentifier): boolean;
-  getCustomProperty(node: Node, key: string): CustomPropertyValue[] | undefined;
-  hasOwnKey(node: Node, key: string | symbol): boolean;
-  /** Locks the node so it cannot be modified, returns changes of "hasPart" and "isPartOf" made since unlocked. */
-  lock(node: Node): NodeChanges;
-  ownKeys(node: Node): string[];
-  setCustomProperty(node: Node, key: string, value: unknown): void;
-  /** Unlocks the node so it can be modified, e.g. by the updater. */
-  unlock(node: Node): void;
+  getOrCreatePartSet(node: Node, key: PartKey): NodeIdentifierSet;
+  /**
+   * Unlocks the node, calls `fn` to modify it, then locks it, even if `fn` throws.
+   *
+   * After `fn` returned, throws if constraints which cannot be checked on write are not met, e.g. "@type" must not be
+   * empty, or a bulk edit (i.e. setter) failed midway.
+   *
+   * @returns Changes of "hasPart" and "isPartOf" made by `fn`.
+   */
+  update(node: Node, fn: () => void): NodeChanges;
 };
 
 // Friend functions which can access private fields, populated by the static block of `Node`.
@@ -121,78 +116,6 @@ function validateType(value: unknown): string {
   return value;
 }
 
-/**
- * Traps operations on the node, so custom properties can be accessed as if they were normal properties.
- *
- * Each node has its own handler instance, traps are shared via the prototype.
- */
-class NodeProxyHandler implements ProxyHandler<object> {
-  node!: Node;
-
-  defineProperty(): never {
-    throw new TypeError('Cannot define property on a node, set the property instead');
-  }
-
-  deleteProperty(target: object, key: string | symbol): boolean {
-    if (isCustomKey(key)) {
-      internals.setCustomProperty(this.node, key, undefined);
-    } else if (OPTIONAL_STANDARD_KEYS.has(key)) {
-      Reflect.set(target, key, undefined, this.node);
-    } else {
-      throw new TypeError(`Cannot delete "${String(key)}" from a node`);
-    }
-
-    return true;
-  }
-
-  get(target: object, key: string | symbol, receiver: unknown): unknown {
-    return isCustomKey(key) ? internals.getCustomProperty(this.node, key) : Reflect.get(target, key, receiver);
-  }
-
-  getOwnPropertyDescriptor(target: object, key: string | symbol): PropertyDescriptor | undefined {
-    // Report own properties as data properties, so spread and `Object.keys()` work as if it is a plain object.
-    return internals.hasOwnKey(this.node, key)
-      ? {
-          configurable: true,
-          enumerable: true,
-          value: this.get(target, key, this.node),
-          writable: key !== '@id'
-        }
-      : undefined;
-  }
-
-  has(target: object, key: string | symbol): boolean {
-    return isCustomKey(key) || STANDARD_KEYS.has(key) ? internals.hasOwnKey(this.node, key) : Reflect.has(target, key);
-  }
-
-  ownKeys(): string[] {
-    return internals.ownKeys(this.node);
-  }
-
-  preventExtensions(): never {
-    throw new TypeError('Cannot prevent extensions on a node');
-  }
-
-  set(target: object, key: string | symbol, value: unknown, receiver: unknown): boolean {
-    if (receiver !== this.node) {
-      // Objects inheriting from the node (e.g. Object.create(node)) do not modify the node.
-      return Reflect.set(target, key, value, receiver);
-    } else if (isCustomKey(key)) {
-      internals.setCustomProperty(this.node, key, value);
-
-      return true;
-    } else if (SETTABLE_STANDARD_KEYS.has(key)) {
-      return Reflect.set(target, key, value, receiver);
-    }
-
-    throw new TypeError(`Cannot set "${String(key)}" of a node`);
-  }
-
-  setPrototypeOf(): never {
-    throw new TypeError('Cannot set prototype on a node');
-  }
-}
-
 /** Returns a proxy as `this`, so fields (including private fields) of subclasses are installed on the proxy. */
 class ProxyBase {
   constructor(handler: ProxyHandler<object>) {
@@ -241,8 +164,80 @@ class Node extends ProxyBase {
   /** Frozen date for sorting purpose. */
   declare temporal: Date | undefined;
 
+  /**
+   * Traps operations on the node, so custom properties can be accessed as if they were normal properties.
+   *
+   * Each node has its own handler instance, traps are shared via the prototype.
+   */
+  static #ProxyHandler = class NodeProxyHandler implements ProxyHandler<object> {
+    node!: Node;
+
+    defineProperty(): never {
+      throw new TypeError('Cannot define property on a node, set the property instead');
+    }
+
+    deleteProperty(target: object, key: string | symbol): boolean {
+      if (isCustomKey(key)) {
+        this.node.#bulkEdit(() => this.node.#setCustomProperty(key, undefined));
+      } else if (OPTIONAL_STANDARD_KEYS.has(key)) {
+        Reflect.set(target, key, undefined, this.node);
+      } else {
+        throw new TypeError(`Cannot delete "${String(key)}" from a node`);
+      }
+
+      return true;
+    }
+
+    get(target: object, key: string | symbol, receiver: unknown): unknown {
+      return isCustomKey(key) ? this.node.#customProperties.get(key)?.exposed : Reflect.get(target, key, receiver);
+    }
+
+    getOwnPropertyDescriptor(target: object, key: string | symbol): PropertyDescriptor | undefined {
+      // Report own properties as data properties, so spread and `Object.keys()` work as if it is a plain object.
+      return this.node.#hasOwnProperty(key)
+        ? {
+            configurable: true,
+            enumerable: true,
+            value: this.get(target, key, this.node),
+            writable: key !== '@id'
+          }
+        : undefined;
+    }
+
+    has(target: object, key: string | symbol): boolean {
+      return isCustomKey(key) || STANDARD_KEYS.has(key) ? this.node.#hasOwnProperty(key) : Reflect.has(target, key);
+    }
+
+    ownKeys(): string[] {
+      return this.node.#ownKeys();
+    }
+
+    preventExtensions(): never {
+      throw new TypeError('Cannot prevent extensions on a node');
+    }
+
+    set(target: object, key: string | symbol, value: unknown, receiver: unknown): boolean {
+      if (receiver !== this.node) {
+        // Objects inheriting from the node (e.g. Object.create(node)) do not modify the node.
+        return Reflect.set(target, key, value, receiver);
+      } else if (isCustomKey(key)) {
+        this.node.#bulkEdit(() => this.node.#setCustomProperty(key, value));
+
+        return true;
+      } else if (SETTABLE_STANDARD_KEYS.has(key)) {
+        return Reflect.set(target, key, value, receiver);
+      }
+
+      throw new TypeError(`Cannot set "${String(key)}" of a node`);
+    }
+
+    setPrototypeOf(): never {
+      throw new TypeError('Cannot set prototype on a node');
+    }
+  };
+
   constructor(id: NodeIdentifier) {
-    const handler = new NodeProxyHandler();
+    const handler = new Node.#ProxyHandler();
 
     super(handler);
 
@@ -251,19 +246,8 @@ class Node extends ProxyBase {
   }
 
   static {
-    internals.addPart = (node, key, partId) => addIdentifier(node.#getOrCreatePart(key), partId);
-    internals.assertValid = node => node.#assertValid();
-    internals.deletePart = (node, key, partId) => {
-      const set = node.#parts[key];
-
-      return !!set && deleteIdentifier(set, partId);
-    };
-    internals.getCustomProperty = (node, key) => node.#customProperties.get(key)?.exposed;
-    internals.hasOwnKey = (node, key) => node.#hasOwnProperty(key);
-    internals.lock = node => node.#lock();
-    internals.ownKeys = node => node.#ownKeys();
-    internals.setCustomProperty = (node, key, value) => node.#bulkEdit(() => node.#setCustomProperty(key, value));
-    internals.unlock = node => node.#unlock();
+    internals.getOrCreatePartSet = (node, key) => node.#getOrCreatePart(key);
+    internals.update = (node, fn) => node.#update(fn);
 
     const descriptors: PropertyDescriptorMap = {
       // No setter for @id because it is permanent and cannot be changed.
@@ -314,11 +298,23 @@ class Node extends ProxyBase {
   /** Error thrown by a bulk edit (i.e. setter) while unlocked, the node could be partially modified. */
   #bulkEditError: { readonly error: unknown } | undefined;
 
-  #lock(): NodeChanges {
-    if (this.#isLocked) {
-      throw new Error('Node is already locked');
+  #update(fn: () => void): NodeChanges {
+    this.#unlock();
+
+    let changes: NodeChanges;
+
+    try {
+      fn();
+    } finally {
+      changes = this.#lock();
     }
 
+    this.#assertValid();
+
+    return changes;
+  }
+
+  #lock(): NodeChanges {
     this.#isLocked = true;
 
     return { hasPart: this.#stopRecordingPart('hasPart'), isPartOf: this.#stopRecordingPart('isPartOf') };
@@ -326,7 +322,7 @@ class Node extends ProxyBase {
 
   #unlock(): void {
     if (!this.#isLocked) {
-      throw new Error('Node is already unlocked');
+      throw new Error('Node is already being updated');
     }
 
     this.#isLocked = false;
@@ -568,7 +564,7 @@ class Node extends ProxyBase {
         }
       });
 
-      // Created by userland while unlocked, changes must be recorded. Created by graph (addPart) while locked.
+      // Created by userland while unlocked, changes must be recorded. Created by graph (getOrCreatePartSet) while locked.
       this.#isLocked || this.#startRecordingPart(key, set);
     }
 
@@ -602,6 +598,6 @@ class Node extends ProxyBase {
   }
 }
 
-const { addPart, assertValid, deletePart, lock, unlock } = internals;
+const { getOrCreatePartSet, update } = internals;
 
-export { addPart, assertValid, deletePart, lock, Node, unlock, type NodeChanges, type PartKey };
+export { getOrCreatePartSet, Node, update, type NodeChanges, type PartKey };

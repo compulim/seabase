@@ -1,6 +1,7 @@
 import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
-import { addPart, assertValid, deletePart, lock, Node, unlock, type NodeChanges, type PartKey } from './Node.ts';
+import { getOrCreatePartSet, Node, update, type NodeChanges, type PartKey } from './Node.ts';
+import { addIdentifier, deleteIdentifier } from './NodeIdentifierSet.ts';
 import { EMPTY_ITERATOR, EMPTY_SET } from './noOp.ts';
 import { nodeSchema, type NodeInit } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -233,9 +234,7 @@ class Graph extends EventTarget {
       // Updater may modify the existing node in-place, it must be restored if anything failed.
       nodesToCheckpoint.add(node);
 
-      unlock(node);
-
-      try {
+      changes = update(node, () => {
         const result = updater(node);
 
         if (result !== node) {
@@ -249,9 +248,7 @@ class Graph extends EventTarget {
 
           this.#assignNode(node, init);
         }
-      } finally {
-        changes = lock(node);
-      }
+      });
     } else {
       const init = this.#parseNodeInit(updater(undefined));
       const atId = init['@id'];
@@ -267,17 +264,8 @@ class Graph extends EventTarget {
 
       // Copy userland node into our node, so userland cannot modify it without upsert.
       node = new Node(atId);
-
-      unlock(node);
-
-      try {
-        this.#assignNode(node, init);
-      } finally {
-        changes = lock(node);
-      }
+      changes = update(node, () => this.#assignNode(node, init));
     }
-
-    assertValid(node);
 
     const atId = node['@id'];
 
@@ -404,7 +392,7 @@ class Graph extends EventTarget {
     const partEntry = this.#queryEntryByAtId(partId);
 
     // Referenced node must exist, as checked by #assertPartsExist().
-    if (partEntry && addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
+    if (partEntry && addIdentifier(getOrCreatePartSet(partEntry.node, INVERSE_PART_KEY[key]), ownerAtId)) {
       state.nodesToCheckpoint.add(partEntry.node);
       this.#markAffected(state, partEntry.node);
     }
@@ -414,7 +402,7 @@ class Graph extends EventTarget {
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
     const partEntry = this.#queryEntryByAtId(partId);
 
-    if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
+    if (partEntry && deleteIdentifier(getOrCreatePartSet(partEntry.node, INVERSE_PART_KEY[key]), ownerAtId)) {
       state.nodesToCheckpoint.add(partEntry.node);
       this.#markAffected(state, partEntry.node);
     }

@@ -23,7 +23,7 @@ const NO_CHANGES: NodeIdentifierSetChanges = Object.freeze({ added: EMPTY_SET, r
 const CONSTRUCT_TOKEN = Symbol();
 
 // Original methods are used to modify the internal slot, bypassing the overrides.
-const { add: setAdd, clear: setClear, delete: setDelete, has: setHas } = Set.prototype;
+const { add: setAdd, delete: setDelete, has: setHas } = Set.prototype;
 
 type NodeIdentifierSetInternals = {
   /** Adds an identifier without validation and permission check, returns `true` if it was added. */
@@ -151,10 +151,7 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
     }
 
     setAdd.call(this, identifier);
-
-    const journal = (this.#journal ??= new Map());
-
-    journal.get(identifier) === DELETED ? journal.delete(identifier) : journal.set(identifier, ADDED);
+    this.#journalChange(identifier, ADDED);
 
     return true;
   }
@@ -164,11 +161,18 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
       return false;
     }
 
-    const journal = (this.#journal ??= new Map());
-
-    journal.get(identifier) === ADDED ? journal.delete(identifier) : journal.set(identifier, DELETED);
+    this.#journalChange(identifier, DELETED);
 
     return true;
+  }
+
+  /** Journals the change, an opposite change journaled earlier is cancelled out instead. */
+  #journalChange(identifier: NodeIdentifier, change: typeof ADDED | typeof DELETED): void {
+    const journal = (this.#journal ??= new Map());
+
+    journal.get(identifier) === (change === ADDED ? DELETED : ADDED)
+      ? journal.delete(identifier)
+      : journal.set(identifier, change);
   }
 
   #assertWritable(): void {
@@ -202,15 +206,11 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
   override clear(): void {
     this.#assertWritable();
 
+    // Deleting the current element while iterating a Set is safe, remaining elements are still visited.
     for (const identifier of this) {
+      this.#delete(identifier);
       this.#recordDelete(identifier);
-
-      const journal = (this.#journal ??= new Map());
-
-      journal.get(identifier) === ADDED ? journal.delete(identifier) : journal.set(identifier, DELETED);
     }
-
-    setClear.call(this);
   }
 
   override delete(value: NodeIdentifier): boolean {

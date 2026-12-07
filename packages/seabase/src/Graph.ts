@@ -13,6 +13,7 @@ import {
 import { EMPTY_ITERATOR, EMPTY_SET } from './noOp.ts';
 import { nodeSchema, type Node } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
+import allIdenitifers from './schema/private/allIdentifiers.ts';
 
 type GraphTransaction = {
   delete(identifier: NodeIdentifier): boolean;
@@ -200,16 +201,20 @@ class Graph extends EventTarget {
 
     state.affectedNodeIdentifiers.add(atId);
 
-    for (const alias of node.identifier ?? EMPTY_SET) {
-      state.affectedNodeIdentifiers.add(alias);
-      this.#identifierAliasMap.delete(alias);
+    if (node.identifier) {
+      for (const alias of node.identifier) {
+        state.affectedNodeIdentifiers.add(alias);
+        this.#identifierAliasMap.delete(alias);
+      }
     }
 
     // Auto-inverse: parents no longer have this node as a child, and children no longer have this node as a parent.
     // The deleted node itself is not modified, it is restored with the state on rollback.
     for (const partKey of PART_KEYS) {
-      if (node[partKey]) {
-        for (const partId of node[partKey]) {
+      const partIds = node[partKey];
+
+      if (partIds) {
+        for (const partId of partIds) {
           this.#unlinkPart(state, atId, partKey, partId);
         }
       }
@@ -471,50 +476,9 @@ class Graph extends EventTarget {
   #markAffected(state: TransactionState, node: Node): void {
     const { affectedNodeIdentifiers } = state;
 
-    affectedNodeIdentifiers.add(node['@id']);
-
-    for (const alias of node.identifier ?? EMPTY_SET) {
-      affectedNodeIdentifiers.add(alias);
+    for (const identifier of allIdenitifers(node)) {
+      affectedNodeIdentifiers.add(identifier);
     }
-  }
-
-  /** Adds the "@id" into the part set of the node, without auto-inverse. */
-  #addPart(state: TransactionState, entry: GraphEntry, key: PartKey, partId: NodeIdentifier): void {
-    const { node } = entry;
-    const partSet = node[key] as NodeIdentifierSet | undefined;
-
-    if (partSet) {
-      if (!addIdentifier(partSet, partId)) {
-        return;
-      }
-
-      state.partSetsToCheckpoint.add(partSet);
-    } else {
-      node[key] = createNodeIdentifierSet([partId]);
-      state.nodesToCheckpoint.add(node);
-    }
-
-    this.#markAffected(state, node);
-  }
-
-  /** Deletes the "@id" from the part set of the node, without auto-inverse. */
-  #deletePart(state: TransactionState, entry: GraphEntry, key: PartKey, partId: NodeIdentifier): void {
-    const { node } = entry;
-    const partSet = node[key] as NodeIdentifierSet | undefined;
-
-    if (!partSet || !deleteIdentifier(partSet, partId)) {
-      return;
-    }
-
-    state.partSetsToCheckpoint.add(partSet);
-
-    if (!partSet.size) {
-      // The part set is dropped from the node, it will be restored on rollback via `setsToCheckpoint`.
-      delete node[key];
-      state.nodesToCheckpoint.add(node);
-    }
-
-    this.#markAffected(state, node);
   }
 
   /** Throws if any of the referenced "@id" does not exist in the graph. */
@@ -535,14 +499,49 @@ class Graph extends EventTarget {
     const partEntry = this.#queryEntryByAtId(partId);
 
     // Referenced node must exist, as checked by #assertPartsExist().
-    partEntry && this.#addPart(state, partEntry, INVERSE_PART_KEY[key], ownerAtId);
+    if (partEntry) {
+      const { node } = partEntry;
+      const inverseKey = INVERSE_PART_KEY[key];
+      const partSet = node[inverseKey] as NodeIdentifierSet | undefined;
+
+      if (partSet) {
+        if (!addIdentifier(partSet, ownerAtId)) {
+          return;
+        }
+
+        state.partSetsToCheckpoint.add(partSet);
+      } else {
+        node[inverseKey] = createNodeIdentifierSet([ownerAtId]);
+        state.nodesToCheckpoint.add(node);
+      }
+
+      this.#markAffected(state, node);
+    }
   }
 
   /** "@id" was removed from the part set of the owner node, remove owner "@id" from the inverse part set of the referenced node. */
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
     const partEntry = this.#queryEntryByAtId(partId);
 
-    partEntry && this.#deletePart(state, partEntry, INVERSE_PART_KEY[key], ownerAtId);
+    if (partEntry) {
+      const { node } = partEntry;
+      const inverseKey = INVERSE_PART_KEY[key];
+      const partSet = node[inverseKey] as NodeIdentifierSet | undefined;
+
+      if (!partSet || !deleteIdentifier(partSet, ownerAtId)) {
+        return;
+      }
+
+      state.partSetsToCheckpoint.add(partSet);
+
+      if (!partSet.size) {
+        // The part set is dropped from the node, it will be restored on rollback via `setsToCheckpoint`.
+        delete node[inverseKey];
+        state.nodesToCheckpoint.add(node);
+      }
+
+      this.#markAffected(state, node);
+    }
   }
 
   /** Maps "identifier" (alias) to "@id". */

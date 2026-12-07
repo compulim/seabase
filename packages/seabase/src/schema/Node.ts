@@ -63,11 +63,11 @@ const nodeCoreEntriesSchema = {
   isPartOf: optional(nodeIdentifierSetSchema),
 
   /**
-   * Date-like object for sorting purpose.
+   * Date for sorting purpose.
    *
    * @see Graph.getSortedPartIdentifiers
    */
-  temporal: optional(date())
+  dateCreated: optional(date())
 } satisfies ObjectEntries;
 
 // TODO: Add JSON literals.
@@ -92,6 +92,7 @@ const nodeSchema = pipe(
 );
 
 // "objectWithRest" cannot be completely represented in TypeScript, the closest is "looseObject".
-type Node = InferOutput<LooseObjectSchema<typeof nodeCoreEntriesSchema, undefined>>;
+/** Plain object which can be returned from the updater to replace the whole node. */
+type NodeInit = InferOutput<LooseObjectSchema<typeof nodeCoreEntriesSchema, undefined>>;
 
-export { nodeSchema, type Node };
+export { nodeSchema, type NodeInit };

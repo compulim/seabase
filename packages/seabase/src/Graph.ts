@@ -1,24 +1,22 @@
-import { createUndoable, createUndoableMap, Symbol as UndoableSymbol, type Undoable } from '@compulim/undoability';
-import { boolean, literal, object, optional, parse, set, type InferOutput } from 'valibot';
-import {
-  addIdentifier,
-  checkpoint as checkpointNodeIdentifierSet,
-  create as createNodeIdentifierSet,
-  deleteIdentifier,
-  recordChanges,
-  restore as restoreNodeIdentifierSet,
-  type NodeIdentifierSet,
-  type NodeIdentifierSetChanges
-} from './NodeIdentifierSet.ts';
+import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
+import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
+import { addPart, assertValid, deletePart, lock, Node, unlock, type NodeChanges, type PartKey } from './Node.ts';
 import { EMPTY_ITERATOR, EMPTY_SET } from './noOp.ts';
-import { nodeSchema, type Node } from './schema/Node.ts';
+import { nodeSchema, type NodeInit } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import allIdenitifers from './schema/private/allIdentifiers.ts';
 
 type GraphTransaction = {
   delete(identifier: NodeIdentifier): boolean;
-  upsert(identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void;
+  upsert(identifier: NodeIdentifier, updater: Updater): void;
 };
+
+/**
+ * Updates the node in-place and returns it, or returns a plain object to replace the whole node.
+ *
+ * The node can only be modified inside the updater.
+ */
+type Updater = (node: Node | undefined) => Node | NodeInit;
 
 type GraphController = {
   edit(transactor: (transaction: GraphTransaction) => void): Set<NodeIdentifier>;
@@ -29,29 +27,26 @@ type GraphUnderlyingSource = {
 };
 
 type GraphEntry = {
-  readonly node: Undoable<Node>;
-  // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "temporal" property.
+  readonly node: Node;
+  // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "dateCreated" property.
   // TODO: Consider using a jump list for quick searching. If jump list is desirable, then build an OM for that.
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
 };
 
-type PartKey = 'hasPart' | 'isPartOf';
-
 type TransactionState = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
   /** Nodes modified during this transaction, they will be checkpointed on success or restored on failure. */
-  readonly nodesToCheckpoint: Set<Undoable<Node>>;
-  /** Part sets modified during this transaction, they will be checkpointed on success or restored on failure. */
-  readonly partSetsToCheckpoint: Set<NodeIdentifierSet>;
+  readonly nodesToCheckpoint: Set<Node>;
 };
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
+/** Standard properties of the node, other properties are custom properties. */
+const STANDARD_KEYS: ReadonlySet<string> = Object.freeze(
+  new Set(['@context', '@id', '@type', 'identifier', 'hasPart', 'isPartOf', 'dateCreated'])
+);
+
 const INVERSE_PART_KEY = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
-
-const NO_CHANGES: NodeIdentifierSetChanges = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
-
-const nodeIdentifierPlainSetSchema = set(nodeIdentifierSchema);
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
@@ -83,8 +78,7 @@ class Graph extends EventTarget {
 
         const state: TransactionState = {
           affectedNodeIdentifiers: new Set(),
-          nodesToCheckpoint: new Set(),
-          partSetsToCheckpoint: new Set()
+          nodesToCheckpoint: new Set()
         };
 
         // A failed upsert()/delete() may have partially modified the graph, the transaction must not be committed.
@@ -156,10 +150,6 @@ class Graph extends EventTarget {
             node[UndoableSymbol.restore]();
           }
 
-          for (const partSet of state.partSetsToCheckpoint) {
-            restoreNodeIdentifierSet(partSet);
-          }
-
           this.#identifierAliasMap[UndoableSymbol.restore]();
           this.#state[UndoableSymbol.restore]();
 
@@ -171,10 +161,6 @@ class Graph extends EventTarget {
         // Nothing failed, checkpoint all affected nodes and data structure.
         for (const node of state.nodesToCheckpoint) {
           node[UndoableSymbol.checkpoint]();
-        }
-
-        for (const partSet of state.partSetsToCheckpoint) {
-          checkpointNodeIdentifierSet(partSet);
         }
 
         this.#identifierAliasMap[UndoableSymbol.checkpoint]();
@@ -230,82 +216,75 @@ class Graph extends EventTarget {
     return true;
   }
 
-  #upsert(state: TransactionState, identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void {
+  #upsert(state: TransactionState, identifier: NodeIdentifier, updater: Updater): void {
     identifier = parse(nodeIdentifierSchema, identifier);
 
-    const { affectedNodeIdentifiers, nodesToCheckpoint, partSetsToCheckpoint } = state;
+    const { affectedNodeIdentifiers, nodesToCheckpoint } = state;
     const entry = this.#queryEntryByIdentifier(identifier);
-
-    // Updater may modify the existing undoable node in-place, it must be restored if anything failed.
-    entry && nodesToCheckpoint.add(entry.node);
+    let node: Node;
+    let changes: NodeChanges;
 
     // Snapshot before calling updater, as updater may modify the existing node in-place.
-    const prevAtId = entry?.node['@id'];
     const prevAliases: readonly NodeIdentifier[] = Array.from(entry?.node.identifier ?? []);
-    const prevHasPart = entry?.node.hasPart as NodeIdentifierSet | undefined;
-    const prevIsPartOf = entry?.node.isPartOf as NodeIdentifierSet | undefined;
-
-    // Userland can only modify part sets of this node while they are being recorded, i.e. inside the updater.
-    // Changes made by userland are journaled in the set, it must be restored if anything failed.
-    prevHasPart && partSetsToCheckpoint.add(prevHasPart);
-    prevIsPartOf && partSetsToCheckpoint.add(prevIsPartOf);
-
-    const stopRecordingHasPart = prevHasPart && recordChanges(prevHasPart);
-    const stopRecordingIsPartOf = prevIsPartOf && recordChanges(prevIsPartOf);
-    let recordedHasPartChanges: NodeIdentifierSetChanges | undefined;
-    let recordedIsPartOfChanges: NodeIdentifierSetChanges | undefined;
-    let node: Node;
-
-    try {
-      node = updater(entry?.node);
-    } finally {
-      recordedHasPartChanges = stopRecordingHasPart?.();
-      recordedIsPartOfChanges = stopRecordingIsPartOf?.();
-    }
-
-    if (typeof node !== 'object' || node === null) {
-      throw new TypeError('Updater must return a node');
-    }
-
-    // Userland may have kept, removed, or replaced part sets, convert them back into trusted sets owned by this node.
-    // Validate replaced sets before modifying anything, as both sets could be replaced by each other.
-    const nextHasPart = this.#validatePartSet(node.hasPart, prevHasPart);
-    const nextIsPartOf = this.#validatePartSet(node.isPartOf, prevIsPartOf);
-
-    const hasPartChanges = this.#normalizePartSet(node, 'hasPart', prevHasPart, nextHasPart, recordedHasPartChanges);
-    const isPartOfChanges = this.#normalizePartSet(
-      node,
-      'isPartOf',
-      prevIsPartOf,
-      nextIsPartOf,
-      recordedIsPartOfChanges
-    );
-
-    // We are validating input, however, we are not using the result from parse because it could have rebuilt the object and throwing away private fields.
-    parse(nodeSchema, node);
-
-    const atId = node['@id'];
 
     if (entry) {
-      // Update: "@id" is permanent.
-      if (atId !== prevAtId) {
-        throw new Error(`Updater must not change "@id" from "${prevAtId}" to "${atId}"`);
+      ({ node } = entry);
+
+      // Updater may modify the existing node in-place, it must be restored if anything failed.
+      nodesToCheckpoint.add(node);
+
+      unlock(node);
+
+      try {
+        const result = updater(node);
+
+        if (result !== node) {
+          // Userland returned another object (e.g. spread of the node), copy it into the existing node.
+          const init = this.#parseNodeInit(result);
+
+          // Update: "@id" is permanent.
+          if (init['@id'] !== node['@id']) {
+            throw new Error(`Updater must not change "@id" from "${node['@id']}" to "${init['@id']}"`);
+          }
+
+          this.#assignNode(node, init);
+        }
+      } finally {
+        changes = lock(node);
       }
     } else {
+      const init = this.#parseNodeInit(updater(undefined));
+      const atId = init['@id'];
+
       // Insert: the queried identifier must be either "@id" or one of the "identifier" of the new node.
-      if (atId !== identifier && !node.identifier?.has(identifier)) {
+      if (atId !== identifier && !init.identifier?.has(identifier)) {
         throw new Error(`Inserted node must have "${identifier}" in either "@id" or "identifier"`);
       }
 
       if (this.#state.has(atId)) {
         throw new Error(`"@id" of "${atId}" is already used by another node`);
       }
+
+      // Copy userland node into our node, so userland cannot modify it without upsert.
+      node = new Node(atId);
+
+      unlock(node);
+
+      try {
+        this.#assignNode(node, init);
+      } finally {
+        changes = lock(node);
+      }
     }
+
+    assertValid(node);
+
+    const atId = node['@id'];
 
     // Fail-fast: nodes referenced by "hasPart"/"isPartOf" must already exist, so the graph is always consistent.
     // Only added references are checked, existing references were checked when they were added.
-    this.#assertPartsExist(atId, 'hasPart', hasPartChanges.added);
-    this.#assertPartsExist(atId, 'isPartOf', isPartOfChanges.added);
+    this.#assertPartsExist(atId, 'hasPart', changes.hasPart.added);
+    this.#assertPartsExist(atId, 'isPartOf', changes.isPartOf.added);
 
     const nextAliases: ReadonlySet<NodeIdentifier> = node.identifier ?? EMPTY_SET;
 
@@ -347,134 +326,55 @@ class Graph extends EventTarget {
       this.#identifierAliasMap.set(alias, atId);
     }
 
-    if (entry) {
-      // Update the existing undoable node in-place, so changes can be checkpointed or restored.
-      const { node: undoableNode } = entry;
+    if (!entry) {
+      this.#state.set(atId, { node });
 
-      // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
-      if (undoableNode !== node) {
-        for (const key of Object.keys(undoableNode)) {
-          if (!Object.hasOwn(node, key)) {
-            delete (undoableNode as Record<string, unknown>)[key];
-          }
-        }
-
-        Object.assign(undoableNode, node);
-      }
-    } else {
-      // Copy userland node into an undoable node, so userland cannot modify it without upsert.
-      this.#state.set(atId, { node: createUndoable(node) });
+      // Changes made while inserting must be checkpointed too.
+      nodesToCheckpoint.add(node);
     }
 
     // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
-    for (const partId of hasPartChanges.removed) {
-      this.#unlinkPart(state, atId, 'hasPart', partId);
+    for (const key of PART_KEYS) {
+      for (const partId of changes[key].removed) {
+        this.#unlinkPart(state, atId, key, partId);
+      }
     }
 
-    for (const partId of isPartOfChanges.removed) {
-      this.#unlinkPart(state, atId, 'isPartOf', partId);
-    }
-
-    for (const partId of hasPartChanges.added) {
-      this.#linkPart(state, atId, 'hasPart', partId);
-    }
-
-    for (const partId of isPartOfChanges.added) {
-      this.#linkPart(state, atId, 'isPartOf', partId);
+    for (const key of PART_KEYS) {
+      for (const partId of changes[key].added) {
+        this.#linkPart(state, atId, key, partId);
+      }
     }
   }
 
-  /**
-   * Validates the part set returned from updater.
-   *
-   * @returns The trusted part set if it is kept, a validated copy if it is replaced, or `undefined` if it is removed.
-   */
-  #validatePartSet(
-    value: unknown,
-    prevPartSet: NodeIdentifierSet | undefined
-  ): NodeIdentifierSet | Set<NodeIdentifier> | undefined {
-    if (typeof value === 'undefined') {
-      return undefined;
-    } else if (prevPartSet && value === prevPartSet) {
-      return prevPartSet;
+  /** Validates the object returned from the updater. */
+  #parseNodeInit(result: unknown): NodeInit {
+    if (typeof result !== 'object' || result === null) {
+      throw new TypeError('Updater must return a node');
     }
 
-    // Replaced by userland, the copy also isolates it from further changes by userland.
-    return parse(nodeIdentifierPlainSetSchema, value);
+    return parse(nodeSchema, result);
   }
 
-  /**
-   * Converts the validated part set into a trusted part set owned by the node, the property is deleted if the set is empty.
-   *
-   * @returns Changes of the part set comparing to the part set before calling the updater.
-   */
-  #normalizePartSet(
-    node: Node,
-    key: PartKey,
-    prevPartSet: NodeIdentifierSet | undefined,
-    nextPartSet: NodeIdentifierSet | Set<NodeIdentifier> | undefined,
-    recordedChanges: NodeIdentifierSetChanges | undefined
-  ): NodeIdentifierSetChanges {
-    if (prevPartSet && nextPartSet === prevPartSet) {
-      // Kept our instance, use the recorded changes, this is O(changes).
-      prevPartSet.size || delete node[key];
+  /** Copies all properties of the validated object into the unlocked node, properties absent in the object are removed. */
+  #assignNode(node: Node, init: NodeInit): void {
+    // Copy part sets before assigning, they could be our own part sets swapped by userland, e.g. `{ hasPart: node.isPartOf }`.
+    const hasPart = init.hasPart === node.hasPart ? init.hasPart : init.hasPart && new Set(init.hasPart);
+    const isPartOf = init.isPartOf === node.isPartOf ? init.isPartOf : init.isPartOf && new Set(init.isPartOf);
 
-      return recordedChanges ?? NO_CHANGES;
+    node['@type'] = init['@type'];
+    node.identifier = init.identifier;
+    node.hasPart = hasPart;
+    node.isPartOf = isPartOf;
+    node.dateCreated = init.dateCreated;
+
+    for (const key of Object.keys(node)) {
+      Object.hasOwn(init, key) || STANDARD_KEYS.has(key) || delete node[key];
     }
 
-    if (!prevPartSet) {
-      if (!nextPartSet?.size) {
-        key in node && delete node[key];
-
-        return NO_CHANGES;
-      }
-
-      const partSet = createNodeIdentifierSet(nextPartSet);
-
-      node[key] = partSet;
-
-      return { added: partSet, removed: EMPTY_SET };
+    for (const [key, value] of Object.entries(init)) {
+      STANDARD_KEYS.has(key) || (node[key] = value);
     }
-
-    // Removed or replaced, diff against the part set before calling the updater, this is O(n).
-    let originalPartSet: ReadonlySet<NodeIdentifier> = prevPartSet;
-
-    if (recordedChanges?.added.size || recordedChanges?.removed.size) {
-      const original = new Set(prevPartSet);
-
-      for (const partId of recordedChanges.added) {
-        original.delete(partId);
-      }
-
-      for (const partId of recordedChanges.removed) {
-        original.add(partId);
-      }
-
-      originalPartSet = original;
-    }
-
-    if (!nextPartSet?.size) {
-      // The part set is dropped from the node, it will be restored on rollback via `setsToCheckpoint`.
-      key in node && delete node[key];
-
-      return originalPartSet.size ? { added: EMPTY_SET, removed: originalPartSet } : NO_CHANGES;
-    }
-
-    const added = nextPartSet.difference(originalPartSet);
-    const removed = originalPartSet.difference(nextPartSet);
-
-    // Keep our instance, make it equals to the replaced set.
-    for (const partId of prevPartSet) {
-      nextPartSet.has(partId) || deleteIdentifier(prevPartSet, partId);
-    }
-
-    for (const partId of nextPartSet) {
-      addIdentifier(prevPartSet, partId);
-    }
-
-    node[key] = prevPartSet;
-
-    return added.size || removed.size ? { added, removed } : NO_CHANGES;
   }
 
   /** Marks "@id" and "identifier" of the node as affected. */
@@ -504,23 +404,9 @@ class Graph extends EventTarget {
     const partEntry = this.#queryEntryByAtId(partId);
 
     // Referenced node must exist, as checked by #assertPartsExist().
-    if (partEntry) {
-      const { node } = partEntry;
-      const inverseKey = INVERSE_PART_KEY[key];
-      const partSet = node[inverseKey] as NodeIdentifierSet | undefined;
-
-      if (partSet) {
-        if (!addIdentifier(partSet, ownerAtId)) {
-          return;
-        }
-
-        state.partSetsToCheckpoint.add(partSet);
-      } else {
-        node[inverseKey] = createNodeIdentifierSet([ownerAtId]);
-        state.nodesToCheckpoint.add(node);
-      }
-
-      this.#markAffected(state, node);
+    if (partEntry && addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
+      state.nodesToCheckpoint.add(partEntry.node);
+      this.#markAffected(state, partEntry.node);
     }
   }
 
@@ -528,24 +414,9 @@ class Graph extends EventTarget {
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
     const partEntry = this.#queryEntryByAtId(partId);
 
-    if (partEntry) {
-      const { node } = partEntry;
-      const inverseKey = INVERSE_PART_KEY[key];
-      const partSet = node[inverseKey] as NodeIdentifierSet | undefined;
-
-      if (!partSet || !deleteIdentifier(partSet, ownerAtId)) {
-        return;
-      }
-
-      state.partSetsToCheckpoint.add(partSet);
-
-      if (!partSet.size) {
-        // The part set is dropped from the node, it will be restored on rollback via `setsToCheckpoint`.
-        delete node[inverseKey];
-        state.nodesToCheckpoint.add(node);
-      }
-
-      this.#markAffected(state, node);
+    if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
+      state.nodesToCheckpoint.add(partEntry.node);
+      this.#markAffected(state, partEntry.node);
     }
   }
 
@@ -600,7 +471,7 @@ class Graph extends EventTarget {
 
 const getSortedPartsInitSchema = object({
   ascending: optional(boolean(), true),
-  by: literal('temporal')
+  by: literal('dateCreated')
 });
 
 type GetSortedPartsInit = InferOutput<typeof getSortedPartsInitSchema>;

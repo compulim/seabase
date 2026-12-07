@@ -4,7 +4,7 @@ import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import * as NodeTest from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
-import { type Node } from './schema/Node.ts';
+import { type Node } from './Node.ts';
 
 type Person = Node & { name?: [string, ...string[]] | undefined };
 
@@ -229,7 +229,7 @@ scenario(
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
-      .and('a parent node is added and two child nodes are added with "temporal" property', precondition => {
+      .and('a parent node is added and two child nodes are added with "dateCreated" property', precondition => {
         precondition.controller.edit(transaction => {
           transaction.upsert('_:parent', () => ({
             '@id': '_:parent',
@@ -242,7 +242,7 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:1']),
             isPartOf: new Set(['_:parent']),
-            temporal: new Date()
+            dateCreated: new Date()
           }));
 
           transaction.upsert('_:child-2', () => ({
@@ -250,14 +250,14 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:2']),
             isPartOf: new Set(['_:parent']),
-            temporal: new Date()
+            dateCreated: new Date()
           }));
         });
 
         return precondition;
       })
       .when('getSortedPartIdentifiers()', ({ graph }) =>
-        graph.getSortedPartIdentifiers('_:parent', { ascending: true, by: 'temporal' })
+        graph.getSortedPartIdentifiers('_:parent', { ascending: true, by: 'dateCreated' })
       )
       .then('should return in sorted order', (_, outcome) =>
         assert.deepEqual(Array.from(outcome), ['_:child-1', '_:child-2'])
@@ -613,7 +613,7 @@ scenario(
               assert(node);
               assertPerson(node);
 
-              node['@id'] = '_:person-2'; // Conflict;
+              (node as { '@id': string })['@id'] = '_:person-2'; // Conflict;
               node.name = ['Peter Doe'];
 
               return node;
@@ -662,7 +662,7 @@ scenario(
               assert(node);
               assertPerson(node);
 
-              node['@id'] = 'urn:com-example:person:1'; // Conflict: @id should not be changed.
+              (node as { '@id': string })['@id'] = 'urn:com-example:person:1'; // Conflict: @id should not be changed.
               node.identifier!.clear();
               node.identifier!.add('_:person-1');
               node.name = ['Peter Doe'];

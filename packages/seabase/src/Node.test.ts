@@ -79,6 +79,31 @@ scenario(
 );
 
 scenario(
+  'Reading optional Set properties on an unlocked node',
+  bdd => {
+    bdd
+      .given('an unlocked node', () => createUnlockedNode())
+
+      .when('"identifier" is modified in-place', node => node.identifier?.add('urn:example:1'))
+
+      .then('should have "identifier"', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:example:1']))
+
+      .when('"identifier" is emptied and the node is locked', node => {
+        node.identifier?.clear();
+        node.hasPart; // Reading an empty Set should not make it present.
+        lock(node);
+      })
+
+      .then('should not have "identifier"', node => expect(node).not.toHaveProperty('identifier'))
+      .and('should not have "hasPart"', node => expect(node).not.toHaveProperty('hasPart'))
+      .and('should spread into a plain object with "@id" and "@type"', node =>
+        expect(Object.keys({ ...node })).toEqual(['@id', '@type'])
+      );
+  },
+  facility
+);
+
+scenario(
   'Setting "@id"',
   bdd => {
     bdd

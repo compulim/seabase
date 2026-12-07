@@ -17,8 +17,7 @@ import {
 } from './NodeIdentifierSet.ts';
 import { EMPTY_SET } from './noOp.ts';
 import { createLockableSet, type LockableSet } from './private/LockableSet.ts';
-import { replaceArrayValues } from './private/replaceValues.ts';
-import { SetSlot } from './private/SetSlot.ts';
+import { replaceArrayValues, replaceSetValues } from './private/replaceValues.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 type CustomPropertyValue = boolean | number | string;
@@ -64,7 +63,7 @@ const NO_CHANGES: NodeIdentifierSetChanges = Object.freeze({ added: EMPTY_SET, r
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
-/** Standard properties which are sets, they share the same getter/setter logic via `SetSlot`. */
+/** Standard properties which are sets, they share the same getter/setter logic. */
 const SET_KEYS: ReadonlySet<string | symbol> = Object.freeze(new Set<SetKey>(['@type', 'identifier', ...PART_KEYS]));
 
 /** Standard properties which can be absent, in the order of enumeration. */
@@ -106,14 +105,6 @@ function validateCustomPropertyValue(value: unknown): CustomPropertyValue {
 }
 
 /** Custom properties are any string keys other than standard properties and members of `Node`. */
-function checkpointUndoableSet(set: LockableSet<unknown>): boolean {
-  return set[UndoableSymbol.checkpoint]();
-}
-
-function restoreUndoableSet(set: LockableSet<unknown>): boolean {
-  return set[UndoableSymbol.restore]();
-}
-
 function isCustomKey(key: string | symbol): key is string {
   return typeof key === 'string' && key !== '@context' && !(key in Node.prototype);
 }
@@ -255,10 +246,10 @@ class Node extends ProxyBase {
   }
 
   static {
-    internals.addPart = (node, key, partId) => addIdentifier(node.#slots[key].getOrCreate(), partId);
+    internals.addPart = (node, key, partId) => addIdentifier(node.#getOrCreatePart(key), partId);
     internals.assertValid = node => node.#assertValid();
     internals.deletePart = (node, key, partId) => {
-      const { set } = node.#slots[key];
+      const set = node.#parts[key];
 
       return !!set && deleteIdentifier(set, partId);
     };
@@ -289,10 +280,17 @@ class Node extends ProxyBase {
     for (const key of SET_KEYS as ReadonlySet<SetKey>) {
       descriptors[key] = {
         get(this: Node) {
-          return this.#slots[key].get();
+          if (!this.#isLocked) {
+            // While unlocked, the set is always available, so it can be modified in-place.
+            return this.#getOrCreateSet(key);
+          }
+
+          // While locked, empty optional set is reported as absent.
+          return this.#hasSet(key) ? this.#getSet(key) : undefined;
         },
         set(this: Node, value: unknown) {
-          this.#bulkEdit(() => this.#slots[key].replace(value));
+          // Values are replaced in-place, the set instance is never replaced.
+          this.#bulkEdit(() => replaceSetValues(this.#getOrCreateSet(key), value, key));
         }
       };
     }
@@ -331,7 +329,7 @@ class Node extends ProxyBase {
 
     // Userland can only modify part sets while they are being recorded.
     for (const key of PART_KEYS) {
-      const { set } = this.#slots[key];
+      const set = this.#parts[key];
 
       set && this.#startRecordingPart(key, set);
     }
@@ -381,14 +379,14 @@ class Node extends ProxyBase {
   #assertValid(): void {
     if (this.#bulkEditError) {
       throw new Error('Node was partially modified by a failed bulk edit', { cause: this.#bulkEditError.error });
-    } else if (!this.#slots['@type'].set?.size) {
+    } else if (!this.#atType.size) {
       throw new Error('"@type" must have at least 1 value');
     }
 
-    const identifier = this.#slots.identifier.set;
+    const identifier = this.#identifier;
 
     for (const key of PART_KEYS) {
-      const { set } = this.#slots[key];
+      const set = this.#parts[key];
 
       if (set?.size && (set.has(this.#atId) || identifier?.values().some(identifier => set.has(identifier)))) {
         throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
@@ -402,7 +400,7 @@ class Node extends ProxyBase {
     } else if (key === 'temporal') {
       return !!this.#temporal;
     } else if (SET_KEYS.has(key)) {
-      return this.#slots[key as SetKey].has();
+      return this.#hasSet(key as SetKey);
     }
 
     return isCustomKey(key) && this.#customProperties.has(key);
@@ -431,8 +429,11 @@ class Node extends ProxyBase {
       values[UndoableSymbol.checkpoint]();
     }
 
-    for (const slot of Object.values(this.#slots)) {
-      slot.checkpoint();
+    this.#atType[UndoableSymbol.checkpoint]();
+    this.#identifier?.[UndoableSymbol.checkpoint]();
+
+    for (const set of Object.values(this.#parts)) {
+      set && checkpointNodeIdentifierSet(set);
     }
 
     this.#savedTemporal = undefined;
@@ -448,8 +449,11 @@ class Node extends ProxyBase {
       values[UndoableSymbol.restore]();
     }
 
-    for (const slot of Object.values(this.#slots)) {
-      slot.restore();
+    this.#atType[UndoableSymbol.restore]();
+    this.#identifier?.[UndoableSymbol.restore]();
+
+    for (const set of Object.values(this.#parts)) {
+      set && restoreNodeIdentifierSet(set);
     }
 
     if (this.#savedTemporal) {
@@ -513,60 +517,61 @@ class Node extends ProxyBase {
 
   #atId: NodeIdentifier;
 
+  // "@type" is required, it is created eagerly. Other sets are optional, they are created lazily to save memory.
+  #atType: LockableSet<string> = createLockableSet(
+    { assertWritable: () => this.#assertUnlocked(), validate: validateType },
+    ['Thing']
+  );
+
+  #identifier: LockableSet<NodeIdentifier> | undefined;
+
   // Internally, "hasPart"/"isPartOf" are NodeIdentifierSet, but externally, they operate like Set<NodeIdentifier>.
-  #slots: {
-    readonly '@type': SetSlot<LockableSet<string>>;
-    readonly identifier: SetSlot<LockableSet<NodeIdentifier>>;
-    readonly hasPart: SetSlot<NodeIdentifierSet>;
-    readonly isPartOf: SetSlot<NodeIdentifierSet>;
-  } = Object.freeze({
-    '@type': new SetSlot({
-      checkpoint: checkpointUndoableSet,
-      create: () =>
-        createLockableSet({ assertWritable: () => this.#assertUnlocked(), validate: validateType }, ['Thing']),
-      isLocked: () => this.#isLocked,
-      name: '@type',
-      required: true,
-      restore: restoreUndoableSet
-    }),
-    identifier: new SetSlot({
-      checkpoint: checkpointUndoableSet,
-      create: () =>
-        createLockableSet({
-          assertWritable: () => this.#assertUnlocked(),
-          validate: value => {
-            const identifier = parse(nodeIdentifierSchema, value);
+  #parts: Record<PartKey, NodeIdentifierSet | undefined> = { hasPart: undefined, isPartOf: undefined };
 
-            if (identifier === this.#atId) {
-              throw new Error('Value of "@id" must not appear in the "identifier" property');
-            }
+  /** Returns the set without creating it. */
+  #getSet(key: SetKey): Set<unknown> | undefined {
+    return key === '@type' ? this.#atType : key === 'identifier' ? this.#identifier : this.#parts[key];
+  }
 
-            return identifier;
-          }
-        }),
-      isLocked: () => this.#isLocked,
-      name: 'identifier',
-      restore: restoreUndoableSet
-    }),
-    hasPart: this.#createPartSlot('hasPart'),
-    isPartOf: this.#createPartSlot('isPartOf')
-  });
+  #getOrCreateSet(key: SetKey): Set<unknown> {
+    return key === '@type'
+      ? this.#atType
+      : key === 'identifier'
+        ? (this.#identifier ??= this.#createIdentifierSet())
+        : this.#getOrCreatePart(key);
+  }
 
-  #createPartSlot(key: PartKey): SetSlot<NodeIdentifierSet> {
-    return new SetSlot({
-      checkpoint: checkpointNodeIdentifierSet,
-      create: () => {
-        const set = createNodeIdentifierSet();
+  /** Returns `true` if the set-typed property should be reported as present. Required "@type" is always present. */
+  #hasSet(key: SetKey): boolean {
+    return key === '@type' || !!this.#getSet(key)?.size;
+  }
 
-        // Created by userland while unlocked, changes must be recorded. Created by graph (addPart) while locked.
-        this.#isLocked || this.#startRecordingPart(key, set);
+  #createIdentifierSet(): LockableSet<NodeIdentifier> {
+    return createLockableSet({
+      assertWritable: () => this.#assertUnlocked(),
+      validate: value => {
+        const identifier = parse(nodeIdentifierSchema, value);
 
-        return set;
-      },
-      isLocked: () => this.#isLocked,
-      name: key,
-      restore: restoreNodeIdentifierSet
+        if (identifier === this.#atId) {
+          throw new Error('Value of "@id" must not appear in the "identifier" property');
+        }
+
+        return identifier;
+      }
     });
+  }
+
+  #getOrCreatePart(key: PartKey): NodeIdentifierSet {
+    let set = this.#parts[key];
+
+    if (!set) {
+      set = this.#parts[key] = createNodeIdentifierSet();
+
+      // Created by userland while unlocked, changes must be recorded. Created by graph (addPart) while locked.
+      this.#isLocked || this.#startRecordingPart(key, set);
+    }
+
+    return set;
   }
 
   #temporal: Date | undefined;

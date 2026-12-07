@@ -15,7 +15,10 @@ type LockableSetInit<T> = {
  *
  * - Userland should treat it as a `Set<T>`, values are stored in the native internal slot
  * - Use `[Symbol.checkpoint]()` or `[Symbol.restore]()` of `@compulim/undoability` to save or discard changes
- * - Calling `Set.prototype.add/delete/clear` directly on the set bypasses the checks and is not supported
+ * - Calling `Set.prototype.add/delete/clear` (or `UndoableSet.prototype`) directly on the set bypasses the checks and is
+ *   not supported
+ * - `[Symbol.checkpoint]()` and `[Symbol.restore]()` are for the owner (i.e. graph) only, userland calling them is not
+ *   supported
  */
 class LockableSet<T> extends UndoableSet<T> {
   /** Initial values must be validated, they are not considered as changes. */

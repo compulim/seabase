@@ -208,6 +208,7 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
 
     // Deleting the current element while iterating a Set is safe, remaining elements are still visited.
     for (const identifier of this) {
+      // #delete will never return `false` because it's iterating all existing items.
       this.#delete(identifier);
       this.#recordDelete(identifier);
     }

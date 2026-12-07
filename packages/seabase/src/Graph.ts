@@ -28,7 +28,7 @@ type GraphUnderlyingSource = {
 
 type GraphEntry = {
   readonly node: Node;
-  // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "dateCreated" property.
+  // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "temporal" property.
   // TODO: Consider using a jump list for quick searching. If jump list is desirable, then build an OM for that.
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
 };
@@ -43,7 +43,7 @@ const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 /** Standard properties of the node, other properties are custom properties. */
 const STANDARD_KEYS: ReadonlySet<string> = Object.freeze(
-  new Set(['@context', '@id', '@type', 'identifier', 'hasPart', 'isPartOf', 'dateCreated'])
+  new Set(['@context', '@id', '@type', 'identifier', 'hasPart', 'isPartOf', 'temporal'])
 );
 
 const INVERSE_PART_KEY = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
@@ -366,7 +366,7 @@ class Graph extends EventTarget {
     node.identifier = init.identifier;
     node.hasPart = hasPart;
     node.isPartOf = isPartOf;
-    node.dateCreated = init.dateCreated;
+    node.temporal = init.temporal;
 
     for (const key of Object.keys(node)) {
       Object.hasOwn(init, key) || STANDARD_KEYS.has(key) || delete node[key];
@@ -471,7 +471,7 @@ class Graph extends EventTarget {
 
 const getSortedPartsInitSchema = object({
   ascending: optional(boolean(), true),
-  by: literal('dateCreated')
+  by: literal('temporal')
 });
 
 type GetSortedPartsInit = InferOutput<typeof getSortedPartsInitSchema>;

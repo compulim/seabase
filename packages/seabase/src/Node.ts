@@ -73,7 +73,7 @@ const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 /** Standard properties which can be absent, in the order of enumeration. */
 const OPTIONAL_STANDARD_KEYS: ReadonlySet<string | symbol> = Object.freeze(
-  new Set(['identifier', 'hasPart', 'isPartOf', 'dateCreated'])
+  new Set(['identifier', 'hasPart', 'isPartOf', 'temporal'])
 );
 
 const STANDARD_KEYS: ReadonlySet<string | symbol> = Object.freeze(new Set(['@id', '@type', ...OPTIONAL_STANDARD_KEYS]));
@@ -103,8 +103,7 @@ function assertCustomPropertyValue(value: unknown): asserts value is CustomPrope
   }
 }
 
-/** Copies the iterable, so the copy is not affected when the original is modified. */
-function copyIterable(value: unknown, name: string): unknown[] {
+function assertIterable(value: unknown, name: string): asserts value is Iterable<unknown> {
   if (
     typeof value !== 'object' ||
     value === null ||
@@ -112,8 +111,6 @@ function copyIterable(value: unknown, name: string): unknown[] {
   ) {
     throw new TypeError(`"${name}" must be iterable`);
   }
-
-  return Array.from(value as Iterable<unknown>);
 }
 
 /** Custom properties are any string keys other than standard properties and members of `Node`. */
@@ -121,23 +118,39 @@ function isCustomKey(key: string | symbol): key is string {
   return typeof key === 'string' && key !== '@context' && !(key in Node.prototype);
 }
 
-/** Bulk replaces values of the set, values are validated by the set. */
+/**
+ * Bulk replaces values of the set by diffing in-place, values are validated by `set.add()`.
+ *
+ * - Only modifies values which are changed, so unchanged values are not re-added, e.g. userland returning a spread
+ * - If `value` is a `Set` (most common, e.g. parsed by valibot), it is used as-is without copying
+ * - Otherwise, `value` is copied into a `Set` for lookup, it could be a lazy iterator over the set itself
+ * - Order of existing values are kept, new values are appended
+ */
 function replaceSetValues<T>(set: Set<T>, value: unknown, name: string): void {
   if (value === set) {
     return;
-  }
+  } else if (typeof value === 'undefined') {
+    set.clear();
 
-  const values = typeof value === 'undefined' ? [] : (copyIterable(value, name) as T[]);
-
-  // Skip if unchanged, e.g. userland returning a spread of the node.
-  if (set.size === values.length && values.every(value => set.has(value))) {
     return;
   }
 
-  set.clear();
+  let nextValues: ReadonlySet<unknown>;
 
-  for (const value of values) {
-    set.add(value);
+  if (value instanceof Set) {
+    nextValues = value;
+  } else {
+    assertIterable(value, name);
+    nextValues = new Set(value);
+  }
+
+  // Deleting the current value while iterating a `Set` is safe.
+  for (const current of set) {
+    nextValues.has(current) || set.delete(current);
+  }
+
+  for (const next of nextValues) {
+    set.has(next as T) || set.add(next as T);
   }
 }
 
@@ -250,7 +263,7 @@ class ProxyBase {
  * - "@type", required, `Set<string>` with at least 1 value, defaults to "Thing"
  * - "identifier", optional, `Set<NodeIdentifier>`, must not contain "@id"
  * - "hasPart"/"isPartOf", optional, `Set<NodeIdentifier>`, journaled for auto-inversing by the graph
- * - "dateCreated", optional, frozen `Date`
+ * - "temporal", optional, frozen `Date`
  *
  * Other string keys are custom properties, their values must be arrays of primitives.
  *
@@ -274,7 +287,7 @@ class Node extends ProxyBase {
   /** Aliasing identifiers, must not contain "@id". */
   declare identifier: Set<NodeIdentifier> | undefined;
   /** Frozen date for sorting purpose. */
-  declare dateCreated: Date | undefined;
+  declare temporal: Date | undefined;
 
   constructor(id: NodeIdentifier) {
     const handler = new NodeProxyHandler();
@@ -340,12 +353,12 @@ class Node extends ProxyBase {
           this.#setIdentifier(value);
         }
       },
-      dateCreated: {
+      temporal: {
         get(this: Node) {
-          return this.#dateCreated;
+          return this.#temporal;
         },
         set(this: Node, value: unknown) {
-          this.#setDateCreated(value);
+          this.#setTemporal(value);
         }
       }
     });
@@ -415,8 +428,8 @@ class Node extends ProxyBase {
       case 'isPartOf':
         return !!this.#parts[key].set?.size;
 
-      case 'dateCreated':
-        return !!this.#dateCreated;
+      case 'temporal':
+        return !!this.#temporal;
     }
 
     return isCustomKey(key) && this.#customProperties.has(key);
@@ -452,7 +465,7 @@ class Node extends ProxyBase {
       set && checkpointNodeIdentifierSet(set);
     }
 
-    this.#savedDateCreated = undefined;
+    this.#savedTemporal = undefined;
   }
 
   [UndoableSymbol.restore](): void {
@@ -472,9 +485,9 @@ class Node extends ProxyBase {
       set && restoreNodeIdentifierSet(set);
     }
 
-    if (this.#savedDateCreated) {
-      this.#dateCreated = this.#savedDateCreated.value;
-      this.#savedDateCreated = undefined;
+    if (this.#savedTemporal) {
+      this.#temporal = this.#savedTemporal.value;
+      this.#savedTemporal = undefined;
     }
   }
 
@@ -574,21 +587,8 @@ class Node extends ProxyBase {
 
     const set = this.#getPartSet(key) as NodeIdentifierSet;
 
-    if (value === set) {
-      return;
-    }
-
-    // Copy before modifying, the value could be our own set of the other key.
-    const nextSet = new Set(typeof value === 'undefined' ? [] : copyIterable(value, key));
-
-    // Diff and modify via public methods, so changes are recorded, add() validates.
-    for (const partId of set) {
-      nextSet.has(partId) || set.delete(partId);
-    }
-
-    for (const partId of nextSet) {
-      set.add(partId as NodeIdentifier);
-    }
+    // Modifies via public methods, so changes are recorded, add() validates.
+    replaceSetValues(set, value, key);
   }
 
   #atId: NodeIdentifier;
@@ -634,14 +634,14 @@ class Node extends ProxyBase {
     replaceSetValues(this.#getIdentifierSet(), value, 'identifier');
   }
 
-  #dateCreated: Date | undefined;
-  /** Value of "dateCreated" at the last checkpoint, `undefined` if not modified since then. */
-  #savedDateCreated: { readonly value: Date | undefined } | undefined;
+  #temporal: Date | undefined;
+  /** Value of "temporal" at the last checkpoint, `undefined` if not modified since then. */
+  #savedTemporal: { readonly value: Date | undefined } | undefined;
 
-  #setDateCreated(value: unknown): void {
+  #setTemporal(value: unknown): void {
     this.#assertUnlocked();
 
-    if (value === this.#dateCreated) {
+    if (value === this.#temporal) {
       return;
     }
 
@@ -652,14 +652,14 @@ class Node extends ProxyBase {
       const time = Date.prototype.getTime.call(value);
 
       if (Number.isNaN(time)) {
-        throw new TypeError('"dateCreated" must be a valid date');
+        throw new TypeError('"temporal" must be a valid date');
       }
 
       nextValue = Object.freeze(new FrozenDate(time));
     }
 
-    this.#savedDateCreated ??= Object.freeze({ value: this.#dateCreated });
-    this.#dateCreated = nextValue;
+    this.#savedTemporal ??= Object.freeze({ value: this.#temporal });
+    this.#temporal = nextValue;
   }
 }
 

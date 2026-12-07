@@ -229,7 +229,7 @@ scenario(
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
-      .and('a parent node is added and two child nodes are added with "dateCreated" property', precondition => {
+      .and('a parent node is added and two child nodes are added with "temporal" property', precondition => {
         precondition.controller.edit(transaction => {
           transaction.upsert('_:parent', () => ({
             '@id': '_:parent',
@@ -242,7 +242,7 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:1']),
             isPartOf: new Set(['_:parent']),
-            dateCreated: new Date()
+            temporal: new Date()
           }));
 
           transaction.upsert('_:child-2', () => ({
@@ -250,14 +250,14 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:2']),
             isPartOf: new Set(['_:parent']),
-            dateCreated: new Date()
+            temporal: new Date()
           }));
         });
 
         return precondition;
       })
       .when('getSortedPartIdentifiers()', ({ graph }) =>
-        graph.getSortedPartIdentifiers('_:parent', { ascending: true, by: 'dateCreated' })
+        graph.getSortedPartIdentifiers('_:parent', { ascending: true, by: 'temporal' })
       )
       .then('should return in sorted order', (_, outcome) =>
         assert.deepEqual(Array.from(outcome), ['_:child-1', '_:child-2'])

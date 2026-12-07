@@ -67,7 +67,7 @@ const nodeCoreEntriesSchema = {
    *
    * @see Graph.getSortedPartIdentifiers
    */
-  dateCreated: optional(date())
+  temporal: optional(date())
 } satisfies ObjectEntries;
 
 // TODO: Add JSON literals.

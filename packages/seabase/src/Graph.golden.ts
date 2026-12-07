@@ -1066,7 +1066,7 @@ scenario(
             transaction.upsert('_:person-1', node => {
               assert(node);
 
-              node['@type'].clear(); // Must use UndoableSet.
+              node['@type'].clear(); // Must keep UndoableSet and not spread-cloning to new one.
               node['@type'].add('Doctor');
 
               return node;

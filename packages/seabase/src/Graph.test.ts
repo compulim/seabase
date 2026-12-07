@@ -812,3 +812,98 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.edit() rollback should restore nested containers modified in-place',
+  bdd => {
+    bdd
+      .given('a graph with a node', () => {
+        const precondition = createGraph();
+
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:person', () => ({
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person-1']),
+            name: ['John Doe', 'Johnny'],
+            temporal: new Date(1_000)
+          }))
+        );
+
+        return precondition;
+      })
+
+      .when('the nested containers are modified in-place and then the transactor throws', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:person', node => {
+              const name = node!['name'] as string[];
+
+              node!['@type'].clear();
+              node!['@type'].add('Doctor');
+              node!.identifier!.add('urn:com-example:person-2');
+              name[0] = 'Jane Doe';
+              name.pop();
+              node!.temporal!.setTime(2_000);
+
+              return node!;
+            });
+
+            // Modifying again in the same transaction should not overwrite the snapshot.
+            transaction.upsert('_:person', node => {
+              (node!['name'] as string[]).push('Janie');
+
+              return node!;
+            });
+
+            throw new Error('Artificial error');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
+      .and('should restore "@type"', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:person')!['@type'])).toEqual(['Person'])
+      )
+      .and('should restore "identifier"', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:person')!.identifier!)).toEqual(['urn:com-example:person-1'])
+      )
+      .and('should not resolve the removed identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('urn:com-example:person-2')).toBeUndefined()
+      )
+      .and('should restore custom property array', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe', 'Johnny'])
+      )
+      .and('should restore "temporal"', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')!.temporal!.getTime()).toBe(1_000)
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() commit should keep nested containers modified in-place',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+
+      .when('the nested containers are modified in-place', ({ controller }) =>
+        controller.edit(transaction =>
+          transaction.upsert('_:person', node => {
+            node!['@type'].add('Doctor');
+            (node!['name'] as string[]).push('Johnny');
+
+            return node!;
+          })
+        )
+      )
+
+      .then('should keep "@type"', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:person')!['@type'])).toEqual(['Person', 'Doctor'])
+      )
+      .and('should keep custom property array', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe', 'Johnny'])
+      );
+  },
+  facility
+);

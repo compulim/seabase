@@ -545,3 +545,41 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'catching the error of calling upsert() inside an updater',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when('the error of calling upsert() inside an updater is caught', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:c-1', node => {
+              captureError(() => transaction.delete('_:m-1'));
+
+              return { ...node!, name: ['Modified'] };
+            });
+
+            // Should not be able to continue the transaction.
+            captureError(() => transaction.delete('_:m-2'));
+          })
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', 'Transaction cannot be committed after a failed upsert() or delete()')
+      )
+      .and('should have the reentrancy error as cause', (_, error) =>
+        expect(error).toHaveProperty('cause.message', 'upsert() and delete() cannot be called inside an updater')
+      )
+      .and('should roll back the upsert', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('name')
+      )
+      .and('should not delete', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:m-1')).toBeDefined();
+        expect(graph.queryByIdentifier('_:m-2')).toBeDefined();
+      });
+  },
+  facility
+);

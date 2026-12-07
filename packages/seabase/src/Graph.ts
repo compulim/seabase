@@ -43,7 +43,16 @@ type TransactionState = {
   readonly nodesToCheckpoint: Set<Undoable<Node>>;
   /** Part sets modified during this transaction, they will be checkpointed on success or restored on failure. */
   readonly partSetsToCheckpoint: Set<NodeIdentifierSet>;
+  /**
+   * Content of nested containers (e.g. "@type", "identifier", custom property arrays) of existing nodes passed to updater.
+   *
+   * Undoable node is shallow, updater may modify nested containers in-place, they are restored on failure. Lazily created.
+   */
+  snapshots: Map<NestedContainer, readonly unknown[] | number> | undefined;
 };
+
+/** Mutable values which could be nested in a node, excluding part sets which are journaled by themselves. */
+type NestedContainer = Date | Set<unknown> | unknown[];
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
@@ -71,6 +80,47 @@ class GraphChangeEvent extends Event {
   }
 }
 
+const EMPTY_MAP: ReadonlyMap<NestedContainer, readonly unknown[] | number> = Object.freeze(new Map());
+
+/** Snapshots nested containers of the node which are not snapshotted yet in this transaction, O(size of containers). */
+function snapshotContainers(state: TransactionState, node: Node): void {
+  for (const key in node) {
+    if (key === PART_KEYS[0] || key === PART_KEYS[1]) {
+      continue;
+    }
+
+    const value: unknown = node[key];
+
+    if (value instanceof Date || value instanceof Set || Array.isArray(value)) {
+      const snapshots = (state.snapshots ??= new Map());
+
+      snapshots.has(value) ||
+        snapshots.set(value, value instanceof Date ? value.getTime() : Array.from(value as Iterable<unknown>));
+    }
+  }
+}
+
+/** Restores content of the nested container from its snapshot. */
+function restoreContainer(container: NestedContainer, snapshot: readonly unknown[] | number): void {
+  if (container instanceof Date) {
+    container.setTime(snapshot as number);
+  } else if (container instanceof Set) {
+    container.clear();
+
+    for (const value of snapshot as readonly unknown[]) {
+      container.add(value);
+    }
+  } else {
+    const values = snapshot as readonly unknown[];
+
+    container.length = values.length;
+
+    for (let index = 0; index < values.length; index++) {
+      container[index] = values[index];
+    }
+  }
+}
+
 class Graph extends EventTarget {
   constructor(graphSource: GraphUnderlyingSource) {
     super();
@@ -84,7 +134,8 @@ class Graph extends EventTarget {
         const state: TransactionState = {
           affectedNodeIdentifiers: new Set(),
           nodesToCheckpoint: new Set(),
-          partSetsToCheckpoint: new Set()
+          partSetsToCheckpoint: new Set(),
+          snapshots: undefined
         };
 
         // A failed upsert()/delete() may have partially modified the graph, the transaction must not be committed.
@@ -93,7 +144,12 @@ class Graph extends EventTarget {
 
         const assertCallable = (): void => {
           if (updating) {
-            throw new Error('upsert() and delete() cannot be called inside an updater');
+            const error = new Error('upsert() and delete() cannot be called inside an updater');
+
+            // Updater may catch the error, the transaction must not be committed.
+            failure ??= { error };
+
+            throw error;
           } else if (failure) {
             // Fail-fast: the transaction is going to be rolled back, further operations are meaningless.
             throw new Error('upsert() and delete() cannot be called after a failed upsert() or delete()', {
@@ -153,6 +209,10 @@ class Graph extends EventTarget {
 
           for (const partSet of state.partSetsToCheckpoint) {
             restoreNodeIdentifierSet(partSet);
+          }
+
+          for (const [container, snapshot] of state.snapshots ?? EMPTY_MAP) {
+            restoreContainer(container, snapshot);
           }
 
           this.#identifierAliasMap[UndoableSymbol.restore]();
@@ -233,6 +293,9 @@ class Graph extends EventTarget {
 
     // Updater may modify the existing undoable node in-place, it must be restored if anything failed.
     entry && nodesToCheckpoint.add(entry.node);
+
+    // Updater may modify nested containers of the existing node in-place, snapshot them for rollback.
+    entry && snapshotContainers(state, entry.node);
 
     // Snapshot before calling updater, as updater may modify the existing node in-place.
     const prevAtId = entry?.node['@id'];

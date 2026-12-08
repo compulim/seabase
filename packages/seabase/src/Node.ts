@@ -298,6 +298,7 @@ class Node extends ProxyBase {
     }
 
     let changes: NodeChanges;
+    let modifiedCustomKeys: Set<string> | undefined;
 
     try {
       fn();
@@ -305,6 +306,8 @@ class Node extends ProxyBase {
       this.#isLocked = true;
 
       changes = { hasPart: this.#stopRecordingPart('hasPart'), isPartOf: this.#stopRecordingPart('isPartOf') };
+      modifiedCustomKeys = this.#modifiedCustomKeys;
+      this.#modifiedCustomKeys = undefined;
     }
 
     // Constraints which cannot be checked on write are checked after `fn` returned.
@@ -313,7 +316,10 @@ class Node extends ProxyBase {
     }
 
     // Array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after `fn` returned.
-    for (const [key, { values }] of this.#customProperties) {
+    // Only arrays modified in-place are checked, deleted properties are skipped.
+    for (const key of modifiedCustomKeys ?? []) {
+      const values = this.#customProperties.get(key)?.values ?? [];
+
       for (let index = 0, { length } = values; index < length; index++) {
         if (!Object.hasOwn(values, index)) {
           throw new TypeError(`Custom property "${key}" must not contain holes`);
@@ -418,34 +424,44 @@ class Node extends ProxyBase {
 
   #customProperties = createUndoableMap<string, CustomProperty>();
 
-  #createCustomProperty(): CustomProperty {
+  /** Keys of custom properties modified in-place while the node is unlocked, to be checked for holes. */
+  #modifiedCustomKeys: Set<string> | undefined;
+
+  #markCustomPropertyModified(key: string): void {
+    (this.#modifiedCustomKeys ??= new Set()).add(key);
+  }
+
+  #createCustomProperty(key: string): CustomProperty {
     const values = createUndoableArray<CustomPropertyValue>();
     const exposed: CustomPropertyValue[] = new Proxy(values, {
-      defineProperty: (target, key, descriptor) => {
+      defineProperty: (target, index, descriptor) => {
         this.#assertUnlocked();
 
         if ('get' in descriptor || 'set' in descriptor) {
           throw new TypeError('Cannot define accessor on a custom property');
         }
 
-        key === 'length' || !('value' in descriptor) || assertCustomPropertyValue(descriptor.value);
+        index === 'length' || !('value' in descriptor) || assertCustomPropertyValue(descriptor.value);
+        this.#markCustomPropertyModified(key);
 
-        return Reflect.defineProperty(target, key, descriptor);
+        return Reflect.defineProperty(target, index, descriptor);
       },
-      deleteProperty: (target, key) => {
+      deleteProperty: (target, index) => {
         this.#assertUnlocked();
+        this.#markCustomPropertyModified(key);
 
-        return Reflect.deleteProperty(target, key);
+        return Reflect.deleteProperty(target, index);
       },
-      set: (target, key, value, receiver) => {
+      set: (target, index, value, receiver) => {
         if (receiver !== exposed) {
-          return Reflect.set(target, key, value, receiver);
+          return Reflect.set(target, index, value, receiver);
         }
 
         this.#assertUnlocked();
-        key === 'length' || assertCustomPropertyValue(value);
+        index === 'length' || assertCustomPropertyValue(value);
+        this.#markCustomPropertyModified(key);
 
-        return Reflect.set(target, key, value);
+        return Reflect.set(target, index, value);
       }
     });
 
@@ -472,7 +488,7 @@ class Node extends ProxyBase {
       // Writes to the underlying array, `value` cannot be the underlying array as it is never exposed.
       replaceArrayValues(property.values, value, validateCustomPropertyValue);
     } else {
-      const property = this.#createCustomProperty();
+      const property = this.#createCustomProperty(key);
 
       // Add the property after its values are validated, so a failed validation does not leave an empty property.
       replaceArrayValues(property.values, value, validateCustomPropertyValue);

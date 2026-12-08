@@ -169,9 +169,17 @@ class Node extends ProxyBase {
   #checkpointTemporal: Date | undefined;
   /** Lazily created, as most nodes may not have custom properties. */
   #customProperties: UndoableMap<string, CustomProperty> | undefined;
-  /** Arrays modified since the last checkpoint or restore, including those which are no longer attached. */
+  /**
+   * Arrays modified since the last checkpoint or restore, including those which are no longer attached.
+   *
+   * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
+   */
   #dirtyArrays: Set<UndoableArray<CustomPropertyValue>> | undefined;
-  /** Keys of custom properties modified during the current `update()`, they are validated on completion. */
+  /**
+   * Keys of custom properties modified during the current `update()`, they are validated on completion.
+   *
+   * Lazily created and reused across sessions to reduce memory pressure, it is cleared before and after `update()`.
+   */
   #modifiedCustomKeys: Set<string> | undefined;
   #isUpdating = false;
   #commit: NodeCommit | undefined;
@@ -543,7 +551,7 @@ class Node extends ProxyBase {
 
     let changes: NodeUpdateResult['changes'];
 
-    this.#modifiedCustomKeys = undefined;
+    this.#modifiedCustomKeys?.clear();
     this.#isUpdating = true;
 
     try {
@@ -571,24 +579,25 @@ class Node extends ProxyBase {
     }
 
     const customProperties = this.#customProperties;
-    // TypeScript narrowed it to `undefined`, but it is set by the updater.
-    const modifiedCustomKeys = this.#modifiedCustomKeys as Set<string> | undefined;
+    const modifiedCustomKeys = this.#modifiedCustomKeys;
 
-    if (customProperties && modifiedCustomKeys) {
-      // Only modified custom properties are validated.
-      for (const key of modifiedCustomKeys) {
-        const customProperty = customProperties.get(key);
+    if (customProperties && modifiedCustomKeys?.size) {
+      try {
+        // Only modified custom properties are validated.
+        for (const key of modifiedCustomKeys) {
+          const customProperty = customProperties.get(key);
 
-        if (!customProperty) {
-          continue;
-        } else if (!is(customPropertyValueSchema, customProperty.array)) {
-          throw new TypeError(`Value of "${key}" must be an array of boolean, number, or string, without holes`);
+          if (!customProperty) {
+            continue;
+          } else if (!is(customPropertyValueSchema, customProperty.array)) {
+            throw new TypeError(`Value of "${key}" must be an array of boolean, number, or string, without holes`);
+          }
+
+          customProperty.array.length || customProperties.delete(key);
         }
-
-        customProperty.array.length || customProperties.delete(key);
+      } finally {
+        modifiedCustomKeys.clear();
       }
-
-      this.#modifiedCustomKeys = undefined;
     }
 
     // Empty sets are absent.
@@ -629,12 +638,14 @@ class Node extends ProxyBase {
 
     this.#customProperties?.[UndoableSymbol.checkpoint]();
 
-    if (this.#dirtyArrays) {
-      for (const array of this.#dirtyArrays) {
+    const dirtyArrays = this.#dirtyArrays;
+
+    if (dirtyArrays?.size) {
+      for (const array of dirtyArrays) {
         array[UndoableSymbol.checkpoint]();
       }
 
-      this.#dirtyArrays = undefined;
+      dirtyArrays.clear();
     }
 
     this.#checkpointTemporal = this.#temporal;
@@ -652,12 +663,14 @@ class Node extends ProxyBase {
 
     this.#customProperties?.[UndoableSymbol.restore]();
 
-    if (this.#dirtyArrays) {
-      for (const array of this.#dirtyArrays) {
+    const dirtyArrays = this.#dirtyArrays;
+
+    if (dirtyArrays?.size) {
+      for (const array of dirtyArrays) {
         array[UndoableSymbol.restore]();
       }
 
-      this.#dirtyArrays = undefined;
+      dirtyArrays.clear();
     }
 
     this.#presence = (hasPart.size && HAS_PART) | (identifier.size && IDENTIFIER) | (isPartOf.size && IS_PART_OF);

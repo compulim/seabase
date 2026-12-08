@@ -15,6 +15,7 @@ import {
   type NodeIdentifierSetChanges
 } from './NodeIdentifierSet.ts';
 import { EMPTY_SET } from './noOp.ts';
+import FrozenDate from './private/FrozenDate.ts';
 import { createLockableSet, type LockableSet } from './private/LockableSet.ts';
 import { replaceArrayValues, replaceSetValues } from './private/replaceValues.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -77,20 +78,6 @@ const STANDARD_KEYS: ReadonlySet<string | symbol> = Object.freeze(new Set(['@id'
 const SETTABLE_STANDARD_KEYS: ReadonlySet<string | symbol> = Object.freeze(
   new Set(['@type', ...OPTIONAL_STANDARD_KEYS])
 );
-
-/** `Date` which cannot be modified via its setters, e.g. `setTime()`. */
-class FrozenDate extends Date {}
-
-for (const name of Object.getOwnPropertyNames(Date.prototype)) {
-  name.startsWith('set') &&
-    Object.defineProperty(FrozenDate.prototype, name, {
-      value: function () {
-        throw new TypeError('Date is frozen and cannot be modified');
-      }
-    });
-}
-
-Object.freeze(FrozenDate.prototype);
 
 function assertCustomPropertyValue(value: unknown): asserts value is CustomPropertyValue {
   if (typeof value !== 'boolean' && typeof value !== 'string' && (typeof value !== 'number' || Number.isNaN(value))) {

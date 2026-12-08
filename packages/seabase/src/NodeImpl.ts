@@ -250,17 +250,8 @@ class NodeImpl extends ProxyBase implements Node {
     this.#atId = id;
   }
 
-  // Declared as fields instead of accessors, otherwise, TypeScript drops them from the type of spread (`{ ...node }`).
-  // Accessors are defined on the prototype by the static block.
-  // Also validated at runtime, the setter throws.
   /** Always `undefined`, assumed "https://schema.org". */
   declare readonly '@context': undefined;
-  declare readonly '@id': NodeIdentifier;
-  declare '@type': Set<string>;
-  declare hasPart: Set<NodeIdentifier> | undefined;
-  declare identifier: Set<NodeIdentifier> | undefined;
-  declare isPartOf: Set<NodeIdentifier> | undefined;
-  declare temporal: string | undefined;
   [key: string]: unknown;
 
   #atId: NodeIdentifier;
@@ -381,95 +372,87 @@ class NodeImpl extends ProxyBase implements Node {
         throw new TypeError('Cannot set prototype on a node');
       }
     };
+  }
 
-    Object.defineProperties(NodeImpl.prototype, {
-      '@id': {
-        configurable: true,
-        get(this: NodeImpl) {
-          return this.#atId;
-        },
-        set() {
-          throw new TypeError('"@id" of a node cannot be changed');
-        }
-      },
-      '@type': {
-        configurable: true,
-        get(this: NodeImpl) {
-          return this.#atType.current;
-        },
-        set(this: NodeImpl, value: unknown) {
-          this.#assertUpdating();
+  // Setters accept any value and validate at runtime, they throw on invalid value.
+  get '@id'(): NodeIdentifier {
+    return this.#atId;
+  }
 
-          if (typeof value === 'undefined') {
-            throw new TypeError('"@type" of a node is required');
-          }
+  set '@id'(_value: unknown) {
+    throw new TypeError('"@id" of a node cannot be changed');
+  }
 
-          this.#replaceSetValues(this.#atType, value, typeSetSchema, '"@type" must be a Set of string');
-        }
-      },
-      hasPart: {
-        configurable: true,
-        get(this: NodeImpl) {
-          return this.#presence & PRESENCE_HAS_PART ? this.#hasPart.current : undefined;
-        },
-        set(this: NodeImpl, value: unknown) {
-          this.#setPartSet('hasPart', value);
-        }
-      },
-      identifier: {
-        configurable: true,
-        get(this: NodeImpl) {
-          return this.#presence & PRESENCE_IDENTIFIER ? this.#identifier.current : undefined;
-        },
-        set(this: NodeImpl, value: unknown) {
-          this.#assertUpdating();
+  get '@type'(): Set<string> {
+    return this.#atType.current;
+  }
 
-          if (typeof value === 'undefined') {
-            // Replaced instead of cleared, userland may still hold the set.
-            this.#presence & PRESENCE_IDENTIFIER && this.#identifier.replace(EMPTY_SET);
-            this.#presence &= ~PRESENCE_IDENTIFIER;
+  set '@type'(value: unknown) {
+    this.#assertUpdating();
 
-            return;
-          } else if (value instanceof Set && value.has(this.#atId)) {
-            throw new Error('Value of "@id" must not appear in the "identifier" property');
-          }
+    if (typeof value === 'undefined') {
+      throw new TypeError('"@type" of a node is required');
+    }
 
-          this.#replaceSetValues(
-            this.#identifier,
-            value,
-            nodeIdentifierPlainSetSchema,
-            '"identifier" must be a Set of node identifier'
-          );
+    this.#replaceSetValues(this.#atType, value, typeSetSchema, '"@type" must be a Set of string');
+  }
 
-          this.#presence |= PRESENCE_IDENTIFIER;
-        }
-      },
-      isPartOf: {
-        configurable: true,
-        get(this: NodeImpl) {
-          return this.#presence & PRESENCE_IS_PART_OF ? this.#isPartOf.current : undefined;
-        },
-        set(this: NodeImpl, value: unknown) {
-          this.#setPartSet('isPartOf', value);
-        }
-      },
-      temporal: {
-        configurable: true,
-        get(this: NodeImpl) {
-          return this.#temporal;
-        },
-        set(this: NodeImpl, value: unknown) {
-          this.#assertUpdating();
+  get hasPart(): Set<NodeIdentifier> | undefined {
+    return this.#presence & PRESENCE_HAS_PART ? this.#hasPart.current : undefined;
+  }
 
-          if (typeof value !== 'undefined' && !is(temporalSchema, value)) {
-            throw new TypeError('"temporal" must be an ISO timestamp');
-          }
+  set hasPart(value: unknown) {
+    this.#setPartSet('hasPart', value);
+  }
 
-          // String is immutable, it is safe to share.
-          this.#temporal = value;
-        }
-      }
-    });
+  get identifier(): Set<NodeIdentifier> | undefined {
+    return this.#presence & PRESENCE_IDENTIFIER ? this.#identifier.current : undefined;
+  }
+
+  set identifier(value: unknown) {
+    this.#assertUpdating();
+
+    if (typeof value === 'undefined') {
+      // Replaced instead of cleared, userland may still hold the set.
+      this.#presence & PRESENCE_IDENTIFIER && this.#identifier.replace(EMPTY_SET);
+      this.#presence &= ~PRESENCE_IDENTIFIER;
+
+      return;
+    } else if (value instanceof Set && value.has(this.#atId)) {
+      throw new Error('Value of "@id" must not appear in the "identifier" property');
+    }
+
+    this.#replaceSetValues(
+      this.#identifier,
+      value,
+      nodeIdentifierPlainSetSchema,
+      '"identifier" must be a Set of node identifier'
+    );
+
+    this.#presence |= PRESENCE_IDENTIFIER;
+  }
+
+  get isPartOf(): Set<NodeIdentifier> | undefined {
+    return this.#presence & PRESENCE_IS_PART_OF ? this.#isPartOf.current : undefined;
+  }
+
+  set isPartOf(value: unknown) {
+    this.#setPartSet('isPartOf', value);
+  }
+
+  get temporal(): string | undefined {
+    return this.#temporal;
+  }
+
+  set temporal(value: unknown) {
+    this.#assertUpdating();
+
+    if (typeof value !== 'undefined' && !is(temporalSchema, value)) {
+      throw new TypeError('"temporal" must be an ISO timestamp');
+    }
+
+    // String is immutable, it is safe to share.
+    this.#temporal = value;
   }
 
   #assertUpdating(): void {

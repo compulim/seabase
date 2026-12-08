@@ -89,8 +89,8 @@ scenario(
       .given('a node', () => new NodeImpl('_:a'))
 
       .when('"@id" is changed', node =>
-        // @ts-expect-error "@id" is read-only.
-        captureError(() => update(node, () => (node['@id'] = '_:b')))
+        // @ts-expect-error "@id" of a node is read-only.
+        captureError(() => update(node, () => ((node as Node)['@id'] = '_:b')))
       )
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
@@ -497,8 +497,8 @@ scenario(
       .when('"temporal" is set to a Date', node =>
         captureError(() =>
           update(node, () => {
-            // @ts-expect-error "temporal" must be a string.
-            node.temporal = new Date(1);
+            // @ts-expect-error "temporal" of a node must be a string.
+            (node as Node).temporal = new Date(1);
           })
         )
       )

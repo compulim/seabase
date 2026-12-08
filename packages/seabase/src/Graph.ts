@@ -1,13 +1,14 @@
 import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
-import { addPart, assign, deletePart, Node, update, type NodeCommit, type NodeInit, type PartKey } from './Node.ts';
+import { type Node } from './Node.ts';
+import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit, type PartKey } from './NodeImpl.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import allIdenitifers from './schema/private/allIdentifiers.ts';
 
 type GraphTransaction = {
   delete(identifier: NodeIdentifier): boolean;
-  upsert(identifier: NodeIdentifier, updater: (node: Node | undefined) => Node | NodeInit): void;
+  upsert(identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void;
 };
 
 type GraphController = {
@@ -21,7 +22,7 @@ type GraphUnderlyingSource = {
 type GraphEntry = {
   /** Saves or discards changes made to the node, obtained when the node is inserted. */
   readonly commit: NodeCommit;
-  readonly node: Node;
+  readonly node: NodeImpl;
   // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "temporal" property.
   // TODO: Consider using a jump list for quick searching. If jump list is desirable, then build an OM for that.
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
@@ -37,7 +38,7 @@ const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 const INVERSE_PART_KEY = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
 
-function assertNodeInit(value: unknown): asserts value is NodeInit {
+function assertNode(value: unknown): asserts value is Node {
   if (typeof value !== 'object' || value === null) {
     throw new TypeError('Updater must return a node');
   }
@@ -211,16 +212,12 @@ class Graph extends EventTarget {
     return true;
   }
 
-  #upsert(
-    state: TransactionState,
-    identifier: NodeIdentifier,
-    updater: (node: Node | undefined) => Node | NodeInit
-  ): void {
+  #upsert(state: TransactionState, identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void {
     identifier = parse(nodeIdentifierSchema, identifier);
 
     const { affectedNodeIdentifiers, nodesToCommit } = state;
     const entry = this.#queryEntryByIdentifier(identifier);
-    let node: Node;
+    let node: NodeImpl;
     let result: ReturnType<typeof update>;
 
     if (entry) {
@@ -235,7 +232,7 @@ class Graph extends EventTarget {
         const nextNode = updater(node);
 
         if (nextNode !== node) {
-          assertNodeInit(nextNode);
+          assertNode(nextNode);
 
           // Update: "@id" is permanent.
           if (nextNode['@id'] !== atId) {
@@ -249,14 +246,14 @@ class Graph extends EventTarget {
     } else {
       const init = updater(undefined);
 
-      assertNodeInit(init);
+      assertNode(init);
 
       if (this.#state.has(init['@id'])) {
         throw new Error(`"@id" of "${init['@id']}" is already used by another node`);
       }
 
       // Copy userland node into our node, so userland cannot modify it without upsert.
-      node = new Node(init['@id']);
+      node = new NodeImpl(init['@id']);
       result = update(node, () => assign(node, init));
 
       // Insert: the queried identifier must be either "@id" or one of the "identifier" of the new node.
@@ -332,7 +329,7 @@ class Graph extends EventTarget {
   }
 
   /** Marks "@id" and "identifier" of the node as affected. */
-  #markAffected(state: TransactionState, node: Node): void {
+  #markAffected(state: TransactionState, node: NodeImpl): void {
     const { affectedNodeIdentifiers } = state;
 
     for (const identifier of allIdenitifers(node)) {

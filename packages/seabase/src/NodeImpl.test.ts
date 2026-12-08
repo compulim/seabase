@@ -1,7 +1,8 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { addPart, assign, deletePart, Node, update, type NodeCommit, type NodeInit } from './Node.ts';
+import { type Node } from './Node.ts';
+import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -17,11 +18,11 @@ function captureError(fn: () => void): unknown {
 }
 
 scenario(
-  'Node is an expando object',
+  'NodeImpl is an expando object',
   bdd => {
     bdd
       .given('a node with properties', () => {
-        const node = new Node('_:a');
+        const node = new NodeImpl('_:a');
 
         update(node, () => {
           node['@type'] = new Set(['Person']);
@@ -34,7 +35,7 @@ scenario(
 
       .when('it is read', () => {})
 
-      .then('should be instance of Node', node => expect(node).toBeInstanceOf(Node))
+      .then('should be instance of NodeImpl', node => expect(node).toBeInstanceOf(NodeImpl))
       .and('should have "@id"', node => expect(node['@id']).toBe('_:a'))
       .and('should have "@type"', node => expect(Array.from(node['@type'])).toEqual(['Person']))
       .and('should have custom property', node => expect(Array.from(node['name'] as string[])).toEqual(['John Doe']))
@@ -50,11 +51,11 @@ scenario(
 );
 
 scenario(
-  'Node modified outside of update()',
+  'NodeImpl modified outside of update()',
   bdd => {
     bdd
       .given('a node', () => {
-        const node = new Node('_:a');
+        const node = new NodeImpl('_:a');
 
         update(node, () => {
           node['name'] = ['John Doe'];
@@ -82,10 +83,10 @@ scenario(
 );
 
 scenario(
-  'Node validation in update()',
+  'NodeImpl validation in update()',
   bdd => {
     bdd
-      .given('a node', () => new Node('_:a'))
+      .given('a node', () => new NodeImpl('_:a'))
 
       .when('"@id" is changed', node =>
         // @ts-expect-error "@id" is read-only.
@@ -109,10 +110,10 @@ scenario(
 );
 
 scenario(
-  'Node with custom array having holes',
+  'NodeImpl with custom array having holes',
   bdd => {
     bdd
-      .given('a node', () => new Node('_:a'))
+      .given('a node', () => new NodeImpl('_:a'))
 
       .when('custom array has holes', node =>
         captureError(() =>
@@ -129,11 +130,11 @@ scenario(
 );
 
 scenario(
-  'Node setter is atomic',
+  'NodeImpl setter is atomic',
   bdd => {
     bdd
       .given('a node with "hasPart"', () => {
-        const node = new Node('_:a');
+        const node = new NodeImpl('_:a');
 
         update(node, () => {
           node.hasPart = new Set<NodeIdentifier>(['_:b']);
@@ -165,11 +166,11 @@ scenario(
 );
 
 scenario(
-  'Node empty containers',
+  'NodeImpl empty containers',
   bdd => {
     bdd
       .given('a node with "hasPart" and custom property', () => {
-        const node = new Node('_:a');
+        const node = new NodeImpl('_:a');
 
         update(node, () => {
           node.hasPart = new Set<NodeIdentifier>(['_:b']);
@@ -194,11 +195,11 @@ scenario(
 );
 
 scenario(
-  'Node commit',
+  'NodeImpl commit',
   bdd => {
     bdd
       .given('a node checkpointed', () => {
-        const node = new Node('_:a');
+        const node = new NodeImpl('_:a');
 
         const { commit } = update(node, () => {
           node['@type'] = new Set(['Person']);
@@ -238,11 +239,11 @@ scenario(
 );
 
 scenario(
-  'Node "temporal" must be an ISO timestamp',
+  'NodeImpl "temporal" must be an ISO timestamp',
   bdd => {
     bdd
       .given('a node with "temporal"', () => {
-        const node = new Node('_:a');
+        const node = new NodeImpl('_:a');
 
         update(node, () => {
           node.temporal = '1970-01-01T00:00:00.000Z';
@@ -288,10 +289,10 @@ scenario(
 );
 
 scenario(
-  'Node parts modified by friends',
+  'NodeImpl parts modified by friends',
   bdd => {
     bdd
-      .given('a node', () => new Node('_:a'))
+      .given('a node', () => new NodeImpl('_:a'))
 
       .when('addPart() is called outside of update()', node => addPart(node, 'hasPart', '_:b'))
 
@@ -307,10 +308,10 @@ scenario(
 );
 
 scenario(
-  'Node "@context"',
+  'NodeImpl "@context"',
   bdd => {
     bdd
-      .given('a node', () => new Node('_:a'))
+      .given('a node', () => new NodeImpl('_:a'))
 
       .when('"@context" is read', node => node['@context'])
 
@@ -340,7 +341,7 @@ scenario(
 );
 
 /** Updates the node, on failure, restores the node like the graph does and returns the error. */
-function tryUpdate(node: Node, fn: () => void): unknown {
+function tryUpdate(node: NodeImpl, fn: () => void): unknown {
   const { commit } = update(node, () => {});
 
   commit('checkpoint');
@@ -353,10 +354,10 @@ function tryUpdate(node: Node, fn: () => void): unknown {
 }
 
 scenario(
-  'Node with "@id" in "identifier"',
+  'NodeImpl with "@id" in "identifier"',
   bdd => {
     bdd
-      .given('a node', () => new Node('_:person'))
+      .given('a node', () => new NodeImpl('_:person'))
 
       .when('assigned with its "@id" in "identifier"', node =>
         tryUpdate(node, () =>
@@ -391,9 +392,9 @@ scenario(
 
 for (const key of ['hasPart', 'isPartOf'] as const) {
   scenario(
-    `Node with "${key}"`,
+    `NodeImpl with "${key}"`,
     bdd => {
-      const init: NodeInit = {
+      const init: Node = {
         '@id': '_:person',
         '@type': new Set(['Person']),
         identifier: new Set(['urn:com-example:person'])
@@ -401,7 +402,7 @@ for (const key of ['hasPart', 'isPartOf'] as const) {
 
       bdd
         .given('a node with "identifier"', () => {
-          const node = new Node('_:person');
+          const node = new NodeImpl('_:person');
 
           tryUpdate(node, () => assign(node, init));
 

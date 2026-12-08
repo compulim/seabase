@@ -83,7 +83,7 @@ scenario(
       )
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
-      .and('should be partially modified', array => expect(Array.from(array)).toEqual(['b', 'x', 'y', 'z']));
+      .and('should not modify', array => expect(Array.from(array)).toEqual(['a', 'x', 'y', 'z']));
   },
   facility
 );
@@ -94,31 +94,49 @@ scenario(
     bdd
       .given('a set', () => createCountingSet(['a', 'b', 'c']))
 
-      .when('replaced with a Set of same values', ({ set }) => replaceSetValues(set, new Set(['c', 'b', 'a']), 'x'))
+      .when('replaced with a Set of same values', ({ set }) =>
+        replaceSetValues(set, new Set(['c', 'b', 'a']), 'x', validateString)
+      )
 
       .then('should not modify', ({ counts, set }) => {
         expect(counts).toEqual({ add: 0, delete: 0 });
         expect(Array.from(set)).toEqual(['a', 'b', 'c']);
       })
 
-      .when('replaced with a Set of some values replaced', ({ set }) => replaceSetValues(set, new Set(['b', 'd']), 'x'))
+      .when('replaced with a Set of some values replaced', ({ set }) =>
+        replaceSetValues(set, new Set(['b', 'd']), 'x', validateString)
+      )
 
       .then('should only modify changed values', ({ counts, set }) => {
         expect(counts).toEqual({ add: 1, delete: 2 });
         expect(Array.from(set)).toEqual(['b', 'd']);
       })
 
-      .when('replaced with an iterator of itself', ({ set }) => replaceSetValues(set, set.values(), 'x'))
+      .when('replaced with an iterator of itself', ({ set }) =>
+        replaceSetValues(set, set.values(), 'x', validateString)
+      )
 
       .then('should not modify', ({ set }) => expect(Array.from(set)).toEqual(['b', 'd']))
 
-      .when('replaced with undefined', ({ set }) => replaceSetValues(set, undefined, 'x'))
+      .when('replaced with undefined', ({ set }) => replaceSetValues(set, undefined, 'x', validateString))
 
       .then('should clear', ({ set }) => expect(set.size).toBe(0))
 
-      .when('replaced with a non-iterable', ({ set }) => captureError(() => replaceSetValues(set, 1, 'x')))
+      .when('replaced with a non-iterable', ({ set }) =>
+        captureError(() => replaceSetValues(set, 1, 'x', validateString))
+      )
 
-      .then('should throw', (_, error) => expect(error).toEqual(new TypeError('"x" must be iterable')));
+      .then('should throw', (_, error) => expect(error).toEqual(new TypeError('"x" must be iterable')))
+
+      .when('replaced with a Set containing an invalid value', ({ set }) => {
+        set.add('a');
+        set.add('b');
+
+        return captureError(() => replaceSetValues(set, new Set(['b', 'c', 1]), 'x', validateString));
+      })
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .and('should not modify', ({ set }) => expect(Array.from(set)).toEqual(['a', 'b']));
   },
   facility
 );

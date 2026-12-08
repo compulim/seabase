@@ -10,6 +10,7 @@ import {
   create as createNodeIdentifierSet,
   recordChanges,
   restore as restoreNodeIdentifierSet,
+  validate as validateNodeIdentifier,
   type NodeIdentifierSet,
   type NodeIdentifierSetChanges
 } from './NodeIdentifierSet.ts';
@@ -48,7 +49,7 @@ type NodeInternals = {
    * Unlocks the node, calls `fn` to modify it, then locks it, even if `fn` throws.
    *
    * After `fn` returned, throws if constraints which cannot be checked on write are not met, e.g. "@type" must not be
-   * empty, or a bulk edit (i.e. setter) failed midway.
+   * empty.
    *
    * @returns Changes of "hasPart" and "isPartOf" made by `fn`.
    */
@@ -178,7 +179,7 @@ class Node extends ProxyBase {
 
     deleteProperty(target: object, key: string | symbol): boolean {
       if (isCustomKey(key)) {
-        this.node.#bulkEdit(() => this.node.#setCustomProperty(key, undefined));
+        this.node.#setCustomProperty(key, undefined);
       } else if (OPTIONAL_STANDARD_KEYS.has(key)) {
         Reflect.set(target, key, undefined, this.node);
       } else {
@@ -221,7 +222,7 @@ class Node extends ProxyBase {
         // Objects inheriting from the node (e.g. Object.create(node)) do not modify the node.
         return Reflect.set(target, key, value, receiver);
       } else if (isCustomKey(key)) {
-        this.node.#bulkEdit(() => this.node.#setCustomProperty(key, value));
+        this.node.#setCustomProperty(key, value);
 
         return true;
       } else if (SETTABLE_STANDARD_KEYS.has(key)) {
@@ -261,7 +262,7 @@ class Node extends ProxyBase {
           return this.#temporal;
         },
         set(this: Node, value: unknown) {
-          this.#bulkEdit(() => this.#setTemporal(value));
+          this.#setTemporal(value);
         }
       }
     };
@@ -278,13 +279,13 @@ class Node extends ProxyBase {
           return this.#hasSet(key) ? this.#getSet(key) : undefined;
         },
         set(this: Node, value: unknown) {
-          this.#bulkEdit(() => {
-            // Clearing an absent optional set is no-op, so it is not created.
-            const set = typeof value === 'undefined' && key !== '@type' ? this.#getSet(key) : this.#getOrCreateSet(key);
+          this.#assertUnlocked();
 
-            // Values are replaced in-place, the set instance is never replaced.
-            set && replaceSetValues(set, value, key);
-          });
+          // Clearing an absent optional set is no-op, so it is not created.
+          const set = typeof value === 'undefined' && key !== '@type' ? this.#getSet(key) : this.#getOrCreateSet(key);
+
+          // Values are replaced in-place atomically, the set instance is never replaced.
+          set && replaceSetValues(set, value, key, next => this.#validateSetValue(key, set, next));
         }
       };
     }
@@ -299,9 +300,6 @@ class Node extends ProxyBase {
     hasPart: undefined,
     isPartOf: undefined
   };
-
-  /** Error thrown by a bulk edit (i.e. setter) while unlocked, the node could be partially modified. */
-  #bulkEditError: { readonly error: unknown } | undefined;
 
   #update(fn: () => void): NodeChanges {
     this.#unlock();
@@ -331,7 +329,6 @@ class Node extends ProxyBase {
     }
 
     this.#isLocked = false;
-    this.#bulkEditError = undefined;
     this.#changedCustomValues = undefined;
 
     // Userland can only modify part sets while they are being recorded.
@@ -366,27 +363,8 @@ class Node extends ProxyBase {
     }
   }
 
-  /**
-   * Bulk edits (i.e. setters) are not atomic, they could fail after partially modified the node.
-   *
-   * If it failed, the node is marked as failed, so the upsert fails even if userland caught the error.
-   */
-  #bulkEdit(fn: () => void): void {
-    this.#assertUnlocked();
-
-    try {
-      fn();
-    } catch (error) {
-      this.#bulkEditError ??= Object.freeze({ error });
-
-      throw error;
-    }
-  }
-
   #assertValid(): void {
-    if (this.#bulkEditError) {
-      throw new Error('Node was partially modified by a failed bulk edit', { cause: this.#bulkEditError.error });
-    } else if (!this.#atType.size) {
+    if (!this.#atType.size) {
       throw new Error('"@type" must have at least 1 value');
     }
 
@@ -527,7 +505,10 @@ class Node extends ProxyBase {
   /** Custom property arrays modified in-place while unlocked, they must be checked for holes before locking. */
   #changedCustomValues: Set<CustomPropertyValue[]> | undefined;
 
+  /** Atomically sets or deletes the custom property, if validation failed, the node is not modified. */
   #setCustomProperty(key: string, value: unknown): void {
+    this.#assertUnlocked();
+
     if (typeof value === 'undefined') {
       this.#customProperties.delete(key);
 
@@ -536,17 +517,20 @@ class Node extends ProxyBase {
       throw new TypeError(`Value of custom property "${key}" must be an array`);
     }
 
-    let property = this.#customProperties.get(key);
+    const property = this.#customProperties.get(key);
 
     if (property?.exposed === value) {
       return;
-    } else if (!property) {
-      property = this.#createCustomProperty();
+    } else if (property) {
+      // Writes to the underlying array, `value` cannot be the underlying array as it is never exposed.
+      replaceArrayValues(property.values, value, validateCustomPropertyValue);
+    } else {
+      const property = this.#createCustomProperty();
+
+      // Add the property after its values are validated, so a failed validation does not leave an empty property.
+      replaceArrayValues(property.values, value, validateCustomPropertyValue);
       this.#customProperties.set(key, property);
     }
-
-    // Writes to the underlying array, `value` cannot be the underlying array as it is never exposed.
-    replaceArrayValues(property.values, value, validateCustomPropertyValue);
   }
 
   #atId: NodeIdentifier;
@@ -584,18 +568,29 @@ class Node extends ProxyBase {
   #createIdentifierSet(): LockableSet<NodeIdentifier> {
     return createLockableSet({
       assertWritable: () => this.#assertUnlocked(),
-      validate: value => {
-        const identifier = parse(nodeIdentifierSchema, value);
-
-        if (identifier === this.#atId) {
-          throw new Error('Value of "@id" must not appear in the "identifier" property');
-        } else if (this.#parts.hasPart?.has(identifier) || this.#parts.isPartOf?.has(identifier)) {
-          throw new Error('Value of "hasPart" or "isPartOf" must not appear in the "identifier" property');
-        }
-
-        return identifier;
-      }
+      validate: value => this.#validateIdentifier(value)
     });
+  }
+
+  #validateIdentifier(value: unknown): NodeIdentifier {
+    const identifier = parse(nodeIdentifierSchema, value);
+
+    if (identifier === this.#atId) {
+      throw new Error('Value of "@id" must not appear in the "identifier" property');
+    } else if (this.#parts.hasPart?.has(identifier) || this.#parts.isPartOf?.has(identifier)) {
+      throw new Error('Value of "hasPart" or "isPartOf" must not appear in the "identifier" property');
+    }
+
+    return identifier;
+  }
+
+  /** Throws if the value cannot be added to the set, same validation as `set.add()`, without modifying the set. */
+  #validateSetValue(key: SetKey, set: Set<unknown>, value: unknown): void {
+    key === '@type'
+      ? validateType(value)
+      : key === 'identifier'
+        ? this.#validateIdentifier(value)
+        : validateNodeIdentifier(set as NodeIdentifierSet, value);
   }
 
   #getOrCreatePart(key: PartKey): NodeIdentifierSet {
@@ -620,6 +615,8 @@ class Node extends ProxyBase {
   #savedTemporal: { readonly value: Date | undefined } | undefined;
 
   #setTemporal(value: unknown): void {
+    this.#assertUnlocked();
+
     if (value === this.#temporal) {
       return;
     }

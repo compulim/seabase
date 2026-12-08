@@ -53,6 +53,8 @@ type NodeIdentifierSetInternals = {
   recordChanges(set: NodeIdentifierSet): () => NodeIdentifierSetChanges;
   /** Discards changes made since the last checkpoint or restore, the order of re-added identifiers is not preserved. */
   restore(set: NodeIdentifierSet): void;
+  /** Throws if userland cannot add the value, i.e. validations of `add()` without modifying the set. */
+  validate(set: NodeIdentifierSet, value: unknown): void;
 };
 
 // Graph-internal functions which can access private fields, populated by the static block of `NodeIdentifierSet`.
@@ -143,6 +145,7 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
 
       set.#journal = undefined;
     };
+    internals.validate = (set, value) => set.#validate(value);
   }
 
   #add(identifier: NodeIdentifier): boolean {
@@ -175,6 +178,14 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
       : journal.set(identifier, change);
   }
 
+  #validate(value: unknown): asserts value is NodeIdentifier {
+    if (!is(nodeIdentifierSchema, value)) {
+      throw new TypeError('Value must be a node identifier');
+    }
+
+    this.#assertAddable?.(value);
+  }
+
   #assertWritable(): void {
     if (!this.#recording) {
       throw new Error('Set can only be modified inside the updater of the node owning it');
@@ -191,12 +202,7 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
 
   override add(value: NodeIdentifier): this {
     this.#assertWritable();
-
-    if (!is(nodeIdentifierSchema, value)) {
-      throw new TypeError('Value must be a node identifier');
-    }
-
-    this.#assertAddable?.(value);
+    this.#validate(value);
 
     this.#add(value) && this.#recordAdd(value);
 
@@ -227,7 +233,8 @@ class NodeIdentifierSet extends Set<NodeIdentifier> {
   }
 }
 
-const { addIdentifier, checkpoint, create, deleteIdentifier, isNodeIdentifierSet, recordChanges, restore } = internals;
+const { addIdentifier, checkpoint, create, deleteIdentifier, isNodeIdentifierSet, recordChanges, restore, validate } =
+  internals;
 
 export {
   addIdentifier,
@@ -237,6 +244,7 @@ export {
   isNodeIdentifierSet,
   recordChanges,
   restore,
+  validate,
   type NodeIdentifierSet,
   type NodeIdentifierSetChanges
 };

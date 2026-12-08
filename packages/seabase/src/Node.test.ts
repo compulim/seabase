@@ -277,7 +277,8 @@ scenario(
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(Error))
+      .and('should not modify', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:b', 'urn:c']))
+      .and('should consider the error handled', (_, { error }) => expect(error).toBeUndefined())
 
       .when('set to undefined', node => {
         update(node, () => (node.identifier = undefined));
@@ -317,7 +318,7 @@ scenario(
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should not add "@id"', node => expect(node.hasPart?.has('_:node')).toBe(false))
+      .and('should not modify', node => expect(node).not.toHaveProperty('hasPart'))
 
       .when('a value of "hasPart" is added to "identifier"', node =>
         edit(node, () => {
@@ -511,31 +512,53 @@ scenario(
 );
 
 scenario(
-  'A failed bulk edit',
+  'A failed setter',
   bdd => {
     bdd
-      .given('a node with "@type" of "Thing" and "Person"', () => {
+      .given('a node with "@type", "hasPart" and a custom property', () => {
         const node = new Node('_:node');
 
-        update(node, () => (node['@type'] = new Set(['Thing', 'Person'])));
+        update(node, () => {
+          node['@type'] = new Set(['Thing', 'Person']);
+          node.hasPart = new Set(['_:a']);
+          node['name'] = ['John Doe'];
+        });
 
         return node;
       })
 
-      .when('a setter throws midway and the error is caught', node =>
+      .when('the "@type" setter throws and the error is caught', node =>
         edit(node, () => captureError(() => ((node as { '@type': unknown })['@type'] = ['Employee', ''])))
       )
 
       .then('should throw from the setter', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
-      .and('should be partially modified', node => expect(Array.from(node['@type'])).toEqual(['Employee']))
-      .and('should fail the update with the error as cause', (_, { error, result }) => {
-        expect(error).toBeInstanceOf(Error);
-        expect((error as Error).cause).toBe(result);
-      })
+      .and('should not modify "@type"', node => expect(Array.from(node['@type'])).toEqual(['Thing', 'Person']))
+      .and('should consider the error handled', (_, { error }) => expect(error).toBeUndefined())
 
-      .when('updated again', node => edit(node, () => (node['@type'] = new Set(['Person']))))
+      .when('the "hasPart" setter throws and the error is caught', node =>
+        edit(node, () => captureError(() => (node.hasPart = new Set(['_:b', '_:node']))))
+      )
 
-      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined());
+      .then('should throw from the setter', (_, { result }) => expect(result).toBeInstanceOf(Error))
+      .and('should not modify "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:a']))
+      .and('should not report changes', (_, { changes }) => expect(changes?.hasPart.added.size).toBe(0))
+      .and('should consider the error handled', (_, { error }) => expect(error).toBeUndefined())
+
+      .when('an existing custom property is set with an invalid value and the error is caught', node =>
+        edit(node, () => captureError(() => (node['name'] = ['Johnny', {}])))
+      )
+
+      .then('should throw from the setter', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
+      .and('should not modify the property', node => expect(node['name']).toEqual(['John Doe']))
+      .and('should consider the error handled', (_, { error }) => expect(error).toBeUndefined())
+
+      .when('a new custom property is set with an invalid value and the error is caught', node =>
+        edit(node, () => captureError(() => (node['age'] = [30, {}])))
+      )
+
+      .then('should throw from the setter', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
+      .and('should not add the property', node => expect(node).not.toHaveProperty('age'))
+      .and('should consider the error handled', (_, { error }) => expect(error).toBeUndefined());
   },
   facility
 );

@@ -188,7 +188,7 @@ scenario(
 );
 
 scenario(
-  'updater catching a failed bulk edit',
+  'updater catching an error thrown by a setter',
   bdd => {
     bdd
       .given('a graph with 2 nodes', createGraph)
@@ -200,7 +200,7 @@ scenario(
               try {
                 node!['name'] = ['AA', {}];
               } catch {
-                // Intentionally ignored, the node is partially modified.
+                // Intentionally ignored, setters are atomic, the node is not modified.
               }
 
               return node!;
@@ -209,8 +209,8 @@ scenario(
         )
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should roll back', ({ graph }) => expect(graph.queryByIdentifier('_:a')!['name']).toEqual(['A']));
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should not modify the node', ({ graph }) => expect(graph.queryByIdentifier('_:a')!['name']).toEqual(['A']));
   },
   facility
 );

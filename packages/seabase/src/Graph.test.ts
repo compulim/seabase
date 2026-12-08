@@ -602,7 +602,10 @@ scenario(
       .given('a graph and a controller', createGraph)
 
       .when('a node is upserted', ({ controller }) => {
-        const updater = mock.fn((_: Node | undefined): NodeInit => ({ '@id': '_:person', '@type': new Set(['Person']) }));
+        const updater = mock.fn((_: Node | undefined): NodeInit => ({
+          '@id': '_:person',
+          '@type': new Set(['Person'])
+        }));
 
         controller.edit(transaction => transaction.upsert('_:person', updater));
 

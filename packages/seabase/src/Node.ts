@@ -75,7 +75,11 @@ class FrozenDate extends Date {
   static {
     for (const name of Object.getOwnPropertyNames(Date.prototype)) {
       name.startsWith('set') &&
-        Object.defineProperty(FrozenDate.prototype, name, { configurable: true, value: throwFrozenDate, writable: true });
+        Object.defineProperty(FrozenDate.prototype, name, {
+          configurable: true,
+          value: throwFrozenDate,
+          writable: true
+        });
     }
   }
 }
@@ -611,7 +615,10 @@ class Node extends ProxyBase {
       }
     }
 
-    return { changes, commit: (this.#commit ??= mode => (mode === 'checkpoint' ? this.#checkpoint() : this.#restore())) };
+    return {
+      changes,
+      commit: (this.#commit ??= mode => (mode === 'checkpoint' ? this.#checkpoint() : this.#restore()))
+    };
   }
 
   #checkpoint(): void {

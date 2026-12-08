@@ -135,9 +135,7 @@ class NodeIdentifierSet<T extends string = NodeIdentifier> extends Set<T> {
 
         set.#recording = set.#recordedAdded = set.#recordedRemoved = undefined;
 
-        return added?.size || removed?.size
-          ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET }
-          : NO_CHANGES;
+        return added?.size || removed?.size ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_CHANGES;
       };
     };
     internals.restore = set => {

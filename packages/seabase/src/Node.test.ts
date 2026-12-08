@@ -1,0 +1,276 @@
+import { scenario } from '@testduet/given-when-then';
+import { expect } from 'expect';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { addPart, deletePart, Node, update, type NodeCommit } from './Node.ts';
+import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
+
+const facility = { afterEach, beforeEach, describe, it };
+
+function captureError(fn: () => void): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+
+  return undefined;
+}
+
+scenario(
+  'Node is an expando object',
+  bdd => {
+    bdd
+      .given('a node with properties', () => {
+        const node = new Node('_:a');
+
+        update(node, () => {
+          node['@type'] = new Set(['Person']);
+          node.identifier = new Set<NodeIdentifier>(['https://example.com/a']);
+          node['name'] = ['John Doe'];
+        });
+
+        return node;
+      })
+
+      .when('it is read', () => {})
+
+      .then('should be instance of Node', node => expect(node).toBeInstanceOf(Node))
+      .and('should have "@id"', node => expect(node['@id']).toBe('_:a'))
+      .and('should have "@type"', node => expect(Array.from(node['@type'])).toEqual(['Person']))
+      .and('should have custom property', node => expect(Array.from(node['name'] as string[])).toEqual(['John Doe']))
+      .and('should not have absent "hasPart"', node => {
+        expect(node.hasPart).toBeUndefined();
+        expect('hasPart' in node).toBe(false);
+      })
+      .and('should spread own keys', node =>
+        expect(Object.keys({ ...node })).toEqual(['@id', '@type', 'identifier', 'name'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Node modified outside of update()',
+  bdd => {
+    bdd
+      .given('a node', () => {
+        const node = new Node('_:a');
+
+        update(node, () => {
+          node['name'] = ['John Doe'];
+        });
+
+        return node;
+      })
+
+      .when('a property is set', node => captureError(() => (node['@type'] = new Set(['Person']))))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not change', node => expect(Array.from(node['@type'])).toEqual(['Thing']))
+
+      .when('"@type" is mutated', node => captureError(() => node['@type'].add('Person')))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not change', node => expect(Array.from(node['@type'])).toEqual(['Thing']))
+
+      .when('custom array is mutated', node => captureError(() => (node['name'] as string[]).push('Mary')))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not change', node => expect(Array.from(node['name'] as string[])).toEqual(['John Doe']));
+  },
+  facility
+);
+
+scenario(
+  'Node validation in update()',
+  bdd => {
+    bdd
+      .given('a node', () => new Node('_:a'))
+
+      .when('"@id" is changed', node => captureError(() => update(node, () => (node['@id'] = '_:b'))))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not change "@id"', node => expect(node['@id']).toBe('_:a'))
+
+      .when('"@type" is emptied', node => captureError(() => update(node, () => node['@type'].clear())))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+
+      .when('update() is nested', node => captureError(() => update(node, () => update(node, () => {}))))
+
+      .then('should throw', (_, error) =>
+        expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining('update()') }))
+      );
+  },
+  facility
+);
+
+scenario(
+  'Node with custom array having holes',
+  bdd => {
+    bdd
+      .given('a node', () => new Node('_:a'))
+
+      .when('custom array has holes', node =>
+        captureError(() =>
+          update(node, () => {
+            node['name'] = ['John Doe'];
+            (node['name'] as string[])[2] = 'Mary';
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error));
+  },
+  facility
+);
+
+scenario(
+  'Node setter is atomic',
+  bdd => {
+    bdd
+      .given('a node with "hasPart"', () => {
+        const node = new Node('_:a');
+
+        update(node, () => {
+          node.hasPart = new Set<NodeIdentifier>(['_:b']);
+        });
+
+        return node;
+      })
+
+      .when('"hasPart" is set to invalid values and the error is caught', node => {
+        let error: unknown;
+
+        update(node, () => {
+          error = captureError(() => (node.hasPart = new Set(['_:c', 'invalid'] as NodeIdentifier[])));
+        });
+
+        return error;
+      })
+
+      .then('setter should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not change "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
+
+      .when('"hasPart" references itself', node =>
+        captureError(() => update(node, () => (node.hasPart = new Set<NodeIdentifier>(['_:a']))))
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error));
+  },
+  facility
+);
+
+scenario(
+  'Node empty containers',
+  bdd => {
+    bdd
+      .given('a node with "hasPart" and custom property', () => {
+        const node = new Node('_:a');
+
+        update(node, () => {
+          node.hasPart = new Set<NodeIdentifier>(['_:b']);
+          node['name'] = ['John Doe'];
+        });
+
+        return node;
+      })
+
+      .when('containers are emptied', node =>
+        update(node, () => {
+          node.hasPart?.clear();
+          (node['name'] as string[]).length = 0;
+        })
+      )
+
+      .then('should remove "hasPart"', node => expect(node.hasPart).toBeUndefined())
+      .and('should remove custom property', node => expect('name' in node).toBe(false))
+      .and('should not be in own keys', node => expect(Object.keys(node)).toEqual(['@id', '@type']));
+  },
+  facility
+);
+
+scenario(
+  'Node commit',
+  bdd => {
+    bdd
+      .given('a node checkpointed', () => {
+        const node = new Node('_:a');
+
+        const { commit } = update(node, () => {
+          node['@type'] = new Set(['Person']);
+          node['name'] = ['John Doe'];
+          node.temporal = new Date(0);
+        });
+
+        commit('checkpoint');
+
+        return { commit, node };
+      })
+
+      .when('the node is modified and restored', ({ commit, node }) => {
+        const result = update(node, () => {
+          node['@type'].add('Employee');
+          (node['name'] as string[]).push('Johnny');
+          node['title'] = ['Engineer'];
+          node.isPartOf = new Set<NodeIdentifier>(['_:b']);
+          node.temporal = undefined;
+        });
+
+        commit('restore');
+
+        return result.commit;
+      })
+
+      .then('should return the same commit', ({ commit }, nextCommit: NodeCommit) => expect(nextCommit).toBe(commit))
+      .and('should restore "@type"', ({ node }) => expect(Array.from(node['@type'])).toEqual(['Person']))
+      .and('should restore custom property', ({ node }) => {
+        expect(Array.from(node['name'] as string[])).toEqual(['John Doe']);
+        expect('title' in node).toBe(false);
+      })
+      .and('should restore "isPartOf"', ({ node }) => expect(node.isPartOf).toBeUndefined())
+      .and('should restore "temporal"', ({ node }) => expect(node.temporal?.getTime()).toBe(0));
+  },
+  facility
+);
+
+scenario(
+  'Node "temporal" is frozen',
+  bdd => {
+    bdd
+      .given('a node with "temporal"', () => {
+        const node = new Node('_:a');
+
+        update(node, () => {
+          node.temporal = new Date(0);
+        });
+
+        return node;
+      })
+
+      .when('"temporal" is mutated', node => captureError(() => node.temporal?.setTime(1)))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not change', node => expect(node.temporal?.getTime()).toBe(0));
+  },
+  facility
+);
+
+scenario(
+  'Node parts modified by friends',
+  bdd => {
+    bdd
+      .given('a node', () => new Node('_:a'))
+
+      .when('addPart() is called outside of update()', node => addPart(node, 'hasPart', '_:b'))
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should add to "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
+
+      .when('deletePart() is called outside of update()', node => deletePart(node, 'hasPart', '_:b'))
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should remove "hasPart"', node => expect(node.hasPart).toBeUndefined());
+  },
+  facility
+);

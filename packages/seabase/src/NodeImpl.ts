@@ -26,6 +26,8 @@ type NodeCommit = (mode: 'checkpoint' | 'restore') => void;
 
 type PartKey = 'hasPart' | 'isPartOf';
 
+const ALL_PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
+
 type NodeUpdateResult = {
   /** Net changes made to sets during the update, used by the graph to maintain aliases and auto-inverse parts. */
   readonly changes: {
@@ -608,7 +610,7 @@ class NodeImpl extends ProxyBase implements Node {
       }
     }
 
-    for (const key of ['hasPart', 'isPartOf'] as const) {
+    for (const key of ALL_PART_KEYS) {
       for (const partId of changes[key].added) {
         if (partId === atId || identifier.has(partId)) {
           throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);

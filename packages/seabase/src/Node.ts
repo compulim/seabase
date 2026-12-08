@@ -44,9 +44,9 @@ type CustomProperty = {
   readonly exposed: CustomPropertyValue[];
 };
 
-const HAS_PART = 1;
-const IDENTIFIER = 2;
-const IS_PART_OF = 4;
+const PRESENCE_HAS_PART = 1;
+const PRESENCE_IDENTIFIER = 2;
+const PRESENCE_IS_PART_OF = 4;
 
 const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
 
@@ -175,7 +175,7 @@ class Node extends ProxyBase {
         return false;
       }
 
-      node.#presence |= key === 'hasPart' ? HAS_PART : IS_PART_OF;
+      node.#presence |= key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF;
 
       return true;
     };
@@ -187,7 +187,7 @@ class Node extends ProxyBase {
         return false;
       }
 
-      partSet.size || (node.#presence &= ~(key === 'hasPart' ? HAS_PART : IS_PART_OF));
+      partSet.size || (node.#presence &= ~(key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF));
 
       return true;
     };
@@ -290,7 +290,7 @@ class Node extends ProxyBase {
       hasPart: {
         configurable: true,
         get(this: Node) {
-          return this.#presence & HAS_PART ? this.#hasPart : undefined;
+          return this.#presence & PRESENCE_HAS_PART ? this.#hasPart : undefined;
         },
         set(this: Node, value: unknown) {
           this.#setPartSet('hasPart', value);
@@ -299,14 +299,14 @@ class Node extends ProxyBase {
       identifier: {
         configurable: true,
         get(this: Node) {
-          return this.#presence & IDENTIFIER ? this.#identifier : undefined;
+          return this.#presence & PRESENCE_IDENTIFIER ? this.#identifier : undefined;
         },
         set(this: Node, value: unknown) {
           this.#assertUpdating();
 
           if (typeof value === 'undefined') {
             this.#identifier.clear();
-            this.#presence &= ~IDENTIFIER;
+            this.#presence &= ~PRESENCE_IDENTIFIER;
 
             return;
           } else if (value instanceof Set && value.has(this.#atId)) {
@@ -320,13 +320,13 @@ class Node extends ProxyBase {
             '"identifier" must be a Set of node identifier'
           );
 
-          this.#presence |= IDENTIFIER;
+          this.#presence |= PRESENCE_IDENTIFIER;
         }
       },
       isPartOf: {
         configurable: true,
         get(this: Node) {
-          return this.#presence & IS_PART_OF ? this.#isPartOf : undefined;
+          return this.#presence & PRESENCE_IS_PART_OF ? this.#isPartOf : undefined;
         },
         set(this: Node, value: unknown) {
           this.#setPartSet('isPartOf', value);
@@ -366,13 +366,13 @@ class Node extends ProxyBase {
         return true;
 
       case 'hasPart':
-        return !!(this.#presence & HAS_PART);
+        return !!(this.#presence & PRESENCE_HAS_PART);
 
       case 'identifier':
-        return !!(this.#presence & IDENTIFIER);
+        return !!(this.#presence & PRESENCE_IDENTIFIER);
 
       case 'isPartOf':
-        return !!(this.#presence & IS_PART_OF);
+        return !!(this.#presence & PRESENCE_IS_PART_OF);
 
       case 'temporal':
         return !!this.#temporal;
@@ -386,9 +386,9 @@ class Node extends ProxyBase {
     const keys = ['@id', '@type'];
     const presence = this.#presence;
 
-    presence & IDENTIFIER && keys.push('identifier');
-    presence & HAS_PART && keys.push('hasPart');
-    presence & IS_PART_OF && keys.push('isPartOf');
+    presence & PRESENCE_IDENTIFIER && keys.push('identifier');
+    presence & PRESENCE_HAS_PART && keys.push('hasPart');
+    presence & PRESENCE_IS_PART_OF && keys.push('isPartOf');
     this.#temporal && keys.push('temporal');
 
     if (this.#customProperties) {
@@ -428,7 +428,7 @@ class Node extends ProxyBase {
     this.#assertUpdating();
 
     const partSet = key === 'hasPart' ? this.#hasPart : this.#isPartOf;
-    const bit = key === 'hasPart' ? HAS_PART : IS_PART_OF;
+    const bit = key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF;
 
     if (typeof value === 'undefined') {
       partSet.clear();
@@ -548,9 +548,9 @@ class Node extends ProxyBase {
       updater();
     } finally {
       // Userland may still hold reference to a removed set and modify it, empty them as they are absent.
-      this.#presence & HAS_PART || hasPart.clear();
-      this.#presence & IDENTIFIER || identifier.clear();
-      this.#presence & IS_PART_OF || isPartOf.clear();
+      this.#presence & PRESENCE_HAS_PART || hasPart.clear();
+      this.#presence & PRESENCE_IDENTIFIER || identifier.clear();
+      this.#presence & PRESENCE_IS_PART_OF || isPartOf.clear();
 
       this.#isUpdating = false;
 
@@ -591,7 +591,7 @@ class Node extends ProxyBase {
     }
 
     // Empty sets are absent.
-    this.#presence = (hasPart.size && HAS_PART) | (identifier.size && IDENTIFIER) | (isPartOf.size && IS_PART_OF);
+    this.#presence = (hasPart.size && PRESENCE_HAS_PART) | (identifier.size && PRESENCE_IDENTIFIER) | (isPartOf.size && PRESENCE_IS_PART_OF);
 
     // Only added values are validated, this is O(changes).
     const atId = this.#atId;
@@ -663,7 +663,7 @@ class Node extends ProxyBase {
       dirtyArrays.clear();
     }
 
-    this.#presence = (hasPart.size && HAS_PART) | (identifier.size && IDENTIFIER) | (isPartOf.size && IS_PART_OF);
+    this.#presence = (hasPart.size && PRESENCE_HAS_PART) | (identifier.size && PRESENCE_IDENTIFIER) | (isPartOf.size && PRESENCE_IS_PART_OF);
     this.#temporal = this.#checkpointTemporal;
   }
 }

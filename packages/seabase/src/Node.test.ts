@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { addPart, deletePart, Node, update, type NodeCommit } from './Node.ts';
+import { addPart, assign, deletePart, Node, update, type NodeCommit, type NodeInit } from './Node.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -277,3 +277,142 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Node "@context"',
+  bdd => {
+    bdd
+      .given('a node', () => new Node('_:a'))
+
+      .when('"@context" is read', node => node['@context'])
+
+      .then('should be undefined', (_, value) => expect(value).toBeUndefined())
+      .and('should not be an own property', node => expect('@context' in node).toBe(false))
+
+      .when('"@context" is set', node =>
+        captureError(() =>
+          update(node, () => {
+            // @ts-expect-error "@context" is read-only.
+            node['@context'] = 'https://schema.org';
+          })
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', 'Property "@context" is not supported')
+      )
+
+      .when('assigned with "@context" of undefined', node =>
+        update(node, () => assign(node, { '@context': undefined, '@id': '_:a', '@type': new Set(['Person']) }))
+      )
+
+      .then('should assign', node => expect(Array.from(node['@type'])).toEqual(['Person']));
+  },
+  facility
+);
+
+/** Updates the node, on failure, restores the node like the graph does and returns the error. */
+function tryUpdate(node: Node, fn: () => void): unknown {
+  const { commit } = update(node, () => {});
+
+  commit('checkpoint');
+
+  const error = captureError(() => update(node, fn));
+
+  commit(error ? 'restore' : 'checkpoint');
+
+  return error;
+}
+
+scenario(
+  'Node with "@id" in "identifier"',
+  bdd => {
+    bdd
+      .given('a node', () => new Node('_:person'))
+
+      .when('assigned with its "@id" in "identifier"', node =>
+        tryUpdate(node, () =>
+          assign(node, {
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person', '_:person'])
+          })
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', 'Value of "@id" must not appear in the "identifier" property')
+      )
+      .and('should not change', node => expect(node.identifier).toBeUndefined())
+
+      .when('assigned with "identifier" different from "@id"', node =>
+        tryUpdate(node, () =>
+          assign(node, {
+            '@id': '_:person',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person'])
+          })
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should assign', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:com-example:person']));
+  },
+  facility
+);
+
+for (const key of ['hasPart', 'isPartOf'] as const) {
+  scenario(
+    `Node with "${key}"`,
+    bdd => {
+      const init: NodeInit = {
+        '@id': '_:person',
+        '@type': new Set(['Person']),
+        identifier: new Set(['urn:com-example:person'])
+      };
+
+      bdd
+        .given('a node with "identifier"', () => {
+          const node = new Node('_:person');
+
+          tryUpdate(node, () => assign(node, init));
+
+          return node;
+        })
+
+        .when(`assigned with "${key}" containing its "@id"`, node =>
+          tryUpdate(node, () => assign(node, { ...init, [key]: new Set(['_:other', '_:person']) }))
+        )
+
+        .then('should throw', (_, error) =>
+          expect(error).toHaveProperty(
+            'message',
+            `"${key}" property must not contains "@id" or "identifier" of this node`
+          )
+        )
+        .and(`should not change "${key}"`, node => expect(node[key]).toBeUndefined())
+
+        .when(`assigned with "${key}" containing its "identifier"`, node =>
+          tryUpdate(node, () => assign(node, { ...init, [key]: new Set(['urn:com-example:person']) }))
+        )
+
+        .then('should throw', (_, error) =>
+          expect(error).toHaveProperty(
+            'message',
+            `"${key}" property must not contains "@id" or "identifier" of this node`
+          )
+        )
+        .and(`should not change "${key}"`, node => expect(node[key]).toBeUndefined())
+
+        .when(`assigned with "${key}" containing other nodes only`, node =>
+          tryUpdate(node, () => assign(node, { ...init, [key]: new Set(['_:other', 'urn:com-example:other']) }))
+        )
+
+        .then('should not throw', (_, error) => expect(error).toBeUndefined())
+        .and(`should assign "${key}"`, node =>
+          expect(Array.from(node[key] ?? [])).toEqual(['_:other', 'urn:com-example:other'])
+        );
+    },
+    facility
+  );
+}

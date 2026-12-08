@@ -156,6 +156,8 @@ class Node extends ProxyBase {
   // Declared as fields instead of accessors, otherwise, TypeScript drops them from the type of spread (`{ ...node }`).
   // Accessors are defined on the prototype by the static block.
   // Also validated at runtime, the setter throws.
+  /** Always `undefined`, assumed "https://schema.org". */
+  declare readonly '@context': undefined;
   declare readonly '@id': NodeIdentifier;
   declare '@type': Set<string>;
   declare hasPart: Set<NodeIdentifier> | undefined;
@@ -507,6 +509,11 @@ class Node extends ProxyBase {
     this.#assertUpdating();
 
     if (key.startsWith('@')) {
+      if (typeof value === 'undefined') {
+        // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
+        return;
+      }
+
       throw new TypeError(`Property "${key}" is not supported`);
     }
 
@@ -719,6 +726,15 @@ function update(node: Node, updater: () => void): NodeUpdateResult {
   return _update(node, updater);
 }
 
+/**
+ * Plain object to insert or replace a node, e.g. a literal or a spread clone of a node (`{ ...node }`).
+ *
+ * Same shape as `Node` without private fields, "@id" and "@type" are required and other properties are optional.
+ */
+type NodeInit = Pick<Node, '@id' | '@type'> & {
+  [K in keyof Node as K extends '@id' | '@type' ? never : K]?: Node[K];
+};
+
 export {
   addPart,
   assign,
@@ -727,6 +743,7 @@ export {
   update,
   type CustomPropertyValue,
   type NodeCommit,
+  type NodeInit,
   type NodeUpdateResult,
   type PartKey
 };

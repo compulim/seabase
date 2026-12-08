@@ -1,8 +1,7 @@
 import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
-import { addPart, assign, deletePart, Node, update, type NodeCommit, type PartKey } from './Node.ts';
+import { addPart, assign, deletePart, Node, update, type NodeCommit, type NodeInit, type PartKey } from './Node.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
-import { type NodeInit } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import allIdenitifers from './schema/private/allIdentifiers.ts';
 

@@ -1,26 +1,15 @@
-import {
-  createUndoableArray,
-  createUndoableMap,
-  Symbol as UndoableSymbol,
-  type UndoableArray
-} from '@compulim/undoability';
+import { createUndoableArray, createUndoableMap, type UndoableArray } from '@compulim/undoability';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier';
 import type { NodeIdentifierSet } from './NodeIdentifierSet';
 import { parse } from 'valibot';
 
 type CustomPropertyValue = boolean | number | string;
 
-let _lock: () => void;
-let _unlock: () => void;
+let _update: (updater: () => void) => void;
 
-function lock(node: Node): void {
-  // Call node.#lock(), this is a friend (module only, not exported) member.
-  _lock.call(node);
-}
-
-function unlock(node: Node): void {
-  // Call node.#unlock(), this is a friend (module only, not exported) member.
-  _unlock.call(node);
+function update(node: Node, updater: () => void): void {
+  // Call node.#update(), this is a friend (module only, not exported) member.
+  _update.call(node, updater);
 }
 
 class Node {
@@ -33,44 +22,49 @@ class Node {
   }
 
   static {
-    _lock = Node.prototype.#lock;
-    _unlock = Node.prototype.#unlock;
+    _update = Node.prototype.#update;
   }
 
-  #isLocked: boolean = false;
+  #isUpdating: boolean = false;
 
-  #lock() {
-    // Throw if already locked.
-    this.#isLocked = true;
-  }
-
-  #unlock() {
-    // Throw if already unlocked.
-    this.#isLocked = false;
-  }
-
-  #assertUnlocked() {
-    if (this.#isLocked) {
-      // Throw if locked.
+  #update(updater: () => void): (mode: 'checkpoint' | 'restore') => void {
+    if (this.#isUpdating) {
+      throw new Error('Cannot call update() in another update()');
     }
-  }
 
-  [UndoableSymbol.checkpoint]() {
-    // Checkpoint every custom properties, or properties modified.
-  }
+    this.#isUpdating = true;
 
-  [UndoableSymbol.restore]() {
-    // Restore every custom properties, or properties modified.
+    try {
+      updater();
+    } finally {
+      this.#isUpdating = false;
+    }
+
+    // Do some assertions here:
+    // 1. @type must have at least 1 element
+    // 2. All custom property values is array, contain primitives (don't trust TypeScript) and must not have holes (JSON serializable)
+
+    // When updater() throw, we keep everything as-is.
+    // Graph later should call checkpoint()/restore() to restore everything.
+
+    return mode => {
+      if (mode === 'checkpoint') {
+        // Checkpoint every custom properties, or properties modified.
+      } else {
+        mode satisfies 'restore';
+        // Restore every custom properties, or properties modified.
+      }
+    };
   }
 
   // Generally, there are few properties and all of them follow the same principle:
-  // - Getter will get the value (mostly container like Array or Set, rarely plain values but exists)
+  // - Getter will get the value (mostly container like Array or Set, rarely plain values but exists in @id and temporal)
   //   - If it is a container, it follows the #assertUnlocked() rule
   // - Setter will do bulk edit by playing the changes into our container
   // - Userland mostly call getter and manipulate the container, sometimes do bulk edit via setter
-  // - We may save value as `UndoableSet<string>` but expose as `Set<String>`, userland only use it like `Set<string>`
-  // - All properties are checkpoint-able, when `checkpoint`/`restore` is called on the Node, all properties (custom, @type, everything) will be checkpointed/restored
-  // - #lock()/#unlock() allows all properties (including value of containers) to be locked so they cannot be edited, feel much like freeze (with seal) but unfreezeable
+  // - We may save value as `UndoableSet<string>` but expose as `Set<String>`, userland use the exposed version `Set<string>`
+  //   - Modify `UndoableSet<T>` so it has an exposed version that is actually trim down of `UndoableSet<T>` back to `Set<T>` by removing checkpoint()/restore() function
+  // - Do not allow editing outside of #update(), so outside of Node.#update(), the object works like frozen + sealed
   // - All inputs need to be validated, do not trust TypeScript
   //
   // Standard properties:
@@ -78,20 +72,39 @@ class Node {
   // - @type, required, set at constructor, must contains at least 1 value
   // - isPartOf/hasPart, optional, works like Set<NodeIdentifier>
   // - identifier, optional, works like Set<string>, its value must not include @id (throw when `identifier.some(value => value === atId)`)
-  // - dateCreated, optional, frozen `Date`
+  // - temporal, optional, frozen `Date`
   //
-  // Outside of the standard properties, other properties are custom properties (extend at userland's will), must be `JSONValue[]`.
+  // Outside of the standard properties, other properties are custom properties (extend at userland's will), must be `CustomPropertyValue[]`.
   // The `someValue` below is an example of how it works.
 
   #customProperties = createUndoableMap<string, UndoableArray<CustomPropertyValue>>();
 
-  // This is custom property, its value must be array of primitives.
+  // This is custom property (Node is expando), its value must be array of primitives.
   // The name is anything other than those standard members (isPartOf/hasPart/@id/@type, etc).
-  // If unlocked, the array can be modified but checkpointed (see checkpoint/restore function above).
   // Probably should use UndoableArray here.
+
+  // General idea of how userland use custom property.
+
+  // node.someValue()?.[0] === 'Hello, World!'; // Getter
+
+  // node.update(() => {
+  //   node.someValue ?? = []; // Lazy create
+  //   node.someValue.splice(0); // Clear (if needed)
+  //   node.someValue[0] = 'Hello, World!'; // Or push
+  // });
+
+  // node.update(() => {
+  //   node.someValue = ['Hello, World!']; // Bulk-edit
+  // });
+
+  // node.someValue = ['Hello, World!']; // Will throw because edit outside of #update()
+
   get someValue(): CustomPropertyValue[] | undefined {
     // This should be any property name other than those members defined in Node class.
     return this.#customProperties.get('someValue');
+
+    // Userland may get the value and update it. If it is outside of #update(), it should throw immediately.
+    // We should try not to modify UndoableArray or UndoableXXX, but put a new layer of class extending them, and freeze/unfreeze it in that layer.
   }
 
   set someValue(values: readonly CustomPropertyValue[]) {
@@ -122,15 +135,29 @@ class Node {
   // Similar to custom properties
   get isPartOf(): Set<NodeIdentifier> | undefined {
     // Should be backed by NodeIdentifierSet because it need to be journalable for graph auto-inversing feature.
-    // isPartOf.add/delete/etc obeys the #lock/#unlock. We may need to modify NodeIdentifierSet to do this.
+    // isPartOf.add/delete/etc obeys the #update. We may need to modify NodeIdentifierSet to do this.
+    // NodeIdentifierSet is our stuff, okay to add/remove features.
+    // UndoableXXX is not our stuff, don't add/remove features, otherwise, prompt me.
+
     return this.#isPartOf;
+
+    // General usage of isPartOf, same as custom properties but NodeIdentifierSet.
+
+    // node.update(() => {
+    //   node.isPartOf ?? = new Set<NodeIdentifier>(); // Lazy create
+    //   node.isPartOf.add('_:message-1'); // Update
+    // });
+
+    // node.update(() => {
+    //   node.isPartOf = new Set(['_:message-1']); // Bulk-edit
+    // });
   }
 
   set isPartOf(value: Set<NodeIdentifier> | undefined): void {
     this.#assertUnlocked();
 
     if (this.#isPartOf) {
-      // Make a cheaper version that don't clear, but add/remove as needed.
+      // Make a cheaper version of bulk-edit that don't clear, but add/remove as needed.
       this.#isPartOf.clear();
 
       if (value) {
@@ -179,16 +206,16 @@ class Node {
     // Handle bulk modifying identifier.
   }
 
-  #dateCreated: Date | undefined;
+  #temporal: Date | undefined;
 
-  get dateCreated(): Date | undefined {
-    return this.#dateCreated;
+  get temporal(): Date | undefined {
+    return this.#temporal;
   }
 
-  set dateCreated(value: Date | undefined) {
+  set temporal(value: Date | undefined) {
     this.#assertUnlocked();
-    this.#dateCreated = value;
+    this.#temporal = value; // Need to save the previous "temporal" value to checkpoint/restore.
   }
 }
 
-export { Node, lock, unlock };
+export { Node, update };

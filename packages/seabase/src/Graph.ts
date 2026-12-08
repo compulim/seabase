@@ -1,7 +1,6 @@
 import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
-import { getOrCreatePartSet, Node, update, type NodeChanges, type PartKey } from './Node.ts';
-import { addIdentifier, deleteIdentifier } from './NodeIdentifierSet.ts';
+import { addPart, deletePart, Node, update, type NodeChanges, type PartKey } from './Node.ts';
 import { EMPTY_ITERATOR, EMPTY_SET } from './noOp.ts';
 import { nodeSchema, type NodeInit } from './schema/Node.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -405,7 +404,7 @@ class Graph extends EventTarget {
     const partEntry = this.#queryEntryByAtId(partId);
 
     // Referenced node must exist, as checked by #assertPartsExist().
-    if (partEntry && addIdentifier(getOrCreatePartSet(partEntry.node, INVERSE_PART_KEY[key]), ownerAtId)) {
+    if (partEntry && addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
       state.nodesToCheckpoint.add(partEntry.node);
       this.#markAffected(state, partEntry.node);
     }
@@ -415,7 +414,7 @@ class Graph extends EventTarget {
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
     const partEntry = this.#queryEntryByAtId(partId);
 
-    if (partEntry && deleteIdentifier(getOrCreatePartSet(partEntry.node, INVERSE_PART_KEY[key]), ownerAtId)) {
+    if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
       state.nodesToCheckpoint.add(partEntry.node);
       this.#markAffected(state, partEntry.node);
     }

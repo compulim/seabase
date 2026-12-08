@@ -6,8 +6,10 @@ import {
 } from '@compulim/undoability';
 import { parse } from 'valibot';
 import {
+  addIdentifier,
   checkpoint as checkpointNodeIdentifierSet,
   create as createNodeIdentifierSet,
+  deleteIdentifier,
   recordChanges as recordChangesNodeIdentifierSet,
   restore as restoreNodeIdentifierSet,
   validate as validateNodeIdentifier,
@@ -31,7 +33,9 @@ type CustomProperty = {
 
 type PartKey = 'hasPart' | 'isPartOf';
 
-type SetKey = '@type' | 'identifier' | PartKey;
+type OptionalSetKey = 'identifier' | PartKey;
+
+type SetKey = '@type' | OptionalSetKey;
 
 /** Net changes of "hasPart" and "isPartOf" made while the node was unlocked. */
 type NodeChanges = {
@@ -41,16 +45,23 @@ type NodeChanges = {
 
 type NodeInternals = {
   /**
-   * Returns "hasPart" or "isPartOf" set of the node, creates it if absent.
+   * Adds the identifier to "hasPart" or "isPartOf" of the locked node, the set is created if absent.
    *
-   * The set must be modified via `addIdentifier()`/`deleteIdentifier()`, which bypass permission check.
+   * @returns `true` if the identifier was added, otherwise, `false`.
    */
-  getOrCreatePartSet(node: Node, key: PartKey): NodeIdentifierSet;
+  addPart(node: Node, key: PartKey, identifier: NodeIdentifier): boolean;
+  /**
+   * Deletes the identifier from "hasPart" or "isPartOf" of the locked node, the set is removed if emptied.
+   *
+   * @returns `true` if the identifier was deleted, otherwise, `false`.
+   */
+  deletePart(node: Node, key: PartKey, identifier: NodeIdentifier): boolean;
   /**
    * Unlocks the node, calls `fn` to modify it, then locks it, even if `fn` throws.
    *
-   * After `fn` returned, throws if constraints which cannot be checked on write are not met, i.e. "@type" must not be
-   * empty, custom properties must not contain holes. The node is not restored, the caller should restore it.
+   * After `fn` returned, emptied optional sets and custom properties are removed. Then, throws if constraints which
+   * cannot be checked on write are not met, i.e. "@type" must not be empty, custom properties must not contain holes.
+   * The node is not restored, the caller should restore it.
    *
    * @returns Changes of "hasPart" and "isPartOf" made by `fn`.
    */
@@ -63,6 +74,8 @@ const internals = {} as NodeInternals;
 const NO_CHANGES: NodeIdentifierSetChanges = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
+
+const OPTIONAL_SET_KEYS = Object.freeze(['identifier', ...PART_KEYS] as const);
 
 /** Standard properties which are sets, they share the same getter/setter logic. */
 const SET_KEYS = Object.freeze(['@type', 'identifier', ...PART_KEYS] as const);
@@ -127,9 +140,13 @@ class ProxyBase {
  * Other string keys are custom properties, their values must be arrays of primitives. Arrays could be modified in-place,
  * array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after the updater returned.
  *
- * Once created, "hasPart"/"isPartOf" are always present, even if empty. "identifier" is reported as absent when it is
- * empty, except inside the updater. Getters never create an absent set, assign
- * one to create it, e.g. `node.hasPart ??= new Set()`, then `node.hasPart.add()`.
+ * Properties backed by a container (set or array):
+ * - Getter returns the internal container, or `undefined` if absent, getters never create an absent container
+ * - Setting a set/array copies its values into the internal container, which is created if absent
+ * - Setting `undefined` removes the internal container
+ * - After the updater returned, emptied optional containers are removed, so getters return `undefined`
+ *
+ * To add a value to an absent container, assign one first, e.g. `node.hasPart ??= new Set()`, then `node.hasPart.add()`.
  */
 class Node extends ProxyBase {
   // Custom properties.
@@ -234,7 +251,8 @@ class Node extends ProxyBase {
   }
 
   static {
-    internals.getOrCreatePartSet = (node, key) => node.#getOrCreatePartSet(key);
+    internals.addPart = (node, key, identifier) => node.#addPart(key, identifier);
+    internals.deletePart = (node, key, identifier) => node.#deletePart(key, identifier);
     internals.update = (node, fn) => node.#update(fn);
 
     const descriptors: PropertyDescriptorMap = {
@@ -257,17 +275,10 @@ class Node extends ProxyBase {
     for (const key of SET_KEYS) {
       descriptors[key] = {
         get(this: Node) {
-          // While unlocked, an existing "identifier" is returned even if emptied, so it can be modified in-place.
-          return this.#hasSet(key) || !this.#isLocked ? this.#getSet(key) : undefined;
+          return this.#hasSet(key) ? this.#getSet(key) : undefined;
         },
         set(this: Node, value: unknown) {
-          this.#assertUnlocked();
-
-          // Clearing an absent optional set is no-op, so it is not created.
-          const set = typeof value === 'undefined' && key !== '@type' ? this.#getSet(key) : this.#getOrCreateSet(key);
-
-          // Values are replaced in-place atomically, the set instance is never replaced.
-          set && replaceSetValues(set, value, key, next => this.#validateSetValue(key, set, next));
+          this.#setSet(key, value);
         }
       };
     }
@@ -303,11 +314,25 @@ class Node extends ProxyBase {
     try {
       fn();
     } finally {
+      // Values added to a removed set via a stale reference are discarded, before the recording stops.
+      for (const key of OPTIONAL_SET_KEYS) {
+        this.#presence[key] || this.#getSet(key)?.clear();
+      }
+
       this.#isLocked = true;
 
       changes = { hasPart: this.#stopRecordingPart('hasPart'), isPartOf: this.#stopRecordingPart('isPartOf') };
       modifiedCustomKeys = this.#modifiedCustomKeys;
       this.#modifiedCustomKeys = undefined;
+
+      // Emptied containers are removed, so getters return `undefined`.
+      for (const key of OPTIONAL_SET_KEYS) {
+        this.#presence[key] && !this.#getSet(key)?.size && this.#setPresence(key, false);
+      }
+
+      for (const key of modifiedCustomKeys ?? []) {
+        this.#customProperties.get(key)?.values.length === 0 && this.#customProperties.delete(key);
+      }
     }
 
     // Constraints which cannot be checked on write are checked after `fn` returned.
@@ -316,7 +341,7 @@ class Node extends ProxyBase {
     }
 
     // Array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after `fn` returned.
-    // Only arrays modified in-place are checked, deleted properties are skipped.
+    // Only modified arrays are checked, deleted properties are skipped.
     for (const key of modifiedCustomKeys ?? []) {
       const values = this.#customProperties.get(key)?.values ?? [];
 
@@ -396,6 +421,8 @@ class Node extends ProxyBase {
       set && checkpointNodeIdentifierSet(set);
     }
 
+    this.#savedPresence = undefined;
+    this.#releaseAbsentSets();
     this.#savedTemporal = undefined;
   }
 
@@ -415,6 +442,14 @@ class Node extends ProxyBase {
     for (const set of Object.values(this.#parts)) {
       set && restoreNodeIdentifierSet(set);
     }
+
+    if (this.#savedPresence) {
+      this.#presence = { ...this.#savedPresence };
+      this.#savedPresence = undefined;
+    }
+
+    // Sets present at the last checkpoint are never released, sets absent at the last checkpoint are released.
+    this.#releaseAbsentSets();
 
     if (this.#savedTemporal) {
       this.#temporal = this.#savedTemporal.value;
@@ -471,6 +506,8 @@ class Node extends ProxyBase {
   /** Atomically sets or deletes the custom property, if validation failed, the node is not modified. */
   #setCustomProperty(key: string, value: unknown): void {
     this.#assertUnlocked();
+    // Set to an empty array, it should be removed after the updater returned.
+    this.#markCustomPropertyModified(key);
 
     if (typeof value === 'undefined') {
       this.#customProperties.delete(key);
@@ -526,14 +563,53 @@ class Node extends ProxyBase {
   }
 
   /**
-   * Returns `true` if the set-typed property should be reported as present.
+   * Presence of optional sets.
    *
-   * - Required "@type" is always present
-   * - "hasPart"/"isPartOf" are present once created, even if empty
-   * - "identifier" is present only if not empty
+   * A removed set is emptied and kept until the next checkpoint or restore, so it can be restored and its changes are
+   * recorded. Therefore, presence is tracked separately from the set instance.
    */
+  #presence: Record<OptionalSetKey, boolean> = { hasPart: false, identifier: false, isPartOf: false };
+  /** Presence at the last checkpoint, `undefined` if not modified since then. */
+  #savedPresence: Readonly<Record<OptionalSetKey, boolean>> | undefined;
+
+  #setPresence(key: OptionalSetKey, present: boolean): void {
+    if (this.#presence[key] !== present) {
+      this.#savedPresence ??= Object.freeze({ ...this.#presence });
+      this.#presence[key] = present;
+    }
+  }
+
+  /** Releases instances of absent sets to save memory, must be called after checkpoint or restore. */
+  #releaseAbsentSets(): void {
+    this.#presence.identifier || (this.#identifier = undefined);
+    this.#presence.hasPart || (this.#parts.hasPart = undefined);
+    this.#presence.isPartOf || (this.#parts.isPartOf = undefined);
+  }
+
+  /** Returns `true` if the set-typed property is present, required "@type" is always present. */
   #hasSet(key: SetKey): boolean {
-    return key === '@type' || (key === 'identifier' ? !!this.#identifier?.size : !!this.#parts[key]);
+    return key === '@type' || this.#presence[key];
+  }
+
+  /** Atomically replaces values of the set, if validation failed, the node is not modified. */
+  #setSet(key: SetKey, value: unknown): void {
+    this.#assertUnlocked();
+
+    if (key === '@type') {
+      // Required "@type" is never removed, setting `undefined` clears it, it must be refilled before the updater returned.
+      replaceSetValues(this.#atType, value, key, validateType);
+    } else if (typeof value === 'undefined') {
+      // Empties the set, so removal of values are recorded, the instance is kept until the next checkpoint or restore.
+      this.#getSet(key)?.clear();
+      this.#setPresence(key, false);
+    } else {
+      // An absent set may have an empty instance kept, otherwise, a new instance is created.
+      const set = this.#getOrCreateSet(key);
+
+      // Values are replaced in-place atomically, the set instance is never replaced.
+      replaceSetValues(set, value, key, next => this.#validateSetValue(key, set, next));
+      this.#setPresence(key, true);
+    }
   }
 
   #createIdentifierSet(): LockableSet<NodeIdentifier> {
@@ -562,6 +638,26 @@ class Node extends ProxyBase {
       : key === 'identifier'
         ? this.#validateIdentifier(value)
         : validateNodeIdentifier(set as NodeIdentifierSet, value);
+  }
+
+  #addPart(key: PartKey, identifier: NodeIdentifier): boolean {
+    const added = addIdentifier(this.#getOrCreatePartSet(key), identifier);
+
+    this.#setPresence(key, true);
+
+    return added;
+  }
+
+  #deletePart(key: PartKey, identifier: NodeIdentifier): boolean {
+    const set = this.#parts[key];
+
+    if (!set || !deleteIdentifier(set, identifier)) {
+      return false;
+    }
+
+    set.size || this.#setPresence(key, false);
+
+    return true;
   }
 
   #getOrCreatePartSet(key: PartKey): NodeIdentifierSet {
@@ -610,6 +706,6 @@ class Node extends ProxyBase {
   }
 }
 
-const { getOrCreatePartSet, update } = internals;
+const { addPart, deletePart, update } = internals;
 
-export { getOrCreatePartSet, Node, update, type NodeChanges, type PartKey };
+export { addPart, deletePart, Node, update, type NodeChanges, type PartKey };

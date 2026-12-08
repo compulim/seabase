@@ -2,8 +2,7 @@ import { scenario } from '@testduet/given-when-then';
 import { Symbol as UndoableSymbol } from '@compulim/undoability';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { getOrCreatePartSet, Node, update, type NodeChanges } from './Node.ts';
-import { addIdentifier } from './NodeIdentifierSet.ts';
+import { addPart, Node, update, type NodeChanges } from './Node.ts';
 import type { LockableSet } from './private/LockableSet.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -320,7 +319,7 @@ scenario(
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node).toHaveProperty('hasPart.size', 0))
+      .and('should not modify', node => expect(node).not.toHaveProperty('hasPart'))
 
       .when('"identifier" is added to "isPartOf"', node =>
         edit(node, () => {
@@ -331,14 +330,14 @@ scenario(
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node).toHaveProperty('isPartOf.size', 0))
+      .and('should not modify', node => expect(node).not.toHaveProperty('isPartOf'))
 
       .when('"hasPart" is set to include "@id"', node =>
         edit(node, () => captureError(() => (node.hasPart = new Set(['_:other', '_:node']))))
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node).toHaveProperty('hasPart.size', 0))
+      .and('should not modify', node => expect(node).not.toHaveProperty('hasPart'))
 
       .when('a value of "hasPart" is added to "identifier"', node =>
         edit(node, () => {
@@ -361,7 +360,7 @@ scenario(
       })
 
       .then('should move the value', node => {
-        expect(node).toHaveProperty('hasPart.size', 0);
+        expect(node).not.toHaveProperty('hasPart');
         expect(node.identifier?.has('_:part')).toBe(true);
       });
   },
@@ -375,8 +374,8 @@ scenario(
       .given('a node with parts', () => {
         const node = new Node('_:node');
 
-        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:a');
-        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:b');
+        addPart(node, 'hasPart', '_:a');
+        addPart(node, 'hasPart', '_:b');
 
         return node;
       })
@@ -403,7 +402,7 @@ scenario(
       .given('a node with parts', () => {
         const node = new Node('_:node');
 
-        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:a');
+        addPart(node, 'hasPart', '_:a');
 
         return node;
       })
@@ -509,7 +508,7 @@ scenario(
           (node['name'] as string[]).push('Johnny');
           node['age'] = [30];
         });
-        addIdentifier(getOrCreatePartSet(node, 'hasPart'), '_:a');
+        addPart(node, 'hasPart', '_:a');
         node[UndoableSymbol.restore]();
       })
 
@@ -520,7 +519,7 @@ scenario(
         expect(node['name']).toEqual(['John Doe']);
         expect(node).not.toHaveProperty('age');
       })
-      .and('should restore "hasPart" to empty', node => expect(node).toHaveProperty('hasPart.size', 0))
+      .and('should restore "hasPart" to absent', node => expect(node).not.toHaveProperty('hasPart'))
 
       .when('restored while being updated', node =>
         edit(node, () => captureError(() => node[UndoableSymbol.restore]()))
@@ -666,6 +665,108 @@ scenario(
 
       .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
       .and('should modify', node => expect(node['name']).toEqual(['John']));
+  },
+  facility
+);
+
+scenario(
+  'Properties backed by a container',
+  bdd => {
+    bdd
+      .given('a node with "hasPart" and custom property', () => {
+        const node = new Node('_:node');
+
+        update(node, () => {
+          node.hasPart = new Set(['_:a']);
+          node['name'] = ['John Doe'];
+        });
+        node[UndoableSymbol.checkpoint]();
+
+        return node;
+      })
+
+      .when('set to empty containers', node =>
+        editAndRestore(node, () => {
+          node.identifier = new Set();
+          node['age'] = [];
+
+          return { age: node['age'], identifier: node.identifier };
+        })
+      )
+
+      .then('should return empty containers inside the updater', (_, { result }) => {
+        expect(result?.identifier).toHaveProperty('size', 0);
+        expect(result?.age).toEqual([]);
+      })
+
+      .when('emptied in-place', node => {
+        const result = edit(node, () => {
+          node.hasPart?.delete('_:a');
+          (node['name'] as string[]).length = 0;
+        });
+        const present = { hasPart: 'hasPart' in node, name: 'name' in node };
+
+        node[UndoableSymbol.restore]();
+
+        return { ...result, present };
+      })
+
+      .then('should remove "hasPart"', (_, { present }) => expect(present.hasPart).toBe(false))
+      .and('should remove the custom property', (_, { present }) => expect(present.name).toBe(false))
+      .and('should report changes', (_, { changes }) =>
+        expect(Array.from(changes?.hasPart.removed ?? [])).toEqual(['_:a'])
+      )
+      .and('should be restored', node => {
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:a']);
+        expect(node['name']).toEqual(['John Doe']);
+      })
+
+      .when('set to undefined', node =>
+        editAndRestore(node, () => {
+          node.hasPart = undefined;
+          node['name'] = undefined;
+
+          return { hasPart: node.hasPart, name: node['name'] };
+        })
+      )
+
+      .then('should return undefined inside the updater', (_, { result }) => {
+        expect(result?.hasPart).toBeUndefined();
+        expect(result?.name).toBeUndefined();
+      })
+      .and('should report changes', (_, { changes }) =>
+        expect(Array.from(changes?.hasPart.removed ?? [])).toEqual(['_:a'])
+      )
+      .and('should be restored', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:a']))
+
+      .when('set to undefined, then set to a new set with the same value', node =>
+        editAndRestore(node, () => {
+          node.hasPart = undefined;
+          node.hasPart = new Set(['_:a']);
+        })
+      )
+
+      .then('should report no changes', (_, { changes }) => {
+        expect(changes?.hasPart.added.size).toBe(0);
+        expect(changes?.hasPart.removed.size).toBe(0);
+      })
+
+      .when('set to undefined, then added via a stale reference', node =>
+        editAndRestore(node, () => {
+          const hasPart = node.hasPart;
+
+          node.hasPart = undefined;
+          hasPart?.add('_:b');
+
+          return { hasPart: node.hasPart };
+        })
+      )
+
+      .then('should not be present', (_, { result }) => expect(result?.hasPart).toBeUndefined())
+      .and('should discard the stale value', (_, { changes }) => {
+        expect(changes?.hasPart.added.size).toBe(0);
+        expect(Array.from(changes?.hasPart.removed ?? [])).toEqual(['_:a']);
+      });
   },
   facility
 );

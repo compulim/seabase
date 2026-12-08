@@ -6,7 +6,10 @@ import * as NodeTest from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
 import { type Node } from './Node.ts';
 
-type Person = Node & { name?: [string, ...string[]] | undefined };
+type Person = Node & {
+  alternateName?: [string, ...string[]] | undefined;
+  name?: [string, ...string[]] | undefined;
+};
 
 function createGraph(): { readonly graph: Graph; readonly controller: GraphController } {
   let controller: GraphController | undefined;
@@ -1332,6 +1335,52 @@ scenario(
         assertPerson(node);
 
         assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'switching property of a node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node with two custom properties', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            alternateName: ['Johnny'],
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the properties are switched', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
+
+            const alternateName = node.alternateName;
+            const name = node.name;
+
+            node.alternateName = name;
+            node.name = alternateName;
+
+            return node;
+          });
+        });
+      })
+      .then('should switch', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.alternateName, ['John Doe']);
+        assert.deepEqual(node.name, ['Johnny']);
       });
   },
   NodeTest

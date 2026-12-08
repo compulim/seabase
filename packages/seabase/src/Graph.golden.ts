@@ -1385,3 +1385,47 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'switching "hasPart" and "isPartOf" of a node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('3 nodes in a chain', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:a', () => ({ '@id': '_:a', '@type': new Set(['Thing']) }));
+          transaction.upsert('_:b', () => ({ '@id': '_:b', '@type': new Set(['Thing']), isPartOf: new Set(['_:a']) }));
+          transaction.upsert('_:c', () => ({ '@id': '_:c', '@type': new Set(['Thing']), isPartOf: new Set(['_:b']) }));
+        });
+
+        return precondition;
+      })
+      .when('the properties of the middle node are switched', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:b', node => {
+            assert(node);
+
+            const { hasPart, isPartOf } = node;
+
+            node.hasPart = isPartOf;
+            node.isPartOf = hasPart;
+
+            return node;
+          });
+        });
+      })
+      .then('should switch', ({ graph }) => {
+        const node = graph.queryByIdentifier('_:b');
+
+        assert.deepEqual(node?.hasPart, new Set(['_:a']));
+        assert.deepEqual(node?.isPartOf, new Set(['_:c']));
+      })
+      .and('should update inverse of other nodes', ({ graph }) => {
+        assert.deepEqual(graph.queryByIdentifier('_:a')?.hasPart, undefined);
+        assert.deepEqual(graph.queryByIdentifier('_:a')?.isPartOf, new Set(['_:b']));
+        assert.deepEqual(graph.queryByIdentifier('_:c')?.hasPart, new Set(['_:b']));
+        assert.deepEqual(graph.queryByIdentifier('_:c')?.isPartOf, undefined);
+      });
+  },
+  NodeTest
+);

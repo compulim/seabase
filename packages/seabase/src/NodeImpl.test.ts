@@ -291,6 +291,196 @@ scenario(
 );
 
 scenario(
+  'NodeImpl switching set properties',
+  bdd => {
+    bdd
+      .given('a node with "hasPart" and "isPartOf" checkpointed', () => {
+        const node = new NodeImpl('_:a');
+
+        const { commit } = update(node, () => {
+          node.hasPart = new Set<NodeIdentifier>(['_:b']);
+          node.isPartOf = new Set<NodeIdentifier>(['_:c']);
+        });
+
+        commit('checkpoint');
+
+        return { commit, node };
+      })
+
+      .when('the properties are switched', ({ node }) =>
+        update(node, () => {
+          const { hasPart, isPartOf } = node;
+
+          node.hasPart = isPartOf;
+          node.isPartOf = hasPart;
+        })
+      )
+
+      .then('should switch', ({ node }) => {
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:c']);
+        expect(Array.from(node.isPartOf ?? [])).toEqual(['_:b']);
+      })
+      .and('should report changes', (_, { changes }) => {
+        expect(changes.hasPart).toEqual({ added: new Set(['_:c']), removed: new Set(['_:b']) });
+        expect(changes.isPartOf).toEqual({ added: new Set(['_:b']), removed: new Set(['_:c']) });
+        expect(changes.identifier).toEqual({ added: new Set(), removed: new Set() });
+      })
+
+      .when('the properties are switched and restored', ({ commit, node }) => {
+        update(node, () => {
+          const { hasPart, isPartOf } = node;
+
+          node.hasPart = isPartOf;
+          node.isPartOf = hasPart;
+        });
+
+        commit('restore');
+      })
+
+      .then('should restore', ({ node }) => {
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
+        expect(Array.from(node.isPartOf ?? [])).toEqual(['_:c']);
+      });
+  },
+  facility
+);
+
+/** Creates a node with "identifier" of "urn:a:1" and "urn:a:2", checkpointed. */
+function createNodeWithIdentifier(): { readonly commit: NodeCommit; readonly node: NodeImpl } {
+  const node = new NodeImpl('_:a');
+
+  const { commit } = update(node, () => {
+    node.identifier = new Set<NodeIdentifier>(['urn:a:1', 'urn:a:2']);
+  });
+
+  commit('checkpoint');
+
+  return { commit, node };
+}
+
+scenario(
+  'NodeImpl replacing set property while holding the original set',
+  bdd => {
+    bdd
+      .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
+
+      .when('"identifier" is replaced', ({ node }) => {
+        let original: ReadonlySet<NodeIdentifier> | undefined;
+
+        const { changes } = update(node, () => {
+          original = node.identifier;
+          node.identifier = new Set<NodeIdentifier>(['urn:a:2', 'urn:a:3']);
+        });
+
+        return { changes, original };
+      })
+
+      .then('should keep values of the original set', (_, { original }) =>
+        expect(Array.from(original ?? [])).toEqual(['urn:a:1', 'urn:a:2'])
+      )
+      .and('should replace', ({ node }) => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:2', 'urn:a:3']))
+      .and('should report changes against the original values', (_, { changes }) =>
+        expect(changes.identifier).toEqual({ added: new Set(['urn:a:3']), removed: new Set(['urn:a:1']) })
+      );
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl removing set property while holding the original set',
+  bdd => {
+    bdd
+      .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
+
+      .when('"identifier" is removed', ({ node }) => {
+        let original: ReadonlySet<NodeIdentifier> | undefined;
+
+        const { changes } = update(node, () => {
+          original = node.identifier;
+          node.identifier = undefined;
+        });
+
+        return { changes, original };
+      })
+
+      .then('should keep values of the original set', (_, { original }) =>
+        expect(Array.from(original ?? [])).toEqual(['urn:a:1', 'urn:a:2'])
+      )
+      .and('should remove', ({ node }) => expect(node.identifier).toBeUndefined())
+      .and('should report changes', (_, { changes }) =>
+        expect(changes.identifier).toEqual({ added: new Set(), removed: new Set(['urn:a:1', 'urn:a:2']) })
+      );
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl modifying detached set property',
+  bdd => {
+    bdd
+      .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
+
+      .when('the original set is modified before and after it is replaced', ({ node }) =>
+        update(node, () => {
+          const original = node.identifier as Set<NodeIdentifier>;
+
+          original.add('urn:a:4');
+          node.identifier = new Set<NodeIdentifier>(['urn:a:3']);
+          original.add('urn:a:5');
+        })
+      )
+
+      .then('should not affect the node', ({ node }) => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:3']))
+      .and('should report changes against the values before update', (_, { changes }) =>
+        expect(changes.identifier).toEqual({ added: new Set(['urn:a:3']), removed: new Set(['urn:a:1', 'urn:a:2']) })
+      )
+
+      .when('restored', ({ commit }) => commit('restore'))
+
+      .then('should restore', ({ node }) => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:1', 'urn:a:2']));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl replacing set property multiple times',
+  bdd => {
+    bdd
+      .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
+
+      .when('replaced, modified in-place, and replaced again', ({ node }) =>
+        update(node, () => {
+          node.identifier = new Set<NodeIdentifier>(['urn:a:3']);
+          (node.identifier as Set<NodeIdentifier>).add('urn:a:4');
+          node.identifier = new Set<NodeIdentifier>([...(node.identifier ?? []), 'urn:a:1']);
+        })
+      )
+
+      .then('should replace', ({ node }) =>
+        expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:3', 'urn:a:4', 'urn:a:1'])
+      )
+      .and('should report net changes', (_, { changes }) =>
+        expect(changes.identifier).toEqual({ added: new Set(['urn:a:3', 'urn:a:4']), removed: new Set(['urn:a:2']) })
+      )
+
+      .when('checkpointed, then replaced and restored', ({ commit, node }) => {
+        commit('checkpoint');
+
+        update(node, () => {
+          node.identifier = new Set<NodeIdentifier>(['urn:a:9']);
+        });
+
+        commit('restore');
+      })
+
+      .then('should restore to the last checkpoint', ({ node }) =>
+        expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:3', 'urn:a:4', 'urn:a:1'])
+      );
+  },
+  facility
+);
+
+scenario(
   'NodeImpl "temporal" must be an ISO timestamp',
   bdd => {
     bdd

@@ -17,6 +17,7 @@ import {
   type JournaledSetChanges
 } from './JournaledSet.ts';
 import { type Node } from './Node.ts';
+import { EMPTY_SET } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 type CustomPropertyValue = boolean | number | string;
@@ -67,6 +68,122 @@ function assertNodeIdentifier(value: unknown): void {
 function assertType(value: unknown): void {
   if (typeof value !== 'string') {
     throw new TypeError('Value of "@type" must be a string');
+  }
+}
+
+const NO_SET_CHANGES: JournaledSetChanges<never> = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
+
+/**
+ * Set-valued property of a node, e.g. "@type", "hasPart", "identifier", and "isPartOf".
+ *
+ * Assigning the property replaces the set with a new one, so the set previously held by userland keeps its values,
+ * e.g. switching values between 2 properties.
+ */
+class SetProperty<T> {
+  constructor(values: Iterable<T> | undefined, assertValue: (value: unknown) => void) {
+    this.#assertValue = assertValue;
+    this.current = this.#checkpointed = createSet<T>(values, assertValue);
+  }
+
+  /** The set attached to the node. */
+  current: JournaledSet<T>;
+
+  #assertValue: (value: unknown) => void;
+  /** The set attached to the node at the last checkpoint or restore. */
+  #checkpointed: JournaledSet<T>;
+  /** The set attached to the node when recording started. */
+  #base: JournaledSet<T> | undefined;
+  /** Values of the base set when recording started, only populated after the set is replaced. */
+  #baseValues: Set<T> | undefined;
+  #stopRecordingBase: (() => JournaledSetChanges<T>) | undefined;
+  /** Stops recording of sets created during the recording, reused across sessions to reduce memory pressure. */
+  #stopRecordingReplacements: (() => unknown)[] | undefined;
+
+  checkpoint(): void {
+    checkpointSet(this.current);
+
+    this.#checkpointed = this.current;
+  }
+
+  /** Replaces the attached set with a new set of the values, values must be validated. Must be called while recording. */
+  replace(values: Iterable<T>): void {
+    const base = this.#base;
+
+    if (!base) {
+      throw new Error('Set can only be replaced while its changes are being recorded');
+    }
+
+    if (!this.#baseValues) {
+      // Rebuild values of the base set when recording started, then resume recording, so the detached set remain writable.
+      const { added, removed } = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
+      const baseValues = new Set(base);
+
+      for (const value of added) {
+        baseValues.delete(value);
+      }
+
+      for (const value of removed) {
+        baseValues.add(value);
+      }
+
+      this.#baseValues = baseValues;
+      this.#stopRecordingBase = recordChanges(base);
+    }
+
+    const next = createSet<T>(values, this.#assertValue);
+
+    (this.#stopRecordingReplacements ??= []).push(recordChanges(next));
+
+    this.current = next;
+  }
+
+  restore(): void {
+    const checkpointed = this.#checkpointed;
+
+    restoreSet(checkpointed);
+
+    this.current = checkpointed;
+  }
+
+  /** Starts recording changes, sets can only be modified or replaced by userland while recording. */
+  startRecording(): void {
+    this.#base = this.current;
+    this.#baseValues = undefined;
+    this.#stopRecordingBase = recordChanges(this.current);
+  }
+
+  /** Stops recording and returns net changes between the base set when recording started and the current set. */
+  stopRecording(): JournaledSetChanges<T> {
+    const baseChanges = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
+    const baseValues = this.#baseValues;
+    const stopRecordingReplacements = this.#stopRecordingReplacements;
+
+    this.#base = this.#baseValues = this.#stopRecordingBase = undefined;
+
+    if (stopRecordingReplacements?.length) {
+      for (const stopRecording of stopRecordingReplacements) {
+        stopRecording();
+      }
+
+      stopRecordingReplacements.length = 0;
+    }
+
+    if (!baseValues) {
+      return baseChanges;
+    }
+
+    let added: Set<T> | undefined;
+    let removed: Set<T> | undefined;
+
+    for (const value of this.current) {
+      baseValues.has(value) || (added ??= new Set()).add(value);
+    }
+
+    for (const value of baseValues) {
+      this.current.has(value) || (removed ??= new Set()).add(value);
+    }
+
+    return added || removed ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_SET_CHANGES;
   }
 }
 
@@ -147,10 +264,10 @@ class NodeImpl extends ProxyBase implements Node {
   [key: string]: unknown;
 
   #atId: NodeIdentifier;
-  #atType = createSet<string>(['Thing'], assertType);
-  #hasPart = createSet<NodeIdentifier>(undefined, assertNodeIdentifier);
-  #identifier = createSet<NodeIdentifier>(undefined, assertNodeIdentifier);
-  #isPartOf = createSet<NodeIdentifier>(undefined, assertNodeIdentifier);
+  #atType = new SetProperty<string>(['Thing'], assertType);
+  #hasPart = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
+  #identifier = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
+  #isPartOf = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
   /** Bits of optional sets which are present, a set could be present and empty during `update()`. */
   #presence = 0;
   #temporal: string | undefined;
@@ -174,7 +291,7 @@ class NodeImpl extends ProxyBase implements Node {
 
   static {
     _addPart = (node, key, identifier) => {
-      if (!addToSet(key === 'hasPart' ? node.#hasPart : node.#isPartOf, identifier)) {
+      if (!addToSet((key === 'hasPart' ? node.#hasPart : node.#isPartOf).current, identifier)) {
         return false;
       }
 
@@ -184,7 +301,7 @@ class NodeImpl extends ProxyBase implements Node {
     };
 
     _deletePart = (node, key, identifier) => {
-      const partSet = key === 'hasPart' ? node.#hasPart : node.#isPartOf;
+      const partSet = (key === 'hasPart' ? node.#hasPart : node.#isPartOf).current;
 
       if (!deleteFromSet(partSet, identifier)) {
         return false;
@@ -278,7 +395,7 @@ class NodeImpl extends ProxyBase implements Node {
       '@type': {
         configurable: true,
         get(this: NodeImpl) {
-          return this.#atType;
+          return this.#atType.current;
         },
         set(this: NodeImpl, value: unknown) {
           this.#assertUpdating();
@@ -293,7 +410,7 @@ class NodeImpl extends ProxyBase implements Node {
       hasPart: {
         configurable: true,
         get(this: NodeImpl) {
-          return this.#presence & PRESENCE_HAS_PART ? this.#hasPart : undefined;
+          return this.#presence & PRESENCE_HAS_PART ? this.#hasPart.current : undefined;
         },
         set(this: NodeImpl, value: unknown) {
           this.#setPartSet('hasPart', value);
@@ -302,13 +419,14 @@ class NodeImpl extends ProxyBase implements Node {
       identifier: {
         configurable: true,
         get(this: NodeImpl) {
-          return this.#presence & PRESENCE_IDENTIFIER ? this.#identifier : undefined;
+          return this.#presence & PRESENCE_IDENTIFIER ? this.#identifier.current : undefined;
         },
         set(this: NodeImpl, value: unknown) {
           this.#assertUpdating();
 
           if (typeof value === 'undefined') {
-            this.#identifier.clear();
+            // Replaced instead of cleared, userland may still hold the set.
+            this.#presence & PRESENCE_IDENTIFIER && this.#identifier.replace(EMPTY_SET);
             this.#presence &= ~PRESENCE_IDENTIFIER;
 
             return;
@@ -329,7 +447,7 @@ class NodeImpl extends ProxyBase implements Node {
       isPartOf: {
         configurable: true,
         get(this: NodeImpl) {
-          return this.#presence & PRESENCE_IS_PART_OF ? this.#isPartOf : undefined;
+          return this.#presence & PRESENCE_IS_PART_OF ? this.#isPartOf.current : undefined;
         },
         set(this: NodeImpl, value: unknown) {
           this.#setPartSet('isPartOf', value);
@@ -401,28 +519,24 @@ class NodeImpl extends ProxyBase implements Node {
     return keys;
   }
 
-  /** Bulk-edits the set by adding/removing values as needed, values are validated before modifying anything. */
+  /**
+   * Replaces the set with a new set copied from the value, values are validated before modifying anything.
+   *
+   * The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
+   */
   #replaceSetValues<T extends string>(
-    target: JournaledSet<T>,
+    target: SetProperty<T>,
     value: unknown,
     schema: typeof nodeIdentifierPlainSetSchema | typeof typeSetSchema,
     message: string
   ): void {
-    if (value === target) {
+    if (value === target.current) {
       return;
     } else if (!is(schema, value)) {
       throw new TypeError(message);
     }
 
-    const values = value as unknown as ReadonlySet<T>;
-
-    for (const existing of target) {
-      values.has(existing) || target.delete(existing);
-    }
-
-    for (const added of values) {
-      target.add(added);
-    }
+    target.replace(value as unknown as ReadonlySet<T>);
   }
 
   #setPartSet(key: PartKey, value: unknown): void {
@@ -432,7 +546,8 @@ class NodeImpl extends ProxyBase implements Node {
     const bit = key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF;
 
     if (typeof value === 'undefined') {
-      partSet.clear();
+      // Replaced instead of cleared, userland may still hold the set.
+      this.#presence & bit && partSet.replace(EMPTY_SET);
       this.#presence &= ~bit;
 
       return;
@@ -519,16 +634,11 @@ class NodeImpl extends ProxyBase implements Node {
       throw new Error('Cannot call update() in another update()');
     }
 
-    const atType = this.#atType;
-    const hasPart = this.#hasPart;
-    const identifier = this.#identifier;
-    const isPartOf = this.#isPartOf;
-
     // Sets are writable by userland only while they are being recorded.
-    const stopRecordingAtType = recordChanges(atType);
-    const stopRecordingHasPart = recordChanges(hasPart);
-    const stopRecordingIdentifier = recordChanges(identifier);
-    const stopRecordingIsPartOf = recordChanges(isPartOf);
+    this.#atType.startRecording();
+    this.#hasPart.startRecording();
+    this.#identifier.startRecording();
+    this.#isPartOf.startRecording();
 
     let changes: NodeUpdateResult['changes'];
 
@@ -538,24 +648,29 @@ class NodeImpl extends ProxyBase implements Node {
     try {
       updater();
     } finally {
-      // Userland may still hold reference to a removed set and modify it, empty them as they are absent.
-      this.#presence & PRESENCE_HAS_PART || hasPart.clear();
-      this.#presence & PRESENCE_IDENTIFIER || identifier.clear();
-      this.#presence & PRESENCE_IS_PART_OF || isPartOf.clear();
+      // Absent sets must be empty, e.g. a set emptied by userland then removed.
+      this.#presence & PRESENCE_HAS_PART || this.#hasPart.current.clear();
+      this.#presence & PRESENCE_IDENTIFIER || this.#identifier.current.clear();
+      this.#presence & PRESENCE_IS_PART_OF || this.#isPartOf.current.clear();
 
       this.#isUpdating = false;
 
-      stopRecordingAtType();
+      this.#atType.stopRecording();
 
       changes = {
-        hasPart: stopRecordingHasPart(),
-        identifier: stopRecordingIdentifier(),
-        isPartOf: stopRecordingIsPartOf()
+        hasPart: this.#hasPart.stopRecording(),
+        identifier: this.#identifier.stopRecording(),
+        isPartOf: this.#isPartOf.stopRecording()
       };
     }
 
+    // Sets could be replaced during the update, read them after the update.
+    const hasPart = this.#hasPart.current;
+    const identifier = this.#identifier.current;
+    const isPartOf = this.#isPartOf.current;
+
     // When anything throws, we keep everything as-is, the graph should restore the node via the commit function.
-    if (!atType.size) {
+    if (!this.#atType.current.size) {
       throw new Error('"@type" must contain at least 1 value');
     }
 
@@ -615,10 +730,10 @@ class NodeImpl extends ProxyBase implements Node {
   }
 
   #checkpoint(): void {
-    checkpointSet(this.#atType);
-    checkpointSet(this.#hasPart);
-    checkpointSet(this.#identifier);
-    checkpointSet(this.#isPartOf);
+    this.#atType.checkpoint();
+    this.#hasPart.checkpoint();
+    this.#identifier.checkpoint();
+    this.#isPartOf.checkpoint();
 
     this.#customProperties?.[UndoableSymbol.checkpoint]();
 
@@ -636,14 +751,14 @@ class NodeImpl extends ProxyBase implements Node {
   }
 
   #restore(): void {
-    const hasPart = this.#hasPart;
-    const identifier = this.#identifier;
-    const isPartOf = this.#isPartOf;
+    this.#atType.restore();
+    this.#hasPart.restore();
+    this.#identifier.restore();
+    this.#isPartOf.restore();
 
-    restoreSet(this.#atType);
-    restoreSet(hasPart);
-    restoreSet(identifier);
-    restoreSet(isPartOf);
+    const hasPart = this.#hasPart.current;
+    const identifier = this.#identifier.current;
+    const isPartOf = this.#isPartOf.current;
 
     this.#customProperties?.[UndoableSymbol.restore]();
 

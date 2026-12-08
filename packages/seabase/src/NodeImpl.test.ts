@@ -239,6 +239,58 @@ scenario(
 );
 
 scenario(
+  'NodeImpl switching custom properties',
+  bdd => {
+    bdd
+      .given('a node with two custom properties checkpointed', () => {
+        const node = new NodeImpl('_:a');
+
+        const { commit } = update(node, () => {
+          node['alternateName'] = ['Johnny'];
+          node['name'] = ['John Doe'];
+        });
+
+        commit('checkpoint');
+
+        return { commit, node };
+      })
+
+      .when('the properties are switched', ({ node }) =>
+        update(node, () => {
+          const alternateName = node['alternateName'];
+          const name = node['name'];
+
+          node['alternateName'] = name;
+          node['name'] = alternateName;
+        })
+      )
+
+      .then('should switch', ({ node }) => {
+        expect(Array.from(node['alternateName'] as string[])).toEqual(['John Doe']);
+        expect(Array.from(node['name'] as string[])).toEqual(['Johnny']);
+      })
+
+      .when('the properties are switched and restored', ({ commit, node }) => {
+        update(node, () => {
+          const alternateName = node['alternateName'];
+          const name = node['name'];
+
+          node['alternateName'] = name;
+          node['name'] = alternateName;
+        });
+
+        commit('restore');
+      })
+
+      .then('should restore', ({ node }) => {
+        expect(Array.from(node['alternateName'] as string[])).toEqual(['Johnny']);
+        expect(Array.from(node['name'] as string[])).toEqual(['John Doe']);
+      });
+  },
+  facility
+);
+
+scenario(
   'NodeImpl "temporal" must be an ISO timestamp',
   bdd => {
     bdd

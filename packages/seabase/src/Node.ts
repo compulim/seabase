@@ -8,7 +8,7 @@ import { parse } from 'valibot';
 import {
   checkpoint as checkpointNodeIdentifierSet,
   create as createNodeIdentifierSet,
-  recordChanges,
+  recordChanges as recordChangesNodeIdentifierSet,
   restore as restoreNodeIdentifierSet,
   validate as validateNodeIdentifier,
   type NodeIdentifierSet,
@@ -323,7 +323,7 @@ class Node extends ProxyBase {
   }
 
   #startRecordingPart(key: PartKey, set: NodeIdentifierSet): void {
-    this.#stopRecording[key] = recordChanges(set);
+    this.#stopRecording[key] = recordChangesNodeIdentifierSet(set);
   }
 
   #stopRecordingPart(key: PartKey): NodeIdentifierSetChanges {

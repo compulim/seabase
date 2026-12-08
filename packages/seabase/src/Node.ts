@@ -5,8 +5,7 @@ import {
   type UndoableArray,
   type UndoableMap
 } from '@compulim/undoability';
-import { array, boolean, is, number, set, string, union } from 'valibot';
-import { createFrozenDate, isFrozenDate } from './FrozenDate.ts';
+import { array, boolean, is, isoTimestamp, number, pipe, set, string, union } from 'valibot';
 import {
   add as addToSet,
   checkpoint as checkpointSet,
@@ -53,6 +52,7 @@ const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', '
 // Values must be JSON-serializable, holes are rejected as they read as `undefined`.
 const customPropertyValueSchema = array(union([boolean(), number(), string()]));
 const nodeIdentifierPlainSetSchema = set(nodeIdentifierSchema);
+const temporalSchema = pipe(string(), isoTimestamp());
 const typeSetSchema = set(string());
 
 function assertNodeIdentifier(value: unknown): void {
@@ -108,7 +108,7 @@ let _update: (node: Node, updater: () => void) => NodeUpdateResult;
  * - `@type`, required, works like `Set<string>`, defaults to `"Thing"`, must contain at least 1 value
  * - `hasPart`/`isPartOf`, optional, works like `Set<NodeIdentifier>`, must not contain `@id` or `identifier` of this node
  * - `identifier`, optional, works like `Set<NodeIdentifier>`, must not contain `@id`
- * - `temporal`, optional, frozen `Date`
+ * - `temporal`, optional, ISO timestamp string, e.g. `"2000-01-02T03:04:05.678Z"`
  *
  * Other properties are custom properties (node is expando), their values must be array of `boolean`, `number`, or `string`.
  *
@@ -140,7 +140,7 @@ class Node extends ProxyBase {
   declare hasPart: Set<NodeIdentifier> | undefined;
   declare identifier: Set<NodeIdentifier> | undefined;
   declare isPartOf: Set<NodeIdentifier> | undefined;
-  declare temporal: Date | undefined;
+  declare temporal: string | undefined;
   [key: string]: unknown;
 
   #atId: NodeIdentifier;
@@ -150,8 +150,8 @@ class Node extends ProxyBase {
   #isPartOf = createSet<NodeIdentifier>(undefined, assertNodeIdentifier);
   /** Bits of optional sets which are present, a set could be present and empty during `update()`. */
   #presence = 0;
-  #temporal: Date | undefined;
-  #checkpointTemporal: Date | undefined;
+  #temporal: string | undefined;
+  #checkpointTemporal: string | undefined;
   /** Lazily created, as most nodes may not have custom properties. */
   #customProperties: UndoableMap<string, CustomProperty> | undefined;
   /**
@@ -340,14 +340,12 @@ class Node extends ProxyBase {
         set(this: Node, value: unknown) {
           this.#assertUpdating();
 
-          if (typeof value === 'undefined' || isFrozenDate(value)) {
-            // Frozen date cannot be modified, it is safe to share.
-            this.#temporal = value;
-          } else if (value instanceof Date && !isNaN(value.getTime())) {
-            this.#temporal = createFrozenDate(value.getTime());
-          } else {
-            throw new TypeError('"temporal" must be a valid Date');
+          if (typeof value !== 'undefined' && !is(temporalSchema, value)) {
+            throw new TypeError('"temporal" must be an ISO timestamp');
           }
+
+          // String is immutable, it is safe to share.
+          this.#temporal = value;
         }
       }
     });
@@ -591,7 +589,10 @@ class Node extends ProxyBase {
     }
 
     // Empty sets are absent.
-    this.#presence = (hasPart.size && PRESENCE_HAS_PART) | (identifier.size && PRESENCE_IDENTIFIER) | (isPartOf.size && PRESENCE_IS_PART_OF);
+    this.#presence =
+      (hasPart.size && PRESENCE_HAS_PART) |
+      (identifier.size && PRESENCE_IDENTIFIER) |
+      (isPartOf.size && PRESENCE_IS_PART_OF);
 
     // Only added values are validated, this is O(changes).
     const atId = this.#atId;
@@ -663,7 +664,10 @@ class Node extends ProxyBase {
       dirtyArrays.clear();
     }
 
-    this.#presence = (hasPart.size && PRESENCE_HAS_PART) | (identifier.size && PRESENCE_IDENTIFIER) | (isPartOf.size && PRESENCE_IS_PART_OF);
+    this.#presence =
+      (hasPart.size && PRESENCE_HAS_PART) |
+      (identifier.size && PRESENCE_IDENTIFIER) |
+      (isPartOf.size && PRESENCE_IS_PART_OF);
     this.#temporal = this.#checkpointTemporal;
   }
 }

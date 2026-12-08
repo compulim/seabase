@@ -203,7 +203,7 @@ scenario(
         const { commit } = update(node, () => {
           node['@type'] = new Set(['Person']);
           node['name'] = ['John Doe'];
-          node.temporal = new Date(0);
+          node.temporal = '1970-01-01T00:00:00.000Z';
         });
 
         commit('checkpoint');
@@ -232,29 +232,57 @@ scenario(
         expect('title' in node).toBe(false);
       })
       .and('should restore "isPartOf"', ({ node }) => expect(node.isPartOf).toBeUndefined())
-      .and('should restore "temporal"', ({ node }) => expect(node.temporal?.getTime()).toBe(0));
+      .and('should restore "temporal"', ({ node }) => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'));
   },
   facility
 );
 
 scenario(
-  'Node "temporal" is frozen',
+  'Node "temporal" must be an ISO timestamp',
   bdd => {
     bdd
       .given('a node with "temporal"', () => {
         const node = new Node('_:a');
 
         update(node, () => {
-          node.temporal = new Date(0);
+          node.temporal = '1970-01-01T00:00:00.000Z';
         });
 
         return node;
       })
 
-      .when('"temporal" is mutated', node => captureError(() => node.temporal?.setTime(1)))
+      .when('"temporal" is set to a Date', node =>
+        captureError(() =>
+          update(node, () => {
+            // @ts-expect-error "temporal" must be a string.
+            node.temporal = new Date(1);
+          })
+        )
+      )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not change', node => expect(node.temporal?.getTime()).toBe(0));
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', '"temporal" must be an ISO timestamp')
+      )
+      .and('should not change', node => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'))
+
+      .when('"temporal" is set to a date without time', node =>
+        captureError(() => update(node, () => (node.temporal = '1970-01-02')))
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', '"temporal" must be an ISO timestamp')
+      )
+      .and('should not change', node => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'))
+
+      .when('"temporal" is set to an ISO timestamp with offset', node =>
+        update(node, () => (node.temporal = '1970-01-02T08:00:00+08:00'))
+      )
+
+      .then('should change', node => expect(node.temporal).toBe('1970-01-02T08:00:00+08:00'))
+
+      .when('"temporal" is set to undefined', node => update(node, () => (node.temporal = undefined)))
+
+      .then('should remove', node => expect('temporal' in node).toBe(false));
   },
   facility
 );

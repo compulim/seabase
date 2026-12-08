@@ -242,7 +242,7 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:1']),
             isPartOf: new Set(['_:parent']),
-            temporal: new Date()
+            temporal: new Date().toISOString()
           }));
 
           transaction.upsert('_:child-2', () => ({
@@ -250,7 +250,7 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:2']),
             isPartOf: new Set(['_:parent']),
-            temporal: new Date()
+            temporal: new Date().toISOString()
           }));
         });
 

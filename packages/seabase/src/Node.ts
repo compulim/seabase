@@ -234,7 +234,7 @@ class Node extends ProxyBase {
   }
 
   static {
-    internals.getOrCreatePartSet = (node, key) => node.#getOrCreatePart(key);
+    internals.getOrCreatePartSet = (node, key) => node.#getOrCreatePartSet(key);
     internals.update = (node, fn) => node.#update(fn);
 
     const descriptors: PropertyDescriptorMap = {
@@ -539,7 +539,7 @@ class Node extends ProxyBase {
     return (
       this.#getSet(key) ??
       // Required "@type" is never absent, only optional sets are created.
-      (key === 'identifier' ? (this.#identifier = this.#createIdentifierSet()) : this.#getOrCreatePart(key as PartKey))
+      (key === 'identifier' ? (this.#identifier = this.#createIdentifierSet()) : this.#getOrCreatePartSet(key as PartKey))
     );
   }
 
@@ -576,7 +576,7 @@ class Node extends ProxyBase {
         : validateNodeIdentifier(set as NodeIdentifierSet, value);
   }
 
-  #getOrCreatePart(key: PartKey): NodeIdentifierSet {
+  #getOrCreatePartSet(key: PartKey): NodeIdentifierSet {
     let set = this.#parts[key];
 
     if (!set) {

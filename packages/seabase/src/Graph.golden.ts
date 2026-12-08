@@ -1214,165 +1214,55 @@ scenario(
   NodeTest
 );
 
-// Note: Today, '@type' and custom property can be edited at anytime, inside/outside of `upsert()`.
-//       But `JournaledSet` use a different paradigm and cannot be edited outside of `upsert()`.
+scenario(
+  'editing custom property outside of edit should succeed but fail immediately',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
 
-// scenario(
-//   'editing part set outside of edit should succeed',
-//   bdd => {
-//     bdd
-//       .given('a graph and a controller', createGraph)
-//       .and('a node', precondition => {
-//         precondition.controller.edit(transaction => {
-//           transaction.upsert('_:person-2', () => ({
-//             '@id': '_:person-2',
-//             '@type': new Set(['Person']),
-//             name: ['John Doe Junior']
-//           }));
+        const node = precondition.graph.queryByIdentifier('_:person-1');
 
-//           transaction.upsert('_:person-1', () => ({
-//             '@id': '_:person-1',
-//             '@type': new Set(['Person']),
-//             hasPart: new Set(['_:person-2']),
-//             name: ['John Doe']
-//           }));
-//         });
+        assert(node);
+        assertPerson(node);
+        assert(node.name);
 
-//         return precondition;
-//       })
-//       .when('query the node and modify its part set', precondition => {
-//         const node = precondition.graph.queryByIdentifier('_:person-1');
+        return { ...precondition, node: node as typeof node & { name: [string, ...string[]] } };
+      })
+      .when.oneOf([
+        [
+          'inline edit the array',
+          ({ node }) => {
+            try {
+              node.name[0] = 'Peter Doe'; // Note: this should be UndoableArray.
+            } catch (error) {
+              return error;
+            }
 
-//         assert(node);
-//         assert(node.hasPart);
+            return undefined;
+          }
+        ],
+        [
+          'setting a new array',
+          ({ node }) => {
+            try {
+              node.name = ['Peter Doe']; // Note: this should be Undoable.
+            } catch (error) {
+              return error;
+            }
 
-//         node.hasPart.add('_:person-3');
-
-//         return node;
-//       })
-//       .then('should dirty read', (_, outcome) => {
-//         assert(outcome.hasPart);
-//         assert.deepEqual(Array.from(outcome.hasPart), ['_:person-2', '_:person-3']);
-//       });
-//   },
-//   NodeTest
-// );
-
-// Note: This is one of the approach to "prevent node being edited outside of upsert()".
-//       After the property is being modified outside of upsert(), calling its `restore()` will return `true`.
-//       This approach always call `restore()` before `upsert()` and expect it to be `false`.
-
-// scenario(
-//   'editing custom property outside of edit should succeed but fail on upsert()',
-//   bdd => {
-//     bdd
-//       .given('a graph and a controller', createGraph)
-//       .and('a node', precondition => {
-//         precondition.controller.edit(transaction => {
-//           transaction.upsert('_:person-1', () => ({
-//             '@id': '_:person-1',
-//             '@type': new Set(['Person']),
-//             name: ['John Doe']
-//           }));
-//         });
-
-//         return precondition;
-//       })
-//       .when('query the node and modify its custom property', precondition => {
-//         const node = precondition.graph.queryByIdentifier('_:person-1');
-
-//         assert(node);
-//         assertPerson(node);
-//         assert(node.name);
-
-//         node.name[0] = 'Peter Doe';
-
-//         return node;
-//       })
-//       .then('should dirty read', (_, outcome) => {
-//         assert(outcome);
-//         assert.deepEqual(outcome.name, ['Peter Doe']);
-//       })
-//       .when('upsert() is called', precondition => {
-//         let innerError: any;
-//         let outerError: any;
-
-//         const editCallback = NodeTest.mock.fn<Parameters<(typeof precondition)['controller']['edit']>[0]>(
-//           transaction => {
-//             try {
-//               transaction.upsert('_:person-2', upsertCallback); // The first throw start here.
-//             } catch (error) {
-//               innerError = error;
-//             }
-//           }
-//         );
-
-//         const upsertCallback = NodeTest.mock.fn(() => {
-//           throw new Error('should not call');
-//         });
-
-//         try {
-//           precondition.controller.edit(editCallback);
-//         } catch (error) {
-//           outerError = error; // Eventually thrown because upsert() failed in transactor.
-//         }
-
-//         return { editCallback, innerError, outerError, upsertCallback };
-//       })
-//       .then('should call edit callback', (_, outcome) => assert.equal(outcome.editCallback.mock.callCount(), 1))
-//       .and('should not call upsert callback', (_, outcome) => assert.equal(outcome.upsertCallback.mock.callCount(), 0))
-//       .and('should throw on upsert()', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
-//       .and('should throw on edit()', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true));
-//   },
-//   NodeTest
-// );
-
-// Note: This is the second approach to "prevent node being edited outside of upsert()".
-//       When the property is being modified outside of upsert(), the setter should throw immediately.
-
-// scenario(
-//   'editing custom property outside of edit should succeed but fail immediately',
-//   bdd => {
-//     bdd
-//       .given('a graph and a controller', createGraph)
-//       .and('a node', precondition => {
-//         precondition.controller.edit(transaction => {
-//           transaction.upsert('_:person-1', () => ({
-//             '@id': '_:person-1',
-//             '@type': new Set(['Person']),
-//             name: ['John Doe']
-//           }));
-//         });
-
-//         return precondition;
-//       })
-//       .when('query the node and modify its custom property', precondition => {
-//         let error1: any;
-//         let error2: any;
-//         const node = precondition.graph.queryByIdentifier('_:person-1');
-
-//         assert(node);
-//         assertPerson(node);
-//         assert(node.name);
-
-//         try {
-//           node.name[0] = 'Peter Doe'; // Note: this should be UndoableArray.
-//         } catch (error) {
-//           error1 = error;
-//         }
-
-//         try {
-//           node.name = ['Peter Doe']; // Note: this should be Undoable.
-//         } catch (error) {
-//           error2 = error;
-//         }
-
-//         return { error1, error2 };
-//       })
-//       .then('should throw on UndoableArray index setter', (_, outcome) =>
-//         assert.equal(outcome.error1 instanceof Error, true)
-//       )
-//       .and('should throw on Undoable setter', (_, outcome) => assert.equal(outcome.error2 instanceof Error, true));
-//   },
-//   NodeTest
-// );
+            return undefined;
+          }
+        ]
+      ])
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);

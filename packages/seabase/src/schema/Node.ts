@@ -17,13 +17,13 @@ import {
   type LooseObjectSchema,
   type ObjectEntries
 } from 'valibot';
-import { isNodeIdentifierSet, type NodeIdentifierSet } from '../NodeIdentifierSet.ts';
+import { isJournaledSet, type JournaledSet } from '../JournaledSet.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './NodeIdentifier.ts';
 import allIdentifiers from './private/allIdentifiers.ts';
 
 // Trusted sets are validated when they are modified, re-validating every identifier would be O(n) on every upsert.
 const nodeIdentifierSetSchema = union([
-  custom<NodeIdentifierSet>(value => isNodeIdentifierSet(value) && !!value.size, 'Must be a non-empty set'),
+  custom<JournaledSet<NodeIdentifier>>(value => isJournaledSet(value) && !!value.size, 'Must be a non-empty set'),
   pipe(set(nodeIdentifierSchema), minSize(1))
 ]);
 

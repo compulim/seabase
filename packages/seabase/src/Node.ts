@@ -7,15 +7,15 @@ import {
 } from '@compulim/undoability';
 import { array, boolean, is, number, set, string, union } from 'valibot';
 import {
-  addIdentifier,
+  add as addToSet,
   checkpoint as checkpointSet,
   create as createSet,
-  deleteIdentifier,
+  delete as deleteFromSet,
   recordChanges,
   restore as restoreSet,
-  type NodeIdentifierSet,
-  type NodeIdentifierSetChanges
-} from './NodeIdentifierSet.ts';
+  type JournaledSet,
+  type JournaledSetChanges
+} from './JournaledSet.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 type CustomPropertyValue = boolean | number | string;
@@ -28,9 +28,9 @@ type PartKey = 'hasPart' | 'isPartOf';
 type NodeUpdateResult = {
   /** Net changes made to sets during the update, used by the graph to maintain aliases and auto-inverse parts. */
   readonly changes: {
-    readonly hasPart: NodeIdentifierSetChanges;
-    readonly identifier: NodeIdentifierSetChanges;
-    readonly isPartOf: NodeIdentifierSetChanges;
+    readonly hasPart: JournaledSetChanges<NodeIdentifier>;
+    readonly identifier: JournaledSetChanges<NodeIdentifier>;
+    readonly isPartOf: JournaledSetChanges<NodeIdentifier>;
   };
   /** Stable per node, the same function is returned on every update. */
   readonly commit: NodeCommit;
@@ -53,6 +53,12 @@ const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', '
 const customPropertyValueSchema = array(union([boolean(), number(), string()]));
 const nodeIdentifierPlainSetSchema = set(nodeIdentifierSchema);
 const typeSetSchema = set(string());
+
+function assertNodeIdentifier(value: unknown): void {
+  if (!is(nodeIdentifierSchema, value)) {
+    throw new TypeError('Value must be a node identifier');
+  }
+}
 
 function assertType(value: unknown): void {
   if (typeof value !== 'string') {
@@ -160,9 +166,9 @@ class Node extends ProxyBase {
 
   #atId: NodeIdentifier;
   #atType = createSet<string>(['Thing'], assertType);
-  #hasPart = createSet();
-  #identifier = createSet();
-  #isPartOf = createSet();
+  #hasPart = createSet<NodeIdentifier>(undefined, assertNodeIdentifier);
+  #identifier = createSet<NodeIdentifier>(undefined, assertNodeIdentifier);
+  #isPartOf = createSet<NodeIdentifier>(undefined, assertNodeIdentifier);
   /** Bits of optional sets which are present, a set could be present and empty during `update()`. */
   #presence = 0;
   #temporal: Date | undefined;
@@ -186,7 +192,7 @@ class Node extends ProxyBase {
 
   static {
     _addPart = (node, key, identifier) => {
-      if (!addIdentifier(key === 'hasPart' ? node.#hasPart : node.#isPartOf, identifier)) {
+      if (!addToSet(key === 'hasPart' ? node.#hasPart : node.#isPartOf, identifier)) {
         return false;
       }
 
@@ -198,7 +204,7 @@ class Node extends ProxyBase {
     _deletePart = (node, key, identifier) => {
       const partSet = key === 'hasPart' ? node.#hasPart : node.#isPartOf;
 
-      if (!deleteIdentifier(partSet, identifier)) {
+      if (!deleteFromSet(partSet, identifier)) {
         return false;
       }
 
@@ -417,7 +423,7 @@ class Node extends ProxyBase {
 
   /** Bulk-edits the set by adding/removing values as needed, values are validated before modifying anything. */
   #replaceSetValues<T extends string>(
-    target: NodeIdentifierSet<T>,
+    target: JournaledSet<T>,
     value: unknown,
     schema: typeof nodeIdentifierPlainSetSchema | typeof typeSetSchema,
     message: string

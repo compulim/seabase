@@ -1215,7 +1215,7 @@ scenario(
 );
 
 // Note: Today, '@type' and custom property can be edited at anytime, inside/outside of `upsert()`.
-//       But `NodeIdentifierSet` use a different paradigm and cannot be edited outside of `upsert()`.
+//       But `JournaledSet` use a different paradigm and cannot be edited outside of `upsert()`.
 
 // scenario(
 //   'editing part set outside of edit should succeed',

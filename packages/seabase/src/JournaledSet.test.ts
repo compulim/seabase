@@ -2,14 +2,14 @@ import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
-  addIdentifier,
+  add,
   checkpoint,
   create,
-  deleteIdentifier,
-  isNodeIdentifierSet,
+  delete as deleteValue,
+  isJournaledSet,
   recordChanges,
   restore
-} from './NodeIdentifierSet.ts';
+} from './JournaledSet.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -25,7 +25,7 @@ function captureError(fn: () => void): unknown {
 }
 
 scenario(
-  'NodeIdentifierSet is a Set',
+  'JournaledSet is a Set',
   bdd => {
     bdd
       .given('a set', () => create(['_:a', '_:b']))
@@ -33,12 +33,12 @@ scenario(
       .when('it is read', () => {})
 
       .then('should be instance of Set', set => expect(set).toBeInstanceOf(Set))
-      .and('should be a trusted set', set => expect(isNodeIdentifierSet(set)).toBe(true))
-      .and('should not consider a plain Set as trusted', () => expect(isNodeIdentifierSet(new Set())).toBe(false))
+      .and('should be a trusted set', set => expect(isJournaledSet(set)).toBe(true))
+      .and('should not consider a plain Set as trusted', () => expect(isJournaledSet(new Set())).toBe(false))
       .and('should be spread-cloned into a plain Set', set => {
         const clone = new Set(set);
 
-        expect(isNodeIdentifierSet(clone)).toBe(false);
+        expect(isJournaledSet(clone)).toBe(false);
         expect(Array.from(clone)).toEqual(['_:a', '_:b']);
       })
       .and('should work with native Set methods', set =>
@@ -52,7 +52,7 @@ scenario(
 );
 
 scenario(
-  'NodeIdentifierSet modified by userland outside of recording',
+  'JournaledSet modified by userland outside of recording',
   bdd => {
     bdd
       .given('a set', () => create(['_:a']))
@@ -76,7 +76,7 @@ scenario(
 );
 
 scenario(
-  'NodeIdentifierSet recording changes',
+  'JournaledSet recording changes',
   bdd => {
     bdd
       .given('a set being recorded', () => {
@@ -107,7 +107,7 @@ scenario(
 );
 
 scenario(
-  'NodeIdentifierSet recording without changes',
+  'JournaledSet recording without changes',
   bdd => {
     bdd
       .given('a set being recorded', () => {
@@ -131,16 +131,20 @@ scenario(
 );
 
 scenario(
-  'NodeIdentifierSet add() with invalid identifier',
+  'JournaledSet add() with invalid value',
   bdd => {
     bdd
-      .given('a set being recorded', () => {
-        const set = create();
+      .given('a set with validator being recorded', () => {
+        const set = create<NodeIdentifier>(undefined, value => {
+          if (typeof value !== 'string' || !value.startsWith('_:')) {
+            throw new TypeError('Value must be a blank node identifier');
+          }
+        });
 
         return { set, stop: recordChanges(set) };
       })
 
-      .when('add() is called with an invalid identifier', ({ set }) =>
+      .when('add() is called with an invalid value', ({ set }) =>
         captureError(() => set.add('invalid' as NodeIdentifier))
       )
 
@@ -152,7 +156,7 @@ scenario(
 );
 
 scenario(
-  'NodeIdentifierSet clear() while recording',
+  'JournaledSet clear() while recording',
   bdd => {
     bdd
       .given('a set being recorded', () => {
@@ -183,22 +187,22 @@ scenario(
 );
 
 scenario(
-  'NodeIdentifierSet checkpoint and restore',
+  'JournaledSet checkpoint and restore',
   bdd => {
     bdd
       .given('a set', () => create(['_:a', '_:b']))
 
       .when('modified and restored', set => {
-        addIdentifier(set, '_:c');
-        deleteIdentifier(set, '_:a');
+        add(set, '_:c');
+        deleteValue(set, '_:a');
         restore(set);
       })
 
       .then('should have original values', set => expect(Array.from(set).sort()).toEqual(['_:a', '_:b']))
 
       .when('modified and checkpointed', set => {
-        addIdentifier(set, '_:c');
-        deleteIdentifier(set, '_:a');
+        add(set, '_:c');
+        deleteValue(set, '_:a');
         checkpoint(set);
       })
 

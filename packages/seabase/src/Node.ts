@@ -65,19 +65,15 @@ const NO_CHANGES: NodeIdentifierSetChanges = Object.freeze({ added: EMPTY_SET, r
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 /** Standard properties which are sets, they share the same getter/setter logic. */
-const SET_KEYS: ReadonlySet<string | symbol> = Object.freeze(new Set<SetKey>(['@type', 'identifier', ...PART_KEYS]));
+const SET_KEYS = Object.freeze(['@type', 'identifier', ...PART_KEYS] as const);
 
 /** Standard properties which can be absent, in the order of enumeration. */
-const OPTIONAL_STANDARD_KEYS: ReadonlySet<string | symbol> = Object.freeze(
-  new Set(['identifier', 'hasPart', 'isPartOf', 'temporal'])
-);
+const OPTIONAL_STANDARD_KEYS = Object.freeze(['identifier', 'hasPart', 'isPartOf', 'temporal'] as const);
 
-const STANDARD_KEYS: ReadonlySet<string | symbol> = Object.freeze(new Set(['@id', '@type', ...OPTIONAL_STANDARD_KEYS]));
+const STANDARD_KEYS = Object.freeze(['@id', '@type', ...OPTIONAL_STANDARD_KEYS] as const);
 
 /** Standard properties with a setter. */
-const SETTABLE_STANDARD_KEYS: ReadonlySet<string | symbol> = Object.freeze(
-  new Set(['@type', ...OPTIONAL_STANDARD_KEYS])
-);
+const SETTABLE_STANDARD_KEYS = Object.freeze(['@type', ...OPTIONAL_STANDARD_KEYS] as const);
 
 function assertCustomPropertyValue(value: unknown): asserts value is CustomPropertyValue {
   if (typeof value !== 'boolean' && typeof value !== 'string' && (typeof value !== 'number' || Number.isNaN(value))) {
@@ -168,7 +164,7 @@ class Node extends ProxyBase {
     deleteProperty(target: object, key: string | symbol): boolean {
       if (isCustomKey(key)) {
         this.node.#setCustomProperty(key, undefined);
-      } else if (OPTIONAL_STANDARD_KEYS.has(key)) {
+      } else if (OPTIONAL_STANDARD_KEYS.includes(key as any)) {
         Reflect.set(target, key, undefined, this.node);
       } else {
         throw new TypeError(`Cannot delete "${String(key)}" from a node`);
@@ -194,7 +190,7 @@ class Node extends ProxyBase {
     }
 
     has(target: object, key: string | symbol): boolean {
-      return isCustomKey(key) || STANDARD_KEYS.has(key) ? this.node.#hasOwnProperty(key) : Reflect.has(target, key);
+      return isCustomKey(key) || STANDARD_KEYS.includes(key as any) ? this.node.#hasOwnProperty(key) : Reflect.has(target, key);
     }
 
     ownKeys(): string[] {
@@ -213,7 +209,7 @@ class Node extends ProxyBase {
         this.node.#setCustomProperty(key, value);
 
         return true;
-      } else if (SETTABLE_STANDARD_KEYS.has(key)) {
+      } else if (SETTABLE_STANDARD_KEYS.includes(key as any)) {
         return Reflect.set(target, key, value, receiver);
       }
 
@@ -255,7 +251,7 @@ class Node extends ProxyBase {
       }
     };
 
-    for (const key of SET_KEYS as ReadonlySet<SetKey>) {
+    for (const key of SET_KEYS) {
       descriptors[key] = {
         get(this: Node) {
           // While unlocked, an existing "identifier" is returned even if emptied, so it can be modified in-place.
@@ -316,7 +312,7 @@ class Node extends ProxyBase {
     }
 
     this.#isLocked = false;
-    this.#changedCustomValues = undefined;
+    this.#changedCustomValuesToValidate = undefined;
 
     // Userland can only modify part sets while they are being recorded.
     for (const key of PART_KEYS) {
@@ -355,7 +351,7 @@ class Node extends ProxyBase {
       throw new Error('"@type" must have at least 1 value');
     }
 
-    const changedCustomValues = this.#changedCustomValues;
+    const changedCustomValues = this.#changedCustomValuesToValidate;
 
     if (changedCustomValues) {
       // Only check arrays which are still in use, arrays of deleted properties are irrelevant.
@@ -378,7 +374,7 @@ class Node extends ProxyBase {
       return true;
     } else if (key === 'temporal') {
       return !!this.#temporal;
-    } else if (SET_KEYS.has(key)) {
+    } else if (SET_KEYS.includes(key as any)) {
       return this.#hasSet(key as SetKey);
     }
 
@@ -486,11 +482,11 @@ class Node extends ProxyBase {
    * Holes could be made by deleting an element, increasing `length`, or setting an element beyond the end.
    */
   #markCustomValuesChanged(values: CustomPropertyValue[]): void {
-    (this.#changedCustomValues ??= new Set()).add(values);
+    (this.#changedCustomValuesToValidate ??= new Set()).add(values);
   }
 
   /** Custom property arrays modified in-place while unlocked, they must be checked for holes before locking. */
-  #changedCustomValues: Set<CustomPropertyValue[]> | undefined;
+  #changedCustomValuesToValidate: Set<CustomPropertyValue[]> | undefined;
 
   /** Atomically sets or deletes the custom property, if validation failed, the node is not modified. */
   #setCustomProperty(key: string, value: unknown): void {

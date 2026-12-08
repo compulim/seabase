@@ -613,6 +613,7 @@ scenario(
               assert(node);
               assertPerson(node);
 
+              // @ts-expect-error "@id" is read-only.
               node['@id'] = '_:person-2'; // Conflict;
               node.name = ['Peter Doe'];
 
@@ -662,6 +663,7 @@ scenario(
               assert(node);
               assertPerson(node);
 
+              // @ts-expect-error "@id" is read-only.
               node['@id'] = 'urn:com-example:person:1'; // Conflict: @id should not be changed.
               node.identifier!.clear();
               node.identifier!.add('_:person-1');

@@ -155,8 +155,8 @@ class Node extends ProxyBase {
 
   // Declared as fields instead of accessors, otherwise, TypeScript drops them from the type of spread (`{ ...node }`).
   // Accessors are defined on the prototype by the static block.
-  // Not `readonly`, as it is validated at runtime, the setter throws.
-  declare '@id': NodeIdentifier;
+  // Also validated at runtime, the setter throws.
+  declare readonly '@id': NodeIdentifier;
   declare '@type': Set<string>;
   declare hasPart: Set<NodeIdentifier> | undefined;
   declare identifier: Set<NodeIdentifier> | undefined;

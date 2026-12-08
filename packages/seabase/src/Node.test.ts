@@ -87,7 +87,10 @@ scenario(
     bdd
       .given('a node', () => new Node('_:a'))
 
-      .when('"@id" is changed', node => captureError(() => update(node, () => (node['@id'] = '_:b'))))
+      .when('"@id" is changed', node =>
+        // @ts-expect-error "@id" is read-only.
+        captureError(() => update(node, () => (node['@id'] = '_:b')))
+      )
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
       .and('should not change "@id"', node => expect(node['@id']).toBe('_:a'))

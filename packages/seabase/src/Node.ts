@@ -6,6 +6,7 @@ import {
   type UndoableMap
 } from '@compulim/undoability';
 import { array, boolean, is, number, set, string, union } from 'valibot';
+import { createFrozenDate, isFrozenDate } from './FrozenDate.ts';
 import {
   add as addToSet,
   checkpoint as checkpointSet,
@@ -63,30 +64,6 @@ function assertNodeIdentifier(value: unknown): void {
 function assertType(value: unknown): void {
   if (typeof value !== 'string') {
     throw new TypeError('Value of "@type" must be a string');
-  }
-}
-
-function throwFrozenDate(): never {
-  throw new TypeError('"temporal" of a node cannot be modified, assign a new Date instead');
-}
-
-/** `Date` which cannot be modified via its methods, so "temporal" can only be changed via the setter. */
-class FrozenDate extends Date {
-  constructor(time: number) {
-    super(time);
-
-    Object.freeze(this);
-  }
-
-  static {
-    for (const name of Object.getOwnPropertyNames(Date.prototype)) {
-      name.startsWith('set') &&
-        Object.defineProperty(FrozenDate.prototype, name, {
-          configurable: true,
-          value: throwFrozenDate,
-          writable: true
-        });
-    }
   }
 }
 
@@ -363,11 +340,11 @@ class Node extends ProxyBase {
         set(this: Node, value: unknown) {
           this.#assertUpdating();
 
-          if (typeof value === 'undefined' || value instanceof FrozenDate) {
-            // FrozenDate cannot be modified, it is safe to share.
+          if (typeof value === 'undefined' || isFrozenDate(value)) {
+            // Frozen date cannot be modified, it is safe to share.
             this.#temporal = value;
           } else if (value instanceof Date && !isNaN(value.getTime())) {
-            this.#temporal = new FrozenDate(value.getTime());
+            this.#temporal = createFrozenDate(value.getTime());
           } else {
             throw new TypeError('"temporal" must be a valid Date');
           }

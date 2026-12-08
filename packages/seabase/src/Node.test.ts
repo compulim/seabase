@@ -320,7 +320,7 @@ scenario(
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node).not.toHaveProperty('hasPart'))
+      .and('should not modify', node => expect(node).toHaveProperty('hasPart.size', 0))
 
       .when('"identifier" is added to "isPartOf"', node =>
         edit(node, () => {
@@ -331,14 +331,14 @@ scenario(
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node).not.toHaveProperty('isPartOf'))
+      .and('should not modify', node => expect(node).toHaveProperty('isPartOf.size', 0))
 
       .when('"hasPart" is set to include "@id"', node =>
         edit(node, () => captureError(() => (node.hasPart = new Set(['_:other', '_:node']))))
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
-      .and('should not modify', node => expect(node).not.toHaveProperty('hasPart'))
+      .and('should not modify', node => expect(node).toHaveProperty('hasPart.size', 0))
 
       .when('a value of "hasPart" is added to "identifier"', node =>
         edit(node, () => {
@@ -361,7 +361,7 @@ scenario(
       })
 
       .then('should move the value', node => {
-        expect(node).not.toHaveProperty('hasPart');
+        expect(node).toHaveProperty('hasPart.size', 0);
         expect(node.identifier?.has('_:part')).toBe(true);
       });
   },
@@ -520,7 +520,7 @@ scenario(
         expect(node['name']).toEqual(['John Doe']);
         expect(node).not.toHaveProperty('age');
       })
-      .and('should restore "hasPart"', node => expect(node).not.toHaveProperty('hasPart'))
+      .and('should restore "hasPart" to empty', node => expect(node).toHaveProperty('hasPart.size', 0))
 
       .when('restored while being updated', node =>
         edit(node, () => captureError(() => node[UndoableSymbol.restore]()))

@@ -130,7 +130,8 @@ class ProxyBase {
  *
  * Other string keys are custom properties, their values must be arrays of primitives.
  *
- * Optional set properties are reported as absent when they are empty. Getters never create an absent set, assign
+ * Once created, "hasPart"/"isPartOf" are always present, even if empty. "identifier" is reported as absent when it is
+ * empty, except inside the updater. Getters never create an absent set, assign
  * one to create it, e.g. `node.hasPart ??= new Set()`, then `node.hasPart.add()`.
  */
 class Node extends ProxyBase {
@@ -257,9 +258,8 @@ class Node extends ProxyBase {
     for (const key of SET_KEYS as ReadonlySet<SetKey>) {
       descriptors[key] = {
         get(this: Node) {
-          // While unlocked, an existing set is returned even if emptied, so it can be modified in-place.
-          // While locked, empty optional set is reported as absent.
-          return this.#isLocked ? (this.#hasSet(key) ? this.#getSet(key) : undefined) : this.#getSet(key);
+          // While unlocked, an existing "identifier" is returned even if emptied, so it can be modified in-place.
+          return this.#hasSet(key) || !this.#isLocked ? this.#getSet(key) : undefined;
         },
         set(this: Node, value: unknown) {
           this.#assertUnlocked();
@@ -301,6 +301,10 @@ class Node extends ProxyBase {
   }
 
   #lock(): NodeChanges {
+    if (this.#isLocked) {
+      throw new Error('Node is not being updated');
+    }
+
     this.#isLocked = true;
 
     return { hasPart: this.#stopRecordingPart('hasPart'), isPartOf: this.#stopRecordingPart('isPartOf') };
@@ -539,13 +543,21 @@ class Node extends ProxyBase {
     return (
       this.#getSet(key) ??
       // Required "@type" is never absent, only optional sets are created.
-      (key === 'identifier' ? (this.#identifier = this.#createIdentifierSet()) : this.#getOrCreatePartSet(key as PartKey))
+      (key === 'identifier'
+        ? (this.#identifier = this.#createIdentifierSet())
+        : this.#getOrCreatePartSet(key as PartKey))
     );
   }
 
-  /** Returns `true` if the set-typed property should be reported as present. Required "@type" is always present. */
+  /**
+   * Returns `true` if the set-typed property should be reported as present.
+   *
+   * - Required "@type" is always present
+   * - "hasPart"/"isPartOf" are present once created, even if empty
+   * - "identifier" is present only if not empty
+   */
   #hasSet(key: SetKey): boolean {
-    return key === '@type' || !!this.#getSet(key)?.size;
+    return key === '@type' || (key === 'identifier' ? !!this.#identifier?.size : !!this.#parts[key]);
   }
 
   #createIdentifierSet(): LockableSet<NodeIdentifier> {

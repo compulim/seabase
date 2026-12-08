@@ -846,11 +846,11 @@ scenario(
         return result;
       })
 
-      .then('should remove "hasPart" from the parent', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:parent')).not.toHaveProperty('hasPart')
+      .then('should empty "hasPart" of the parent', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:parent')).toHaveProperty('hasPart.size', 0)
       )
-      .and('should remove "isPartOf" from the child', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:child')).not.toHaveProperty('isPartOf')
+      .and('should empty "isPartOf" of the child', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:child')).toHaveProperty('isPartOf.size', 0)
       )
       .and('should not modify the returned object', (_, result) => {
         expect(result).toHaveProperty('hasPart');

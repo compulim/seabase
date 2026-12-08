@@ -162,11 +162,11 @@ scenario(
         )
       )
 
-      .then('parent should not have "hasPart"', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('hasPart')
+      .then('parent should have an empty "hasPart"', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-1')).toHaveProperty('hasPart.size', 0)
       )
-      .and('child should not have "isPartOf"', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:m-2')).not.toHaveProperty('isPartOf')
+      .and('child should have an empty "isPartOf"', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-2')).toHaveProperty('isPartOf.size', 0)
       );
   },
   facility
@@ -200,11 +200,11 @@ scenario(
         controller.edit(transaction => transaction.upsert('_:m-1', node => ({ ...node!, isPartOf: undefined })))
       )
 
-      .then('parent should not have "hasPart"', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:c-2')).not.toHaveProperty('hasPart')
+      .then('parent should have an empty "hasPart"', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-2')).toHaveProperty('hasPart.size', 0)
       )
-      .and('child should not have "isPartOf"', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:m-1')).not.toHaveProperty('isPartOf')
+      .and('child should have an empty "isPartOf"', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-1')).toHaveProperty('isPartOf.size', 0)
       );
   },
   facility
@@ -227,8 +227,8 @@ scenario(
 
       .when('the parent is deleted', ({ controller }) => controller.edit(transaction => transaction.delete('_:c-1')))
 
-      .then('child should not have "isPartOf"', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:m-2')).not.toHaveProperty('isPartOf')
+      .then('child should have an empty "isPartOf"', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-2')).toHaveProperty('isPartOf.size', 0)
       );
   },
   facility
@@ -360,7 +360,7 @@ scenario(
       .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
       .and('should restore parents', ({ graph }) => {
         expect(partsOf(graph, '_:c-1', 'hasPart')).toEqual(['_:m-1', '_:m-2']);
-        expect(graph.queryByIdentifier('_:c-2')).not.toHaveProperty('hasPart');
+        expect(graph.queryByIdentifier('_:c-2')).toHaveProperty('hasPart.size', 0);
       })
       .and('should restore children', ({ graph }) => {
         expect(partsOf(graph, '_:m-1', 'isPartOf')).toEqual(['_:c-1']);
@@ -379,7 +379,7 @@ scenario(
 
       .then('should work as usual', ({ graph }) => {
         expect(partsOf(graph, '_:c-1', 'hasPart')).toEqual(['_:m-1']);
-        expect(graph.queryByIdentifier('_:m-2')).not.toHaveProperty('isPartOf');
+        expect(graph.queryByIdentifier('_:m-2')).toHaveProperty('isPartOf.size', 0);
       });
   },
   facility

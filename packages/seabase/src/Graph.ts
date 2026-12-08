@@ -359,7 +359,7 @@ class Graph extends EventTarget {
   /** Copies all properties of the validated object into the unlocked node, properties absent in the object are removed. */
   #assignNode(node: Node, init: NodeInit): void {
     // Copy part sets before assigning, they could be our own part sets swapped by userland, e.g. `{ hasPart: node.isPartOf }`.
-    // Only read our part sets when the init has them, reading while unlocked would create absent sets.
+    // Only read our part sets when the init has them.
     const hasPart = init.hasPart && (init.hasPart === node.hasPart ? init.hasPart : new Set(init.hasPart));
     const isPartOf = init.isPartOf && (init.isPartOf === node.isPartOf ? init.isPartOf : new Set(init.isPartOf));
 

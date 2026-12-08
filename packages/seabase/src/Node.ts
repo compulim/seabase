@@ -143,8 +143,8 @@ class ProxyBase {
  *
  * Other string keys are custom properties, their values must be arrays of primitives.
  *
- * Optional set properties are reported as absent when they are empty. While unlocked, their getters always return
- * a set, so they can be modified in-place.
+ * Optional set properties are reported as absent when they are empty. Getters never create an absent set, assign
+ * one to create it, e.g. `node.hasPart ??= new Set()`, then `node.hasPart.add()`.
  */
 class Node extends ProxyBase {
   // Custom properties.
@@ -270,13 +270,9 @@ class Node extends ProxyBase {
     for (const key of SET_KEYS as ReadonlySet<SetKey>) {
       descriptors[key] = {
         get(this: Node) {
-          if (!this.#isLocked) {
-            // While unlocked, the set is always available, so it can be modified in-place.
-            return this.#getOrCreateSet(key);
-          }
-
+          // While unlocked, an existing set is returned even if emptied, so it can be modified in-place.
           // While locked, empty optional set is reported as absent.
-          return this.#hasSet(key) ? this.#getSet(key) : undefined;
+          return this.#isLocked ? (this.#hasSet(key) ? this.#getSet(key) : undefined) : this.#getSet(key);
         },
         set(this: Node, value: unknown) {
           this.#assertUnlocked();

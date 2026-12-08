@@ -99,7 +99,17 @@ scenario(
     bdd
       .given('a node', () => new Node('_:node'))
 
-      .when('"identifier" is modified in-place', node => edit(node, () => node.identifier?.add('urn:example:1')))
+      .when('"identifier" is read', node => edit(node, () => node.identifier))
+
+      .then('should return undefined', (_, { result }) => expect(result).toBeUndefined())
+      .and('should not have "identifier"', node => expect(node).not.toHaveProperty('identifier'))
+
+      .when('"identifier" is assigned an empty Set and then modified in-place', node =>
+        edit(node, () => {
+          node.identifier ??= new Set();
+          node.identifier.add('urn:example:1');
+        })
+      )
 
       .then('should have "identifier"', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:example:1']))
 
@@ -301,13 +311,23 @@ scenario(
         return node;
       })
 
-      .when('"@id" is added to "hasPart"', node => edit(node, () => captureError(() => node.hasPart?.add('_:node'))))
+      .when('"@id" is added to "hasPart"', node =>
+        edit(node, () => {
+          node.hasPart ??= new Set();
+
+          return captureError(() => node.hasPart?.add('_:node'));
+        })
+      )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))
       .and('should not modify', node => expect(node).not.toHaveProperty('hasPart'))
 
       .when('"identifier" is added to "isPartOf"', node =>
-        edit(node, () => captureError(() => node.isPartOf?.add('urn:example:alias')))
+        edit(node, () => {
+          node.isPartOf ??= new Set();
+
+          return captureError(() => node.isPartOf?.add('urn:example:alias'));
+        })
       )
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(Error))

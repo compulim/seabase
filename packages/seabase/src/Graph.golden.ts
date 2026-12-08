@@ -1268,3 +1268,71 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'replace a node with another instance while having original modified then rollback',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('two nodes', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('upserting the first node with new spread clone while the second has conflict', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+              assert(node.name);
+
+              node.name[0] = 'Peter Doe'; // Modify name but not committing this instance.
+
+              return {
+                // Another copy.
+                '@id': '_:person-1',
+                '@type': new Set(['Person']),
+                name: ['David Doe']
+              };
+            });
+
+            transaction.upsert('_:person-2', node => {
+              assert(node);
+
+              node.identifier ??= new Set();
+              node.identifier.add('_:person-2'); // Conflict.
+
+              return node;
+            });
+          });
+        } catch (error) {
+          return error;
+        }
+
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
+      .and('should roll back the first node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);

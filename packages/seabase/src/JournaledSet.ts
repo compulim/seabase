@@ -1,3 +1,5 @@
+import { EMPTY_SET } from './noOp.ts';
+
 /** Net changes made by userland to a `JournaledSet` during a recording session. */
 type JournaledSetChanges<T> = {
   /** Values which were not in the set when recording started. */
@@ -14,8 +16,6 @@ const ADDED = true;
 
 /** Marks a deleted value in the journal. */
 const DELETED = false;
-
-const EMPTY_SET: ReadonlySet<never> = Object.freeze(new Set<never>());
 
 const NO_CHANGES: JournaledSetChanges<never> = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
 

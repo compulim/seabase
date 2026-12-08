@@ -49,8 +49,8 @@ type NodeInternals = {
   /**
    * Unlocks the node, calls `fn` to modify it, then locks it, even if `fn` throws.
    *
-   * After `fn` returned, throws if constraints which cannot be checked on write are not met, e.g. "@type" must not be
-   * empty.
+   * Constraints which cannot be checked on write are not checked, they must be checked by the graph, i.e. "@type" must
+   * not be empty, custom properties must not contain holes.
    *
    * @returns Changes of "hasPart" and "isPartOf" made by `fn`.
    */
@@ -118,13 +118,14 @@ class ProxyBase {
  *
  * Standard properties:
  * - "@id", required, set at constructor, permanent
- * - "@type", required, `Set<string>` with at least 1 value, defaults to "Thing"
+ * - "@type", required, `Set<string>`, defaults to "Thing", could be empty, the graph requires at least 1 value
  * - "identifier", optional, `Set<NodeIdentifier>`, must not contain "@id"
  * - "hasPart"/"isPartOf", optional, `Set<NodeIdentifier>`, journaled for auto-inversing by the graph, must not contain
  *   "@id" or "identifier", checked on write, e.g. to move a value from "hasPart" to "identifier", delete it first
  * - "temporal", optional, frozen `Date`
  *
- * Other string keys are custom properties, their values must be arrays of primitives.
+ * Other string keys are custom properties, their values must be arrays of primitives. Arrays could be modified in-place,
+ * array methods could leave holes temporarily (e.g. `splice()`), so holes are not checked, the graph checks them.
  *
  * Once created, "hasPart"/"isPartOf" are always present, even if empty. "identifier" is reported as absent when it is
  * empty, except inside the updater. Getters never create an absent set, assign
@@ -138,7 +139,7 @@ class Node extends ProxyBase {
   // so TypeScript keep them when the node is spread, the proxy reports them as own properties.
   /** "@id" of the node, it is permanent and cannot be changed. */
   declare readonly '@id': NodeIdentifier;
-  /** Types of the node, must have at least 1 value. */
+  /** Types of the node, the graph requires at least 1 value. */
   declare '@type': Set<string>;
   /** "@id" of nodes owning this node (list of parent), automatically inversed with "hasPart". */
   declare isPartOf: Set<NodeIdentifier> | undefined;
@@ -190,7 +191,9 @@ class Node extends ProxyBase {
     }
 
     has(target: object, key: string | symbol): boolean {
-      return isCustomKey(key) || STANDARD_KEYS.includes(key as any) ? this.node.#hasOwnProperty(key) : Reflect.has(target, key);
+      return isCustomKey(key) || STANDARD_KEYS.includes(key as any)
+        ? this.node.#hasOwnProperty(key)
+        : Reflect.has(target, key);
     }
 
     ownKeys(): string[] {
@@ -291,8 +294,6 @@ class Node extends ProxyBase {
       changes = this.#lock();
     }
 
-    this.#assertValid();
-
     return changes;
   }
 
@@ -312,7 +313,6 @@ class Node extends ProxyBase {
     }
 
     this.#isLocked = false;
-    this.#changedCustomValuesToValidate = undefined;
 
     // Userland can only modify part sets while they are being recorded.
     for (const key of PART_KEYS) {
@@ -343,29 +343,6 @@ class Node extends ProxyBase {
   #assertUnlocked(): void {
     if (this.#isLocked) {
       throw new Error('Node can only be modified inside its updater');
-    }
-  }
-
-  #assertValid(): void {
-    if (!this.#atType.size) {
-      throw new Error('"@type" must have at least 1 value');
-    }
-
-    const changedCustomValues = this.#changedCustomValuesToValidate;
-
-    if (changedCustomValues) {
-      // Only check arrays which are still in use, arrays of deleted properties are irrelevant.
-      for (const [key, { values }] of this.#customProperties) {
-        if (changedCustomValues.has(values)) {
-          for (let index = 0; index < values.length; index++) {
-            if (!Object.hasOwn(values, index)) {
-              throw new TypeError(`Custom property "${key}" must not contain holes`);
-            }
-
-            assertCustomPropertyValue(values[index]);
-          }
-        }
-      }
     }
   }
 
@@ -450,13 +427,11 @@ class Node extends ProxyBase {
         }
 
         key === 'length' || !('value' in descriptor) || assertCustomPropertyValue(descriptor.value);
-        this.#markCustomValuesChanged(values);
 
         return Reflect.defineProperty(target, key, descriptor);
       },
       deleteProperty: (target, key) => {
         this.#assertUnlocked();
-        this.#markCustomValuesChanged(values);
 
         return Reflect.deleteProperty(target, key);
       },
@@ -467,7 +442,6 @@ class Node extends ProxyBase {
 
         this.#assertUnlocked();
         key === 'length' || assertCustomPropertyValue(value);
-        this.#markCustomValuesChanged(values);
 
         return Reflect.set(target, key, value);
       }
@@ -475,18 +449,6 @@ class Node extends ProxyBase {
 
     return { exposed, values };
   }
-
-  /**
-   * Array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after the updater returned.
-   *
-   * Holes could be made by deleting an element, increasing `length`, or setting an element beyond the end.
-   */
-  #markCustomValuesChanged(values: CustomPropertyValue[]): void {
-    (this.#changedCustomValuesToValidate ??= new Set()).add(values);
-  }
-
-  /** Custom property arrays modified in-place while unlocked, they must be checked for holes before locking. */
-  #changedCustomValuesToValidate: Set<CustomPropertyValue[]> | undefined;
 
   /** Atomically sets or deletes the custom property, if validation failed, the node is not modified. */
   #setCustomProperty(key: string, value: unknown): void {

@@ -249,6 +249,10 @@ class Graph extends EventTarget {
           this.#assignNode(node, init);
         }
       });
+
+      // Updater may modify the existing node in-place, constraints which cannot be checked on write are checked here.
+      // Inserted node is copied from a validated object, it does not need to be checked.
+      this.#assertNodeValid(node);
     } else {
       const init = this.#parseNodeInit(updater(undefined));
       const atId = init['@id'];
@@ -331,6 +335,26 @@ class Graph extends EventTarget {
     for (const key of PART_KEYS) {
       for (const partId of changes[key].added) {
         this.#linkPart(state, atId, key, partId);
+      }
+    }
+  }
+
+  /** Throws if the node violates constraints which the node cannot check on write. */
+  #assertNodeValid(node: Node): void {
+    if (!node['@type'].size) {
+      throw new Error(`"@type" of node "${node['@id']}" must have at least 1 value`);
+    }
+
+    // Array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after the updater returned.
+    for (const key of Object.keys(node)) {
+      if (!STANDARD_KEYS.has(key)) {
+        const values = node[key] as readonly unknown[];
+
+        for (let index = 0, { length } = values; index < length; index++) {
+          if (!Object.hasOwn(values, index)) {
+            throw new TypeError(`Custom property "${key}" of node "${node['@id']}" must not contain holes`);
+          }
+        }
       }
     }
   }

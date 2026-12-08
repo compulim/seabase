@@ -258,8 +258,8 @@ scenario(
 
       .when('set to an empty Set', node => edit(node, () => (node['@type'] = new Set())))
 
-      .then('should fail validation', (_, { error }) => expect(error).toBeInstanceOf(Error))
-      .and('should be locked', node => expect(() => (node['@type'] = new Set(['Thing']))).toThrow());
+      .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
+      .and('should have an empty "@type"', node => expect(node['@type'].size).toBe(0));
   },
   facility
 );
@@ -609,7 +609,7 @@ scenario(
 );
 
 scenario(
-  'Custom properties with holes',
+  'Custom properties modified in-place',
   bdd => {
     bdd
       .given('a node with a custom property', () => {
@@ -621,19 +621,17 @@ scenario(
         return node;
       })
 
+      // Array methods could leave holes temporarily, holes are checked by the graph after the updater returned.
       .when('an element is deleted', node => editAndRestore(node, () => delete (node['name'] as string[])[0]))
 
-      .then('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+      .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
 
-      .when('"length" is increased', node => editAndRestore(node, () => ((node['name'] as string[]).length = 5)))
-
-      .then('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
-
-      .when('an element is set beyond the end', node =>
-        editAndRestore(node, () => ((node['name'] as string[])[5] = 'X'))
+      .when('an invalid value is set', node =>
+        edit(node, () => captureError(() => ((node['name'] as unknown[])[0] = {})))
       )
 
-      .then('should fail the update', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+      .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
+      .and('should not modify', node => expect(node['name']).toEqual(['John', 'Doe']))
 
       .when('an accessor is defined', node =>
         edit(node, () =>
@@ -643,29 +641,10 @@ scenario(
 
       .then('should throw', (_, { result }) => expect(result).toBeInstanceOf(TypeError))
 
-      .when('a hole is made and then filled', node =>
-        edit(node, () => {
-          const name = node['name'] as string[];
-
-          name.length = 3;
-          name[2] = 'Smith';
-        })
-      )
-
-      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined())
-
       .when('spliced', node => edit(node, () => (node['name'] as string[]).splice(1, 1)))
 
-      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined())
-
-      .when('a hole is made and then the property is deleted', node =>
-        edit(node, () => {
-          (node['name'] as string[]).length = 10;
-          delete node['name'];
-        })
-      )
-
-      .then('should pass validation', (_, { error }) => expect(error).toBeUndefined());
+      .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
+      .and('should modify', node => expect(node['name']).toEqual(['John']));
   },
   facility
 );

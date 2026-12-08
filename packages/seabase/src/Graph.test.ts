@@ -859,3 +859,127 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.upsert() with updater emptying "@type" in-place',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+
+      .when('the updater empties "@type" and returns the node', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              node!['@type'] = new Set();
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should roll back "@type"', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:person')?.['@type'] ?? [])).toEqual(['Person'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() with updater modifying custom property in-place',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+
+      .when('the updater deletes an element', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              delete (node!['name'] as string[])[0];
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should roll back', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
+      )
+
+      .when('the updater increases "length"', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              (node!['name'] as string[]).length = 5;
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should roll back', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
+      )
+
+      .when('the updater sets an element beyond the end', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              (node!['name'] as string[])[5] = 'X';
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should roll back', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
+      )
+
+      .when('the updater makes a hole and then fills it', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              const name = node!['name'] as string[];
+
+              name.length = 2;
+              name[1] = 'Smith';
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should modify', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe', 'Smith'])
+      )
+
+      .when('the updater makes a hole and then deletes the property', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              (node!['name'] as string[]).length = 10;
+              delete node!['name'];
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should delete the property', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).not.toHaveProperty('name')
+      );
+  },
+  facility
+);

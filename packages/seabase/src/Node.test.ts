@@ -258,8 +258,8 @@ scenario(
 
       .when('set to an empty Set', node => edit(node, () => (node['@type'] = new Set())))
 
-      .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
-      .and('should have an empty "@type"', node => expect(node['@type'].size).toBe(0));
+      .then('should throw', (_, { error }) => expect(error).toBeInstanceOf(Error))
+      .and('should be locked', node => expect(() => (node['@type'] = new Set(['Thing']))).toThrow());
   },
   facility
 );
@@ -621,8 +621,29 @@ scenario(
         return node;
       })
 
-      // Array methods could leave holes temporarily, holes are checked by the graph after the updater returned.
+      // Array methods could leave holes temporarily, holes are checked after the updater returned.
       .when('an element is deleted', node => editAndRestore(node, () => delete (node['name'] as string[])[0]))
+
+      .then('should throw', (_, { error }) => expect(error).toBeInstanceOf(TypeError))
+      .and('should be locked', node => expect(() => ((node['name'] as string[])[0] = 'X')).toThrow())
+
+      .when('a hole is made and then filled', node =>
+        editAndRestore(node, () => {
+          const name = node['name'] as string[];
+
+          name.length = 3;
+          name[2] = 'Smith';
+        })
+      )
+
+      .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
+
+      .when('a hole is made and then the property is deleted', node =>
+        editAndRestore(node, () => {
+          (node['name'] as string[]).length = 10;
+          delete node['name'];
+        })
+      )
 
       .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
 

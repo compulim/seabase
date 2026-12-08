@@ -49,8 +49,8 @@ type NodeInternals = {
   /**
    * Unlocks the node, calls `fn` to modify it, then locks it, even if `fn` throws.
    *
-   * Constraints which cannot be checked on write are not checked, they must be checked by the graph, i.e. "@type" must
-   * not be empty, custom properties must not contain holes.
+   * After `fn` returned, throws if constraints which cannot be checked on write are not met, i.e. "@type" must not be
+   * empty, custom properties must not contain holes. The node is not restored, the caller should restore it.
    *
    * @returns Changes of "hasPart" and "isPartOf" made by `fn`.
    */
@@ -118,14 +118,14 @@ class ProxyBase {
  *
  * Standard properties:
  * - "@id", required, set at constructor, permanent
- * - "@type", required, `Set<string>`, defaults to "Thing", could be empty, the graph requires at least 1 value
+ * - "@type", required, `Set<string>`, defaults to "Thing", must have at least 1 value after the updater returned
  * - "identifier", optional, `Set<NodeIdentifier>`, must not contain "@id"
  * - "hasPart"/"isPartOf", optional, `Set<NodeIdentifier>`, journaled for auto-inversing by the graph, must not contain
  *   "@id" or "identifier", checked on write, e.g. to move a value from "hasPart" to "identifier", delete it first
  * - "temporal", optional, frozen `Date`
  *
  * Other string keys are custom properties, their values must be arrays of primitives. Arrays could be modified in-place,
- * array methods could leave holes temporarily (e.g. `splice()`), so holes are not checked, the graph checks them.
+ * array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after the updater returned.
  *
  * Once created, "hasPart"/"isPartOf" are always present, even if empty. "identifier" is reported as absent when it is
  * empty, except inside the updater. Getters never create an absent set, assign
@@ -139,7 +139,7 @@ class Node extends ProxyBase {
   // so TypeScript keep them when the node is spread, the proxy reports them as own properties.
   /** "@id" of the node, it is permanent and cannot be changed. */
   declare readonly '@id': NodeIdentifier;
-  /** Types of the node, the graph requires at least 1 value. */
+  /** Types of the node, must have at least 1 value after the updater returned. */
   declare '@type': Set<string>;
   /** "@id" of nodes owning this node (list of parent), automatically inversed with "hasPart". */
   declare isPartOf: Set<NodeIdentifier> | undefined;
@@ -284,30 +284,6 @@ class Node extends ProxyBase {
   };
 
   #update(fn: () => void): NodeChanges {
-    this.#unlock();
-
-    let changes: NodeChanges;
-
-    try {
-      fn();
-    } finally {
-      changes = this.#lock();
-    }
-
-    return changes;
-  }
-
-  #lock(): NodeChanges {
-    if (this.#isLocked) {
-      throw new Error('Node is not being updated');
-    }
-
-    this.#isLocked = true;
-
-    return { hasPart: this.#stopRecordingPart('hasPart'), isPartOf: this.#stopRecordingPart('isPartOf') };
-  }
-
-  #unlock(): void {
     if (!this.#isLocked) {
       throw new Error('Node is already being updated');
     }
@@ -320,6 +296,32 @@ class Node extends ProxyBase {
 
       set && this.#startRecordingPart(key, set);
     }
+
+    let changes: NodeChanges;
+
+    try {
+      fn();
+    } finally {
+      this.#isLocked = true;
+
+      changes = { hasPart: this.#stopRecordingPart('hasPart'), isPartOf: this.#stopRecordingPart('isPartOf') };
+    }
+
+    // Constraints which cannot be checked on write are checked after `fn` returned.
+    if (!this.#atType.size) {
+      throw new Error('"@type" must have at least 1 value');
+    }
+
+    // Array methods could leave holes temporarily (e.g. `splice()`), so holes are checked after `fn` returned.
+    for (const [key, { values }] of this.#customProperties) {
+      for (let index = 0, { length } = values; index < length; index++) {
+        if (!Object.hasOwn(values, index)) {
+          throw new TypeError(`Custom property "${key}" must not contain holes`);
+        }
+      }
+    }
+
+    return changes;
   }
 
   #startRecordingPart(key: PartKey, set: NodeIdentifierSet): void {

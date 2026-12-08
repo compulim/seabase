@@ -509,19 +509,9 @@ class NodeImpl extends ProxyBase implements Node {
 
     (this.#modifiedCustomKeys ??= new Set()).add(key);
 
-    if (customProperty) {
-      // Copy before modifying, the value could be another view of the same array.
-      const values = Array.from(value);
-      const { exposed } = customProperty;
-
-      exposed.length = 0;
-
-      for (const item of values) {
-        exposed.push(item);
-      }
-    } else {
-      (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, value));
-    }
+    // Always replace with a new array instead of overwriting the existing one in place.
+    // Userland may still hold the existing array, e.g. switching values between 2 properties.
+    (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, value));
   }
 
   #update(updater: () => void): NodeUpdateResult {

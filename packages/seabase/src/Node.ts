@@ -567,12 +567,13 @@ class Node extends ProxyBase {
     return key === '@type' ? this.#atType : key === 'identifier' ? this.#identifier : this.#parts[key];
   }
 
+  /** Returns the set, absent optional set is created. */
   #getOrCreateSet(key: SetKey): Set<unknown> {
-    return key === '@type'
-      ? this.#atType
-      : key === 'identifier'
-        ? (this.#identifier ??= this.#createIdentifierSet())
-        : this.#getOrCreatePart(key);
+    return (
+      this.#getSet(key) ??
+      // Required "@type" is never absent, only optional sets are created.
+      (key === 'identifier' ? (this.#identifier = this.#createIdentifierSet()) : this.#getOrCreatePart(key as PartKey))
+    );
   }
 
   /** Returns `true` if the set-typed property should be reported as present. Required "@type" is always present. */

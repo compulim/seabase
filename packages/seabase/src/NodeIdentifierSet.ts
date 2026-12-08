@@ -45,7 +45,7 @@ type NodeIdentifierSetInternals = {
    * @param assertValue Validates values added by userland, defaults to node identifier. Set of other strings can be created by passing a different validator.
    */
   create<T extends string = NodeIdentifier>(
-    identifiers?: Iterable<T> | undefined,
+    identifiers?: Iterable<NoInfer<T>> | undefined,
     assertValue?: AssertValue | undefined
   ): NodeIdentifierSet<T>;
   /** Deletes an identifier without permission check, returns `true` if it was deleted. */

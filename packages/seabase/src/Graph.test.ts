@@ -2,7 +2,8 @@ import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
-import { type Node } from './schema/Node.ts';
+import { type Node } from './Node.ts';
+import { type NodeInit } from './schema/Node.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
 
@@ -601,7 +602,7 @@ scenario(
       .given('a graph and a controller', createGraph)
 
       .when('a node is upserted', ({ controller }) => {
-        const updater = mock.fn((_: Node | undefined): Node => ({ '@id': '_:person', '@type': new Set(['Person']) }));
+        const updater = mock.fn((_: Node | undefined): NodeInit => ({ '@id': '_:person', '@type': new Set(['Person']) }));
 
         controller.edit(transaction => transaction.upsert('_:person', updater));
 

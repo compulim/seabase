@@ -92,6 +92,6 @@ const nodeSchema = pipe(
 );
 
 // "objectWithRest" cannot be completely represented in TypeScript, the closest is "looseObject".
-type Node = InferOutput<LooseObjectSchema<typeof nodeCoreEntriesSchema, undefined>>;
+type NodeInit = InferOutput<LooseObjectSchema<typeof nodeCoreEntriesSchema, undefined>>;
 
-export { nodeSchema, type Node };
+export { nodeSchema, type NodeInit };

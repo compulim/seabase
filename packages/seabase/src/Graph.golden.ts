@@ -4,7 +4,7 @@ import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import * as NodeTest from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
-import { type Node } from './schema/Node.ts';
+import { type Node } from './Node.ts';
 
 type Person = Node & { name?: [string, ...string[]] | undefined };
 

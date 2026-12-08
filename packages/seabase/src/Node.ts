@@ -286,7 +286,7 @@ class Node extends ProxyBase {
     Object.defineProperties(Node.prototype, descriptors);
   }
 
-  #isLocked = true;
+  #isUpdating = false;
 
   /** Stops recording changes made by userland to "hasPart"/"isPartOf", only set while the node is unlocked. */
   #stopRecording: Record<PartKey, (() => NodeIdentifierSetChanges) | undefined> = {
@@ -295,11 +295,11 @@ class Node extends ProxyBase {
   };
 
   #update(fn: () => void): NodeChanges {
-    if (!this.#isLocked) {
+    if (this.#isUpdating) {
       throw new Error('Node is already being updated');
     }
 
-    this.#isLocked = false;
+    this.#isUpdating = true;
 
     // Userland can only modify part sets while they are being recorded.
     for (const key of PART_KEYS) {
@@ -319,7 +319,7 @@ class Node extends ProxyBase {
         this.#presence[key] || this.#getSet(key)?.clear();
       }
 
-      this.#isLocked = true;
+      this.#isUpdating = false;
 
       changes = { hasPart: this.#stopRecordingPart('hasPart'), isPartOf: this.#stopRecordingPart('isPartOf') };
       modifiedCustomKeys = this.#modifiedCustomKeys;
@@ -368,13 +368,13 @@ class Node extends ProxyBase {
   }
 
   #assertLocked(): void {
-    if (!this.#isLocked) {
+    if (this.#isUpdating) {
       throw new Error('Node cannot be checkpointed or restored while it is being updated');
     }
   }
 
   #assertUnlocked(): void {
-    if (this.#isLocked) {
+    if (!this.#isUpdating) {
       throw new Error('Node can only be modified inside its updater');
     }
   }
@@ -670,8 +670,8 @@ class Node extends ProxyBase {
         }
       });
 
-      // Created by userland while unlocked, changes must be recorded. Created by graph (getOrCreatePartSet) while locked.
-      this.#isLocked || this.#startRecordingPart(key, set);
+      // Created by userland while unlocked, changes must be recorded. Created by graph (addPart) while locked.
+      this.#isUpdating && this.#startRecordingPart(key, set);
     }
 
     return set;

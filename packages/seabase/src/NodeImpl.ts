@@ -319,7 +319,11 @@ class NodeImpl extends ProxyBase implements Node {
     this.#atId = id;
   }
 
-  /** Always `undefined`, assumed "https://schema.org". */
+  /**
+   * Always `undefined`, assumed "https://schema.org".
+   *
+   * Note: `declare` is needed for things handled by `Proxy` and not concretely exposed.
+   */
   declare readonly '@context': undefined;
   [key: string]: unknown;
 

@@ -955,7 +955,7 @@ scenario(
 );
 
 scenario(
-  'upsert catching error should still rollback',
+  'upsert catching error should commit earlier upsert',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
@@ -1007,14 +1007,16 @@ scenario(
         return { innerError, outerError: undefined };
       })
       .then('upsert should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
-      .and('commit should throw', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true))
-      .and('should roll back', precondition => {
+      .and('commit should not throw as the error is caught', (_, outcome) =>
+        assert.equal(outcome.outerError, undefined)
+      )
+      .and('should commit earlier upsert', precondition => {
         const node = precondition.graph.queryByIdentifier('_:person-1');
 
         assert(node);
         assertPerson(node);
 
-        assert.deepEqual(node.name, ['John Doe']);
+        assert.deepEqual(node.name, ['Peter Doe']);
       });
   },
   NodeTest
@@ -1087,6 +1089,8 @@ scenario(
               });
             } catch (error) {
               innerError = error;
+
+              throw error; // Uncaught errors roll back the transaction.
             }
           });
         } catch (error) {
@@ -1111,7 +1115,7 @@ scenario(
 );
 
 scenario(
-  'failing upsert should stop subsequent edits',
+  'failing upsert should not stop subsequent edits',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
@@ -1127,8 +1131,10 @@ scenario(
         return precondition;
       })
       .when('upsert twice with first failing', precondition => {
-        let secondUpsert = NodeTest.mock.fn(() => {
-          throw new Error('should not call');
+        let secondUpsert = NodeTest.mock.fn((node: Node | undefined) => {
+          assert(node);
+
+          return node;
         });
 
         let innerError1: any;
@@ -1162,17 +1168,9 @@ scenario(
         return { innerError1, innerError2, outerError, secondUpsert };
       })
       .then('should throw on first upsert()', (_, outcome) => assert.equal(outcome.innerError1 instanceof Error, true))
-      .and('should throw on second upsert() saying further operations are blocked', (_, outcome) => {
-        assert.equal(outcome.innerError2 instanceof Error, true);
-        assert.equal(
-          (outcome.innerError2 as Error).message,
-          'upsert() and delete() cannot be called after a failed upsert() or delete()'
-        );
-      })
-      .and('second updater should never been called', (_, outcome) =>
-        assert.equal(outcome.secondUpsert.mock.callCount(), 0)
-      )
-      .and('should throw on commit', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true));
+      .and('should not throw on second upsert()', (_, outcome) => assert.equal(outcome.innerError2, undefined))
+      .and('second updater should be called', (_, outcome) => assert.equal(outcome.secondUpsert.mock.callCount(), 1))
+      .and('should not throw on commit', (_, outcome) => assert.equal(outcome.outerError, undefined));
   },
   NodeTest
 );
@@ -1488,7 +1486,7 @@ scenario(
         assert(node);
         assertPerson(node);
 
-        assert.equal(node.name, ['David Doe']);
+        assert.deepEqual(node.name, ['David Doe']);
       });
   },
   NodeTest

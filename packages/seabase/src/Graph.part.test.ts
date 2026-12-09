@@ -296,17 +296,12 @@ scenario(
           'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist'
         )
       )
-      .and('the next upsert() should throw', (_, { editError }) =>
-        expect(editError).toHaveProperty(
-          'message',
-          'upsert() and delete() cannot be called after a failed upsert() or delete()'
-        )
-      )
-      .and('the error should have the failed upsert() error as cause', (_, { editError, upsertError }) =>
-        expect(editError).toHaveProperty('cause', upsertError)
-      )
+      .and('edit() should not throw as the error is caught', (_, { editError }) => expect(editError).toBeUndefined())
       .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined())
-      .and('should not insert the parent', ({ graph }) => expect(graph.queryByIdentifier('_:c-3')).toBeUndefined());
+      .and('should insert the parent', ({ graph }) => expect(graph.queryByIdentifier('_:c-3')).toBeDefined())
+      .and('should not link the parent to the child', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-3')).not.toHaveProperty('hasPart')
+      );
   },
   facility
 );
@@ -452,13 +447,15 @@ scenario(
 );
 
 scenario(
-  'committing after a failed upsert()',
+  'committing after an updater error is caught',
   bdd => {
     bdd
       .given('a graph with a conversation', createGraphWithConversation)
 
-      .when('a failed upsert() is caught inside the transaction', ({ controller }) =>
-        captureError(() =>
+      .when('an updater error is caught inside the transaction', ({ controller }) => {
+        let upsertError: unknown;
+
+        const editError = captureError(() =>
           controller.edit(transaction => {
             try {
               transaction.upsert('_:c-1', node => {
@@ -466,19 +463,108 @@ scenario(
 
                 throw new Error('Artificial error');
               });
-            } catch {}
+            } catch (error) {
+              upsertError = error;
+            }
           })
-        )
-      )
+        );
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should roll back', ({ graph }) => expect(partsOf(graph, '_:c-1', 'hasPart')).toEqual(['_:m-1', '_:m-2']));
+        return { editError, upsertError };
+      })
+
+      .then('upsert() should throw the updater error', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty('message', 'Artificial error')
+      )
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should keep changes made before the error', ({ graph }) =>
+        expect(partsOf(graph, '_:c-1', 'hasPart')).toEqual(['_:m-2'])
+      )
+      .and('should auto-inverse changes made before the error', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-1')).not.toHaveProperty('isPartOf')
+      );
   },
   facility
 );
 
 scenario(
-  'calling delete() after a failed upsert()',
+  'committing after a conflict is caught',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when('a conflicting upsert() is caught inside the transaction', ({ controller }) => {
+        let upsertError: unknown;
+
+        const editError = captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:c-2', node => ({ ...node!, name: ['Second'] }));
+
+            try {
+              transaction.upsert('_:c-1', node => {
+                node!.hasPart!.delete('_:m-1');
+                node!.name = ['First'];
+                node!.hasPart!.add('_:m-3'); // Conflict: the node does not exist.
+
+                return node!;
+              });
+            } catch (error) {
+              upsertError = error;
+            }
+          })
+        );
+
+        return { editError, upsertError };
+      })
+
+      .then('upsert() should throw', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty(
+          'message',
+          'Node "_:m-3" referenced by "hasPart" of node "_:c-1" does not exist'
+        )
+      )
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should revert the conflicting upsert()', ({ graph }) => {
+        expect(partsOf(graph, '_:c-1', 'hasPart')).toEqual(['_:m-1', '_:m-2']);
+        expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('name');
+        expect(partsOf(graph, '_:m-1', 'isPartOf')).toEqual(['_:c-1']);
+      })
+      .and('should keep other upsert()', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-2')).toHaveProperty('name', ['Second'])
+      )
+
+      .when('the transaction is rolled back afterward', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:c-2', node => ({ ...node!, name: ['Third'] }));
+
+            try {
+              transaction.upsert('_:c-1', node => {
+                node!.name = ['First'];
+                node!.identifier!.add('_:c-2'); // Conflict: used as "@id" by another node.
+
+                return node!;
+              });
+            } catch {}
+
+            throw new Error('Artificial error');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
+      .and('should restore the conflicting node', ({ graph }) => {
+        expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('name');
+        expect(Array.from(graph.queryByIdentifier('_:c-1')!.identifier!)).toEqual(['urn:com-example:c-1']);
+      })
+      .and('should restore other node', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-2')).toHaveProperty('name', ['Second'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'calling delete() after a failed upsert() is caught',
   bdd => {
     bdd
       .given('a graph with a conversation', createGraphWithConversation)
@@ -505,13 +591,8 @@ scenario(
         return deleteError;
       })
 
-      .then('delete() should throw', (_, error) =>
-        expect(error).toHaveProperty(
-          'message',
-          'upsert() and delete() cannot be called after a failed upsert() or delete()'
-        )
-      )
-      .and('should not delete', ({ graph }) => expect(graph.queryByIdentifier('_:m-1')).toBeDefined());
+      .then('delete() should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should delete', ({ graph }) => expect(graph.queryByIdentifier('_:m-1')).toBeUndefined());
   },
   facility
 );
@@ -561,25 +642,20 @@ scenario(
               return { ...node!, name: ['Modified'] };
             });
 
-            // Should not be able to continue the transaction.
-            captureError(() => transaction.delete('_:m-2'));
+            // The error is caught, the transaction should continue.
+            transaction.delete('_:m-2');
           })
         )
       )
 
-      .then('should throw', (_, error) =>
-        expect(error).toHaveProperty('message', 'Transaction cannot be committed after a failed upsert() or delete()')
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should commit the upsert', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-1')).toHaveProperty('name', ['Modified'])
       )
-      .and('should have the reentrancy error as cause', (_, error) =>
-        expect(error).toHaveProperty('cause.message', 'upsert() and delete() cannot be called inside an updater')
+      .and('should not delete inside the updater', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-1')).toBeDefined()
       )
-      .and('should roll back the upsert', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('name')
-      )
-      .and('should not delete', ({ graph }) => {
-        expect(graph.queryByIdentifier('_:m-1')).toBeDefined();
-        expect(graph.queryByIdentifier('_:m-2')).toBeDefined();
-      });
+      .and('should delete after the updater', ({ graph }) => expect(graph.queryByIdentifier('_:m-2')).toBeUndefined());
   },
   facility
 );

@@ -2,7 +2,7 @@ import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { type Node } from './Node.ts';
-import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
+import { addPart, assign, deletePart, NodeImpl, revertUpdate, update, type NodeCommit } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -234,6 +234,121 @@ scenario(
       })
       .and('should restore "isPartOf"', ({ node }) => expect(node.isPartOf).toBeUndefined())
       .and('should restore "temporal"', ({ node }) => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl reverting a failed update()',
+  bdd => {
+    bdd
+      .given('a node checkpointed and modified', () => {
+        const node = new NodeImpl('_:a');
+
+        const { commit } = update(node, () => {
+          node['@type'] = new Set(['Person']);
+          node.hasPart = new Set<NodeIdentifier>(['_:b']);
+          node['name'] = ['John Doe'];
+          node['title'] = ['Engineer'];
+          node.temporal = '1970-01-01T00:00:00.000Z';
+        });
+
+        commit('checkpoint');
+
+        update(node, () => {
+          (node['name'] as string[]).push('Johnny');
+        });
+
+        const name = node['name'] as string[];
+        const title = node['title'] as string[];
+
+        return { commit, name, node, title };
+      })
+
+      .when.oneOf([
+        [
+          'the updater throws',
+          ({ node }) =>
+            captureError(() =>
+              update(node, () => {
+                node['@type'].add('Employee');
+                node.hasPart = new Set<NodeIdentifier>(['_:c']);
+                (node['name'] as string[])[0] = 'Mary Doe';
+                node['title'] = ['Manager'];
+                node['nickname'] = ['Mary'];
+                node.identifier = new Set<NodeIdentifier>(['_:d']);
+                node.temporal = undefined;
+
+                throw new Error('Artificial error');
+              })
+            )
+        ],
+        [
+          'the validation throws',
+          ({ node }) =>
+            captureError(() =>
+              update(node, () => {
+                node['@type'].add('Employee');
+                node.hasPart = new Set<NodeIdentifier>(['_:c']);
+                (node['name'] as string[])[0] = 'Mary Doe';
+                node['title'] = ['Manager'];
+                node['nickname'] = ['Mary'];
+                node.identifier = new Set<NodeIdentifier>(['_:d']);
+                node.identifier.add('_:a'); // Conflict: "@id" in "identifier".
+                node.temporal = undefined;
+              })
+            )
+        ]
+      ])
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should revert "@type"', ({ node }) => expect(Array.from(node['@type'])).toEqual(['Person']))
+      .and('should revert "hasPart"', ({ node }) => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
+      .and('should revert "identifier"', ({ node }) => expect(node.identifier).toBeUndefined())
+      .and('should revert custom properties', ({ name, node, title }) => {
+        expect(node['name']).toBe(name);
+        expect(Array.from(name)).toEqual(['John Doe', 'Johnny']);
+        expect(node['title']).toBe(title);
+        expect(Array.from(title)).toEqual(['Engineer']);
+        expect('nickname' in node).toBe(false);
+      })
+      .and('should revert "temporal"', ({ node }) => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'))
+      .and('should restore to the last checkpoint', ({ commit, node }) => {
+        commit('restore');
+
+        expect(Array.from(node['name'] as string[])).toEqual(['John Doe']);
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
+      });
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl revertUpdate()',
+  bdd => {
+    bdd
+      .given('a node', () => {
+        const node = new NodeImpl('_:a');
+
+        update(node, () => {
+          node['name'] = ['John Doe'];
+        });
+
+        return node;
+      })
+
+      .when('reverted after update()', node => {
+        update(node, () => {
+          (node['name'] as string[])[0] = 'Mary Doe';
+          node.isPartOf = new Set<NodeIdentifier>(['_:b']);
+        });
+
+        revertUpdate(node);
+      })
+
+      .then('should revert custom property', node => expect(Array.from(node['name'] as string[])).toEqual(['John Doe']))
+      .and('should revert "isPartOf"', node => expect(node.isPartOf).toBeUndefined())
+      .and('should throw when reverted again', node => expect(() => revertUpdate(node)).toThrow());
   },
   facility
 );

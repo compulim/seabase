@@ -1,7 +1,17 @@
 import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import { type Node } from './Node.ts';
-import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit, type PartKey } from './NodeImpl.ts';
+import {
+  addPart,
+  assign,
+  deletePart,
+  NodeImpl,
+  revertUpdate,
+  update,
+  type NodeCommit,
+  type NodeUpdateResult,
+  type PartKey
+} from './NodeImpl.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import allIdenitifers from './schema/private/allIdentifiers.ts';
@@ -77,23 +87,13 @@ class Graph extends EventTarget {
           nodesToCommit: new Set()
         };
 
-        // A failed upsert()/delete() may have partially modified the graph, the transaction must not be committed.
-        let failure: { error: unknown } | undefined;
+        // Errors caught by userland are considered handled, the transaction will still be committed.
+        // upsert() and delete() always leave the graph consistent, so the transaction can be committed after their errors.
         let updating = false;
 
         const assertCallable = (): void => {
           if (updating) {
-            const error = new Error('upsert() and delete() cannot be called inside an updater');
-
-            // Updater may catch the error, the transaction must not be committed.
-            failure ??= { error };
-
-            throw error;
-          } else if (failure) {
-            // Fail-fast: the transaction is going to be rolled back, further operations are meaningless.
-            throw new Error('upsert() and delete() cannot be called after a failed upsert() or delete()', {
-              cause: failure.error
-            });
+            throw new Error('upsert() and delete() cannot be called inside an updater');
           }
         };
 
@@ -104,44 +104,24 @@ class Graph extends EventTarget {
             delete: identifier => {
               assertCallable();
 
-              try {
-                return this.#delete(state, identifier);
-              } catch (error) {
-                // We need to catch here to let the post-transactor code know it need to rollback.
-                failure ??= { error };
-
-                throw error;
-              }
+              return this.#delete(state, identifier);
             },
             upsert: (identifier, updater) => {
               assertCallable();
 
-              try {
-                this.#upsert(state, identifier, node => {
-                  updating = true;
+              this.#upsert(state, identifier, node => {
+                updating = true;
 
-                  try {
-                    return updater(node);
-                  } finally {
-                    updating = false;
-                  }
-                });
-              } catch (error) {
-                // We need to catch here to let the post-transactor code know it need to rollback.
-                failure ??= { error };
-
-                throw error;
-              }
+                try {
+                  return updater(node);
+                } finally {
+                  updating = false;
+                }
+              });
             }
           });
-
-          if (failure) {
-            // Rethrow error during delete()/upsert() so we can rollback.
-            throw new Error('Transaction cannot be committed after a failed upsert() or delete()', {
-              cause: failure.error
-            });
-          }
         } catch (error) {
+          // Uncaught errors roll back the whole transaction.
           for (const commit of state.nodesToCommit) {
             commit('restore');
           }
@@ -154,7 +134,7 @@ class Graph extends EventTarget {
           this.#editing = false;
         }
 
-        // Nothing failed, checkpoint all affected nodes and data structure.
+        // Transactor returned, checkpoint all affected nodes and data structure.
         for (const commit of state.nodesToCommit) {
           commit('checkpoint');
         }
@@ -218,18 +198,30 @@ class Graph extends EventTarget {
     const { affectedNodeIdentifiers, nodesToCommit } = state;
     const entry = this.#queryEntryByIdentifier(identifier);
     let node: NodeImpl;
-    let result: ReturnType<typeof update>;
+    let result: NodeUpdateResult;
+    // Errors thrown by the updater are rethrown after applying changes made before the error.
+    let updaterError: { error: unknown } | undefined;
 
     if (entry) {
       node = entry.node;
 
       const atId = node['@id'];
 
-      // Updater may modify the existing node in-place, it must be restored if anything failed.
+      // Updater may modify the existing node in-place, it must be restored if the transaction is rolled back.
       nodesToCommit.add(entry.commit);
 
+      // Errors thrown by the updater are handled here, so changes made before the error are kept.
+      // Other errors, including validation errors, are thrown by update() after the node is reverted.
       result = update(node, () => {
-        const nextNode = updater(node);
+        let nextNode: Node;
+
+        try {
+          nextNode = updater(node);
+        } catch (error) {
+          updaterError = { error };
+
+          return;
+        }
 
         if (nextNode !== node) {
           assertNode(nextNode);
@@ -253,6 +245,7 @@ class Graph extends EventTarget {
       }
 
       // Copy userland node into our node, so userland cannot modify it without upsert.
+      // If anything throws before the node is added to the graph, the node is discarded.
       node = new NodeImpl(init['@id']);
       result = update(node, () => assign(node, init));
 
@@ -260,41 +253,22 @@ class Graph extends EventTarget {
       if (node['@id'] !== identifier && !node.identifier?.has(identifier)) {
         throw new Error(`Inserted node must have "${identifier}" in either "@id" or "identifier"`);
       }
-
-      // New node must be checkpointed on success, otherwise, its initial values would be restored on next failure.
-      nodesToCommit.add(result.commit);
     }
 
     const atId = node['@id'];
     const { changes } = result;
 
-    // Fail-fast: nodes referenced by "hasPart"/"isPartOf" must already exist, so the graph is always consistent.
-    // Only added references are checked, existing references were checked when they were added.
-    this.#assertPartsExist(atId, 'hasPart', changes.hasPart.added);
-    this.#assertPartsExist(atId, 'isPartOf', changes.isPartOf.added);
+    try {
+      this.#assertConsistent(atId, changes);
+    } catch (error) {
+      // Conflicts with other nodes are only known after the update, revert the update to keep the graph consistent.
+      entry && revertUpdate(node);
 
-    // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
-    // - "identifier" can be updated by upsert, "@id" is permanent
-    // - "@id" of this node must not be used as an alias by another node
-    // - "identifier" of this node must not be used as "@id" or alias by another node
-    // Only added aliases are checked, existing aliases were checked when they were added.
-    const atIdAliasOf = this.#identifierAliasMap.get(atId);
-
-    if (atIdAliasOf && atIdAliasOf !== atId) {
-      throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
+      throw error;
     }
 
-    for (const alias of changes.identifier.added) {
-      if (this.#state.has(alias)) {
-        throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
-      }
-
-      const aliasOf = this.#identifierAliasMap.get(alias);
-
-      if (aliasOf && aliasOf !== atId) {
-        throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
-      }
-    }
+    // New node must be checkpointed on success, otherwise, its initial values would be restored on next failure.
+    entry || nodesToCommit.add(result.commit);
 
     // The affected node list includes itself (both @id and "identifier", including removed ones).
     this.#markAffected(state, node);
@@ -325,6 +299,41 @@ class Graph extends EventTarget {
 
     for (const partId of changes.isPartOf.added) {
       this.#linkPart(state, atId, 'isPartOf', partId);
+    }
+
+    if (updaterError) {
+      throw updaterError.error;
+    }
+  }
+
+  /** Throws if changes made to the node conflict with other nodes of the graph. */
+  #assertConsistent(atId: NodeIdentifier, changes: NodeUpdateResult['changes']): void {
+    // Fail-fast: nodes referenced by "hasPart"/"isPartOf" must already exist, so the graph is always consistent.
+    // Only added references are checked, existing references were checked when they were added.
+    this.#assertPartsExist(atId, 'hasPart', changes.hasPart.added);
+    this.#assertPartsExist(atId, 'isPartOf', changes.isPartOf.added);
+
+    // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
+    // - "identifier" can be updated by upsert, "@id" is permanent
+    // - "@id" of this node must not be used as an alias by another node
+    // - "identifier" of this node must not be used as "@id" or alias by another node
+    // Only added aliases are checked, existing aliases were checked when they were added.
+    const atIdAliasOf = this.#identifierAliasMap.get(atId);
+
+    if (atIdAliasOf && atIdAliasOf !== atId) {
+      throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
+    }
+
+    for (const alias of changes.identifier.added) {
+      if (this.#state.has(alias)) {
+        throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
+      }
+
+      const aliasOf = this.#identifierAliasMap.get(alias);
+
+      if (aliasOf && aliasOf !== atId) {
+        throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
+      }
     }
   }
 

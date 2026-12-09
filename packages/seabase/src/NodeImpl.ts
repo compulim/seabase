@@ -399,6 +399,7 @@ class NodeImpl extends ProxyBase implements Node {
   }
 
   set '@id'(_value: unknown) {
+    // Proxy will handle every getter/setter call. It cannot return falsy setter. Thus, error must be thrown here even there is no setter for "@id".
     throw new TypeError('"@id" of a node cannot be changed');
   }
 

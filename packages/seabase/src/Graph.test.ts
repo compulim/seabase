@@ -951,6 +951,47 @@ scenario(
 );
 
 scenario(
+  'Graph.edit() removing custom properties named after Object.prototype members',
+  bdd => {
+    bdd
+      .given('a graph with a person having "toString" and "constructor" custom properties', () => {
+        const precondition = createGraphWithPerson();
+
+        precondition.controller.edit(transaction =>
+          transaction.upsert('_:person', node => ({ ...node!, constructor: ['a'], toString: ['b'] }))
+        );
+
+        return precondition;
+      })
+
+      .when('the custom properties are removed', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction =>
+            transaction.upsert('_:person', node => {
+              // "constructor" and "toString" are typed as Object.prototype members.
+              const record = node as unknown as Record<string, unknown>;
+
+              delete record['constructor'];
+              record['toString'] = [];
+
+              return node!;
+            })
+          )
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should remove "constructor"', ({ graph }) =>
+        expect(Object.hasOwn(graph.queryByIdentifier('_:person')!, 'constructor')).toBe(false)
+      )
+      .and('should remove "toString"', ({ graph }) =>
+        expect(Object.hasOwn(graph.queryByIdentifier('_:person')!, 'toString')).toBe(false)
+      );
+  },
+  facility
+);
+
+scenario(
   'Graph.edit() moving an identifier between nodes',
   bdd => {
     bdd

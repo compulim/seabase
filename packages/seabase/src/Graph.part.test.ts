@@ -380,11 +380,96 @@ scenario(
         )
       )
 
-      .then('should throw', (_, error) =>
-        expect(error).toHaveProperty('message', 'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist')
+      // Same as inserting the parent first: deleting the parent unlinks it from the child.
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeDefined())
+      .and('should unlink the deleted parent from the child', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-3')).not.toHaveProperty('isPartOf')
       )
-      .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined())
       .and('should not insert the parent', ({ graph }) => expect(graph.queryByIdentifier('_:c-3')).toBeUndefined());
+  },
+  facility
+);
+
+scenario(
+  'upserting a node again without fixing a caught non-existent reference',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when(
+        'a child references a non-existent parent, the error is caught, then the child is upserted again',
+        ({ controller }) => {
+          const upsertErrors: unknown[] = [];
+
+          captureError(() =>
+            controller.edit(transaction => {
+              for (let index = 0; index < 2; index++) {
+                try {
+                  transaction.upsert('_:m-1', node => {
+                    node!.isPartOf!.add('_:c-404');
+
+                    return node!;
+                  });
+                } catch (error) {
+                  upsertErrors.push(error);
+                }
+              }
+            })
+          );
+
+          return upsertErrors;
+        }
+      )
+
+      .then('every upsert() should throw as the error is not fixed', (_, upsertErrors) =>
+        expect(upsertErrors.map(error => (error as Error).message)).toEqual([
+          'Node "_:c-404" referenced by "isPartOf" of node "_:m-1" does not exist',
+          'Node "_:c-404" referenced by "isPartOf" of node "_:m-1" does not exist'
+        ])
+      );
+  },
+  facility
+);
+
+scenario(
+  'claiming the identifier of a deleted part',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when(
+        'a parent adds a child, the child is deleted, then the parent claims its "@id" as identifier',
+        ({ controller }) =>
+          captureError(() =>
+            controller.edit(transaction => {
+              transaction.upsert('_:c-2', node => {
+                node!.hasPart ??= new Set();
+                node!.hasPart.add('_:m-1');
+
+                return node!;
+              });
+
+              transaction.delete('_:m-1');
+
+              transaction.upsert('_:c-2', node => {
+                node!.identifier ??= new Set();
+                node!.identifier.add('_:m-1');
+
+                return node!;
+              });
+            })
+          )
+      )
+
+      // The deleted child is unlinked by auto-inverse, the parent no longer references it.
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should not have the deleted child', ({ graph }) =>
+        expect(partsOf(graph, '_:c-2', 'hasPart')).toBeUndefined()
+      )
+      .and('should be queryable by the new identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:m-1')).toHaveProperty('@id', '_:c-2')
+      );
   },
   facility
 );

@@ -19,7 +19,7 @@ import {
   checkpoint as checkpointSet,
   create as createSet,
   delete as deleteFromSet,
-  recordChanges,
+  journal as journalSet,
   restore as restoreSet,
   type JournaledSet,
   type JournaledSetChanges
@@ -126,12 +126,12 @@ class SetProperty<T> {
       }
 
       this.#baseValues = baseValues;
-      this.#stopRecordingBase = recordChanges(base);
+      this.#stopRecordingBase = journalSet(base);
     }
 
     const next = createSet<T>(values, this.#assertValue);
 
-    (this.#stopRecordingReplacements ??= []).push(recordChanges(next));
+    (this.#stopRecordingReplacements ??= []).push(journalSet(next));
 
     this.current = next;
   }
@@ -156,7 +156,7 @@ class SetProperty<T> {
 
     this.#base = this.current;
     this.#baseValues = undefined;
-    this.#stopRecordingBase = recordChanges(this.current);
+    this.#stopRecordingBase = journalSet(this.current);
 
     let stopped = false;
 

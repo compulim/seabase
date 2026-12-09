@@ -49,7 +49,7 @@ type JournaledSetInternals = {
    *
    * @returns Function to stop recording and return net changes, can only be called once, otherwise, throw.
    */
-  recordChanges<T>(set: JournaledSet<T>): () => JournaledSetChanges<T>;
+  journal<T>(set: JournaledSet<T>): () => JournaledSetChanges<T>;
   /** Discards changes made since the last checkpoint or restore, the order of re-added values is not preserved. */
   restore(set: JournaledSet<unknown>): void;
 };
@@ -108,7 +108,7 @@ class JournaledSet<T> extends Set<T> {
     internals.delete = (set, value) => set.#delete(value);
     internals.isJournaledSet = (value): value is JournaledSet<unknown> =>
       typeof value === 'object' && value !== null && #journal in value;
-    internals.recordChanges = set => {
+    internals.journal = set => {
       if (set.#recording) {
         throw new Error('Changes of the set are already being recorded');
       }
@@ -222,7 +222,7 @@ class JournaledSet<T> extends Set<T> {
 }
 
 // `delete` is a reserved word and cannot be used as a variable name, it is renamed on export.
-const { add, checkpoint, create, delete: deleteValue, isJournaledSet, recordChanges, restore } = internals;
+const { add, checkpoint, create, delete: deleteValue, isJournaledSet, journal, restore } = internals;
 
 export {
   add,
@@ -230,7 +230,7 @@ export {
   create,
   deleteValue as delete,
   isJournaledSet,
-  recordChanges,
+  journal,
   restore,
   type JournaledSet,
   type JournaledSetChanges

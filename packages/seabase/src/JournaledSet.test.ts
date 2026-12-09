@@ -1,15 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import {
-  add,
-  checkpoint,
-  create,
-  delete as deleteValue,
-  isJournaledSet,
-  recordChanges,
-  restore
-} from './JournaledSet.ts';
+import { add, checkpoint, create, delete as deleteValue, isJournaledSet, journal, restore } from './JournaledSet.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -82,7 +74,7 @@ scenario(
       .given('a set being recorded', () => {
         const set = create(['_:a', '_:b']);
 
-        return { set, stop: recordChanges(set) };
+        return { set, stop: journal(set) };
       })
 
       .when('modified by userland', ({ set, stop }) => {
@@ -113,10 +105,10 @@ scenario(
       .given('a set being recorded', () => {
         const set = create(['_:a']);
 
-        return { set, stop: recordChanges(set) };
+        return { set, stop: journal(set) };
       })
 
-      .when('started recording again', ({ set }) => captureError(() => recordChanges(set)))
+      .when('started recording again', ({ set }) => captureError(() => journal(set)))
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
 
@@ -141,7 +133,7 @@ scenario(
           }
         });
 
-        return { set, stop: recordChanges(set) };
+        return { set, stop: journal(set) };
       })
 
       .when('add() is called with an invalid value', ({ set }) =>
@@ -162,7 +154,7 @@ scenario(
       .given('a set being recorded', () => {
         const set = create(['_:a', '_:b']);
 
-        return { set, stop: recordChanges(set) };
+        return { set, stop: journal(set) };
       })
 
       .when('cleared', ({ set, stop }) => {

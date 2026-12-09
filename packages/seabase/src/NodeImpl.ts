@@ -104,6 +104,19 @@ class SetProperty<T> {
     this.#checkpointed = this.current;
   }
 
+  /**
+   * Adds values to the attached set in-place, values must be validated. Must be called while journaling.
+   *
+   * Only use it when the attached set is not held by anyone else, e.g. initializing a new node, otherwise use `replace()`.
+   */
+  fill(values: Iterable<T>): void {
+    const current = this.current;
+
+    for (const value of values) {
+      current.add(value);
+    }
+  }
+
   /** Replaces the attached set with a new set of the values, values must be validated. Must be called while journaling. */
   replace(values: Iterable<T>): void {
     const base = this.#base;
@@ -215,6 +228,7 @@ function unwrap(node: NodeImpl): NodeImpl {
 let _addPart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
 let _assign: (node: NodeImpl, init: object) => void;
 let _deletePart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
+let _initialize: (node: NodeImpl, init: object) => void;
 let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
 
 /**
@@ -330,6 +344,7 @@ class NodeImpl implements Node {
       return true;
     };
 
+    _initialize = (node, init) => unwrap(node).#initialize(init);
     _update = (node, updater) => unwrap(node).#update(updater);
 
     proxyHandler = {
@@ -506,6 +521,48 @@ class NodeImpl implements Node {
 
       default:
         return !!this.#customProperties?.has(key);
+    }
+  }
+
+  /** Copies properties into a new node, its sets are not exposed yet, so they are filled in-place instead of replaced. */
+  #initialize(init: object): void {
+    for (const [key, value] of Object.entries(init)) {
+      switch (key) {
+        case '@id':
+          break;
+
+        case '@type':
+          this.#assertUpdating();
+          assertAtTypeValue(value);
+          this.#atType.fill(value);
+          break;
+
+        case 'hasPart':
+        case 'isPartOf':
+          if (typeof value === 'undefined') {
+            break;
+          }
+
+          this.#assertUpdating();
+          assertPartValue(this.#atId, key, value);
+          (key === 'hasPart' ? this.#hasPart : this.#isPartOf).fill(value);
+          this.#presence |= key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF;
+          break;
+
+        case 'identifier':
+          if (typeof value === 'undefined') {
+            break;
+          }
+
+          this.#assertUpdating();
+          assertIdentifierValue(this.#atId, value);
+          this.#identifier.fill(value);
+          this.#presence |= PRESENCE_IDENTIFIER;
+          break;
+
+        default:
+          this.#set(key, value);
+      }
     }
   }
 
@@ -751,6 +808,15 @@ function deletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): b
 }
 
 /**
+ * Copies the passing object into a newly constructed node, faster than `assign()` as sets are filled in-place.
+ *
+ * Must be called inside the first `update()` of the node. "@id" is skipped as it is set by the constructor.
+ */
+function initialize(node: NodeImpl, init: object): void {
+  _initialize(node, init);
+}
+
+/**
  * Unlocks the node and calls the updater, throws if nested.
  *
  * Changes are kept even if the updater throws, and the node is not validated after the update, assertions are run by
@@ -765,6 +831,7 @@ export {
   addPart,
   assign,
   deletePart,
+  initialize,
   NodeImpl,
   update,
   type CustomPropertyValue,

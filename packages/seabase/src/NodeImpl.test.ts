@@ -6,7 +6,7 @@ import assertCustomPropertiesValid from './assertion/postUpsert/assertCustomProp
 import assertIdentifierNotSelfReferenced from './assertion/postUpsert/assertIdentifierNotSelfReferenced.ts';
 import assertPartsNotSelfReferenced from './assertion/postUpsert/assertPartsNotSelfReferenced.ts';
 import { type Node } from './Node.ts';
-import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
+import { addPart, assign, deletePart, initialize, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -754,3 +754,68 @@ for (const key of ['hasPart', 'isPartOf'] as const) {
     facility
   );
 }
+
+scenario(
+  'NodeImpl initialized with initialize()',
+  bdd => {
+    bdd
+      .given('a new node and an init object', () => ({
+        init: {
+          '@id': '_:a',
+          '@type': new Set(['Person']),
+          hasPart: new Set(['_:child']),
+          identifier: new Set(['urn:com-example:a']),
+          isPartOf: undefined,
+          name: ['John Doe']
+        },
+        node: new NodeImpl('_:a')
+      }))
+
+      .when('initialize() is called inside update()', ({ init, node }) => update(node, () => initialize(node, init)))
+
+      .then('should copy "@type"', ({ init, node }) => {
+        expect(Array.from(node['@type'])).toEqual(['Person']);
+        expect(node['@type']).not.toBe(init['@type']);
+      })
+      .and('should copy "hasPart"', ({ init, node }) => {
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:child']);
+        expect(node.hasPart).not.toBe(init.hasPart);
+      })
+      .and('should copy "identifier"', ({ node }) =>
+        expect(Array.from(node.identifier ?? [])).toEqual(['urn:com-example:a'])
+      )
+      .and('should not have "isPartOf"', ({ node }) => expect(Object.hasOwn(node, 'isPartOf')).toBe(false))
+      .and('should copy custom property', ({ node }) => expect(node['name']).toEqual(['John Doe']))
+      .and('should return changes', (_, { changes }) => {
+        expect(Array.from(changes.hasPart.added)).toEqual(['_:child']);
+        expect(Array.from(changes.identifier.added)).toEqual(['urn:com-example:a']);
+        expect(changes.isPartOf.added.size).toBe(0);
+      })
+      .and('should be restorable to empty', ({ node }, { commit }) => {
+        commit('restore');
+
+        expect(node['@type'].size).toBe(0);
+        expect(node.hasPart).toBeUndefined();
+        expect(node.identifier).toBeUndefined();
+      });
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl initialized with invalid value',
+  bdd => {
+    bdd
+      .given('a new node', () => new NodeImpl('_:a'))
+
+      .when('initialized with "hasPart" containing its "@id"', node =>
+        captureError(() =>
+          update(node, () => initialize(node, { '@type': new Set(['Thing']), hasPart: new Set(['_:a']) }))
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not have "hasPart"', node => expect(node.hasPart).toBeUndefined());
+  },
+  facility
+);

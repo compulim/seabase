@@ -17,6 +17,7 @@ import {
   addPart,
   assign,
   deletePart,
+  initialize,
   NodeImpl,
   update,
   type NodeCommit,
@@ -291,7 +292,7 @@ class Graph extends EventTarget {
       // Copy userland node into our node, so userland cannot modify it without upsert.
       // If anything throws before the node is added to the graph, the node is discarded.
       node = new NodeImpl(init['@id']);
-      result = update(node, () => assign(node, init));
+      result = update(node, () => initialize(node, init));
 
       assertInsertedIdentifier(node, identifier);
 

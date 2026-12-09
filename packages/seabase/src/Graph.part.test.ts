@@ -290,8 +290,15 @@ scenario(
         return { editError, upsertError };
       })
 
-      .then('upsert() should not throw', (_, { upsertError }) => expect(upsertError).toBeUndefined())
-      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .then('upsert() should throw', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty(
+          'message',
+          'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist'
+        )
+      )
+      .and('edit() should not throw as the parent is inserted after the error is caught', (_, { editError }) =>
+        expect(editError).toBeUndefined()
+      )
       .and('should insert the child', ({ graph }) => expect(partsOf(graph, '_:m-3', 'isPartOf')).toEqual(['_:c-3']))
       .and('should link the parent to the child', ({ graph }) =>
         expect(partsOf(graph, '_:c-3', 'hasPart')).toEqual(['_:m-3'])
@@ -328,7 +335,12 @@ scenario(
         return { editError, upsertError };
       })
 
-      .then('upsert() should not throw', (_, { upsertError }) => expect(upsertError).toBeUndefined())
+      .then('upsert() should throw', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty(
+          'message',
+          'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist'
+        )
+      )
       .and('edit() should throw', (_, { editError }) =>
         expect(editError).toHaveProperty(
           'message',
@@ -338,6 +350,29 @@ scenario(
       .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined())
       .and('should restore other node', ({ graph }) =>
         expect(graph.queryByIdentifier('_:c-2')).not.toHaveProperty('name')
+      );
+  },
+  facility
+);
+
+scenario(
+  'deleting a referenced node in the same transaction',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when('a child references another parent, then the parent is deleted', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:m-1', node => ({ ...node!, isPartOf: new Set(['_:c-1', '_:c-2']) }));
+            transaction.delete('_:c-2');
+          })
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should unlink the deleted parent', ({ graph }) =>
+        expect(partsOf(graph, '_:m-1', 'isPartOf')).toEqual(['_:c-1'])
       );
   },
   facility

@@ -8,12 +8,12 @@ import assertInsertedIdentifier from './assertion/immediate/assertInsertedIdenti
 import assertNodeObject from './assertion/immediate/assertNodeObject.ts';
 import assertPartValue from './assertion/immediate/assertPartValue.ts';
 import assertTemporalValue from './assertion/immediate/assertTemporalValue.ts';
-import assertPartExists from './assertion/postEdit/assertPartExists.ts';
 import assertAliasesUnique from './assertion/postUpsert/assertAliasesUnique.ts';
 import assertAtIdNotAliased from './assertion/postUpsert/assertAtIdNotAliased.ts';
 import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
 import assertCustomPropertiesValid from './assertion/postUpsert/assertCustomPropertiesValid.ts';
 import assertIdentifierNotSelfReferenced from './assertion/postUpsert/assertIdentifierNotSelfReferenced.ts';
+import assertPartExists from './assertion/postUpsert/assertPartExists.ts';
 import assertPartsNotSelfReferenced from './assertion/postUpsert/assertPartsNotSelfReferenced.ts';
 import { type JournaledSetChanges } from './JournaledSet.ts';
 import { type Node } from './Node.ts';
@@ -347,19 +347,32 @@ class Graph extends EventTarget {
   #assertTouchedNode(node: NodeImpl, touchedNode: TouchedNode): void {
     const atId = node['@id'];
     const aliasMap = this.#identifierAliasMap;
+    const nodes = this.#state;
 
     assertAtTypeNotEmpty(node);
     assertCustomPropertiesValid(node, touchedNode.customKeys);
-    touchedNode.hasPart && assertPartsNotSelfReferenced(node, 'hasPart', touchedNode.hasPart);
     touchedNode.identifier && assertIdentifierNotSelfReferenced(node, touchedNode.identifier);
-    touchedNode.isPartOf && assertPartsNotSelfReferenced(node, 'isPartOf', touchedNode.isPartOf);
+
+    for (const key of PART_KEYS) {
+      const partIds = touchedNode[key];
+
+      if (partIds) {
+        assertPartsNotSelfReferenced(node, key, partIds);
+
+        // Fail early: parent must be inserted before child.
+        // Skip parts unlinked by auto-inverse, e.g. the referenced node is deleted.
+        for (const partId of partIds) {
+          node[key]?.has(partId) && assertPartExists(atId, key, partId, nodes, aliasMap);
+        }
+      }
+    }
 
     // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
     assertAtIdNotAliased(atId, aliasMap);
-    touchedNode.identifier && assertAliasesUnique(atId, touchedNode.identifier, this.#state, aliasMap);
+    touchedNode.identifier && assertAliasesUnique(atId, touchedNode.identifier, nodes, aliasMap);
   }
 
-  /** Post-edit: re-runs all assertions on nodes touched during the transaction, and links parts referenced before they existed. */
+  /** Post-edit: re-runs all assertions on nodes touched during the transaction, and links parts which failed to link. */
   #assertTransaction(state: TransactionState): void {
     for (const [node, touchedNode] of state.touchedNodes) {
       const atId = node['@id'];
@@ -383,16 +396,10 @@ class Graph extends EventTarget {
       this.#assertTouchedNode(node, touchedNode);
     }
 
-    // Post-edit assertions.
-    const nodes = this.#state;
-
+    // Parts referencing non-existent nodes failed to link, the error was caught and the nodes are inserted afterward.
+    // All parts are asserted to exist above, link them now, unless the part was removed afterward.
     for (const { key, ownerAtId, partId } of state.pendingLinks) {
-      // Skip if the part was removed afterward.
-      if (nodes.get(ownerAtId)?.node[key]?.has(partId)) {
-        assertPartExists(ownerAtId, key, partId, nodes, this.#identifierAliasMap);
-
-        this.#linkPart(state, ownerAtId, key, partId);
-      }
+      this.#state.get(ownerAtId)?.node[key]?.has(partId) && this.#linkPart(state, ownerAtId, key, partId);
     }
   }
 
@@ -422,7 +429,7 @@ class Graph extends EventTarget {
     const partEntry = this.#queryEntryByAtId(partId);
 
     if (!partEntry) {
-      // Referenced node may be inserted later in the transaction, it will be asserted and linked on commit.
+      // Non-existent node will be thrown by assertions, link it on commit if userland caught the error and inserted it.
       state.pendingLinks.push({ key, ownerAtId, partId });
     } else if (addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
       state.nodesToCommit.add(partEntry.commit);

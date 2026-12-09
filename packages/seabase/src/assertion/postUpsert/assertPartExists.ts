@@ -3,9 +3,7 @@ import { type NodeIdentifier } from '../../schema/NodeIdentifier.ts';
 type PartKey = 'hasPart' | 'isPartOf';
 
 /**
- * Nodes referenced by "hasPart" or "isPartOf" must exist by their "@id" when the transaction is committed.
- *
- * During the transaction, a node could reference a node which will be inserted later in the same transaction.
+ * Nodes referenced by "hasPart" or "isPartOf" must exist by their "@id", i.e. parent must be inserted before child.
  *
  * @param aliasMap Maps alias to "@id" of the node owning the alias.
  */

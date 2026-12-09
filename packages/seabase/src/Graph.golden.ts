@@ -1569,3 +1569,66 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'referencing a non-existent node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when.oneOf([
+        [
+          'a node is added with "hasPart" property pointing to a non-existing node',
+          precondition => {
+            let innerError: any;
+            let outerError: any;
+
+            try {
+              precondition.controller.edit(transaction => {
+                try {
+                  transaction.upsert('_:conversation', () => ({
+                    '@id': '_:conversation',
+                    '@type': new Set(['Conversation']),
+                    hasPart: new Set(['_:message-1'])
+                  }));
+                } catch (error) {
+                  innerError = error;
+                }
+              });
+            } catch (error) {
+              outerError = error;
+            }
+
+            return { innerError, outerError };
+          }
+        ],
+        [
+          'a node is added with "isPartOf" property pointing to a non-existing node',
+          precondition => {
+            let innerError: any;
+            let outerError: any;
+
+            try {
+              precondition.controller.edit(transaction => {
+                try {
+                  transaction.upsert('_:message-1', () => ({
+                    '@id': '_:message-1',
+                    '@type': new Set(['Message']),
+                    isPartOf: new Set(['_:conversation'])
+                  }));
+                } catch (error) {
+                  innerError = error;
+                }
+              });
+            } catch (error) {
+              outerError = error;
+            }
+
+            return { innerError, outerError };
+          }
+        ]
+      ])
+      .then('upsert() should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
+      .and('edit() should throw', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true));
+  },
+  NodeTest
+);

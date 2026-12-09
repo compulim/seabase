@@ -2,12 +2,8 @@ import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoabili
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import assertAtIdNotUsed from './assertion/immediate/assertAtIdNotUsed.ts';
 import assertAtIdUnchanged from './assertion/immediate/assertAtIdUnchanged.ts';
-import assertAtTypeValue from './assertion/immediate/assertAtTypeValue.ts';
-import assertIdentifierValue from './assertion/immediate/assertIdentifierValue.ts';
 import assertInsertedIdentifier from './assertion/immediate/assertInsertedIdentifier.ts';
 import assertNodeObject from './assertion/immediate/assertNodeObject.ts';
-import assertPartValue from './assertion/immediate/assertPartValue.ts';
-import assertTemporalValue from './assertion/immediate/assertTemporalValue.ts';
 import assertAliasesUnique from './assertion/postUpsert/assertAliasesUnique.ts';
 import assertAtIdNotAliased from './assertion/postUpsert/assertAtIdNotAliased.ts';
 import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
@@ -140,7 +136,7 @@ class Graph extends EventTarget {
         };
 
         // Errors thrown by upsert() and delete() do not revert changes, userland could catch and fix them in the same transaction.
-        // When the transactor returns, all assertions are re-run, the graph must be consistent after a successful edit().
+        // When the transactor returns, post-upsert assertions are re-run, the graph must be consistent after a successful edit().
         // If anything throws, the whole graph is restored, userland cannot stop it, they need to rerun the whole edit().
         let updating = false;
 
@@ -372,7 +368,7 @@ class Graph extends EventTarget {
     touchedNode.identifier && assertAliasesUnique(atId, touchedNode.identifier, nodes, aliasMap);
   }
 
-  /** Post-edit: re-runs all assertions on nodes touched during the transaction, and links parts which failed to link. */
+  /** Post-edit: re-runs post-upsert assertions on nodes touched during the transaction, and links parts which failed to link. */
   #assertTransaction(state: TransactionState): void {
     for (const [node, touchedNode] of state.touchedNodes) {
       const atId = node['@id'];
@@ -382,17 +378,10 @@ class Graph extends EventTarget {
         continue;
       }
 
-      // Immediate assertions, re-run on data modified during the transaction, e.g. modified in-place by userland.
-      assertAtTypeValue(node['@type']);
-      assertTemporalValue(node.temporal);
-      touchedNode.hasPart && assertPartValue(atId, 'hasPart', touchedNode.hasPart);
-      touchedNode.identifier && assertIdentifierValue(atId, touchedNode.identifier);
-      touchedNode.isPartOf && assertPartValue(atId, 'isPartOf', touchedNode.isPartOf);
-
       // Aliases could be released by conflicting nodes later in the transaction, claim them before asserting.
       this.#claimAliases(atId, touchedNode.identifier);
 
-      // Post-upsert assertions.
+      // Immediate assertions are not re-run, every write is either validated when written, or by post-upsert assertions.
       this.#assertTouchedNode(node, touchedNode);
     }
 

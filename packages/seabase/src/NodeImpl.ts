@@ -90,13 +90,13 @@ class SetProperty<T> {
   /** The set attached to the node at the last checkpoint or restore. */
   #checkpointed: JournaledSet<T>;
 
-  /** The set attached to the node when recording started. */
+  /** The set attached to the node when journaling started. */
   #base: JournaledSet<T> | undefined;
-  /** Values of the base set when recording started, only populated after the set is replaced. */
+  /** Values of the base set when journaling started, only populated after the set is replaced. */
   #baseValues: Set<T> | undefined;
-  #stopRecordingBase: (() => JournaledSetChanges<T>) | undefined;
-  /** Stops recording of sets created during the recording, reused across sessions to reduce memory pressure. */
-  #stopRecordingReplacements: (() => unknown)[] | undefined;
+  #stopJournalingBase: (() => JournaledSetChanges<T>) | undefined;
+  /** Stops journaling of sets created during the journaling, reused across sessions to reduce memory pressure. */
+  #stopJournalingReplacements: (() => unknown)[] | undefined;
 
   checkpoint(): void {
     checkpointSet(this.current);
@@ -104,17 +104,17 @@ class SetProperty<T> {
     this.#checkpointed = this.current;
   }
 
-  /** Replaces the attached set with a new set of the values, values must be validated. Must be called while recording. */
+  /** Replaces the attached set with a new set of the values, values must be validated. Must be called while journaling. */
   replace(values: Iterable<T>): void {
     const base = this.#base;
 
     if (!base) {
-      throw new Error('Set can only be replaced while its changes are being recorded');
+      throw new Error('Set can only be replaced while its changes are being journaled');
     }
 
     if (!this.#baseValues) {
-      // Rebuild values of the base set when recording started, then resume recording, so the detached set remain writable.
-      const { added, removed } = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
+      // Rebuild values of the base set when journaling started, then resume journaling, so the detached set remain writable.
+      const { added, removed } = this.#stopJournalingBase?.() ?? NO_SET_CHANGES;
       const baseValues = new Set(base);
 
       for (const value of added) {
@@ -126,12 +126,12 @@ class SetProperty<T> {
       }
 
       this.#baseValues = baseValues;
-      this.#stopRecordingBase = journalSet(base);
+      this.#stopJournalingBase = journalSet(base);
     }
 
     const next = createSet<T>(values, this.#assertValue);
 
-    (this.#stopRecordingReplacements ??= []).push(journalSet(next));
+    (this.#stopJournalingReplacements ??= []).push(journalSet(next));
 
     this.current = next;
   }
@@ -151,34 +151,34 @@ class SetProperty<T> {
    */
   journal(): () => JournaledSetChanges<T> {
     if (this.#base) {
-      throw new Error('Changes are already being recorded');
+      throw new Error('Changes are already being journaled');
     }
 
     this.#base = this.current;
     this.#baseValues = undefined;
-    this.#stopRecordingBase = journalSet(this.current);
+    this.#stopJournalingBase = journalSet(this.current);
 
     let stopped = false;
 
     return () => {
       if (stopped) {
-        throw new Error('Recording has already been stopped');
+        throw new Error('Journaling has already been stopped');
       }
 
       stopped = true;
 
-      const baseChanges = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
+      const baseChanges = this.#stopJournalingBase?.() ?? NO_SET_CHANGES;
       const baseValues = this.#baseValues;
-      const stopRecordingReplacements = this.#stopRecordingReplacements;
+      const stopJournalingReplacements = this.#stopJournalingReplacements;
 
-      this.#base = this.#baseValues = this.#stopRecordingBase = undefined;
+      this.#base = this.#baseValues = this.#stopJournalingBase = undefined;
 
-      if (stopRecordingReplacements?.length) {
-        for (const stopRecording of stopRecordingReplacements) {
-          stopRecording();
+      if (stopJournalingReplacements?.length) {
+        for (const stopJournaling of stopJournalingReplacements) {
+          stopJournaling();
         }
 
-        stopRecordingReplacements.length = 0;
+        stopJournalingReplacements.length = 0;
       }
 
       if (!baseValues) {
@@ -611,7 +611,7 @@ class NodeImpl extends ProxyBase implements Node {
       throw new Error('Cannot call update() in another update()');
     }
 
-    // Sets are writable by userland only while they are being recorded.
+    // Sets are writable by userland only while they are being journaled.
     const stopJournalingAtType = this.#atType.journal();
     const stopJournalingHasPart = this.#hasPart.journal();
     const stopJournalingIdentifier = this.#identifier.journal();

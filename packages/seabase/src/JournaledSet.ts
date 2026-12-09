@@ -1,10 +1,10 @@
 import { EMPTY_SET } from './noOp.ts';
 
-/** Net changes made by userland to a `JournaledSet` during a recording session. */
+/** Net changes made by userland to a `JournaledSet` during a journaling session. */
 type JournaledSetChanges<T> = {
-  /** Values which were not in the set when recording started. */
+  /** Values which were not in the set when journaling started. */
   readonly added: ReadonlySet<T>;
-  /** Values which were in the set when recording started. */
+  /** Values which were in the set when journaling started. */
   readonly removed: ReadonlySet<T>;
 };
 
@@ -43,11 +43,11 @@ type JournaledSetInternals = {
   /** Returns `true` if the value is a trusted set. */
   isJournaledSet(value: unknown): value is JournaledSet<unknown>;
   /**
-   * Starts recording changes made by userland, userland can only modify the set while it is being recorded.
+   * Starts journaling changes made by userland, userland can only modify the set while it is being journaled.
    *
-   * Only 1 recording session at a time, otherwise, throw.
+   * Only 1 journaling session at a time, otherwise, throw.
    *
-   * @returns Function to stop recording and return net changes, can only be called once, otherwise, throw.
+   * @returns Function to stop journaling and return net changes, can only be called once, otherwise, throw.
    */
   journal<T>(set: JournaledSet<T>): () => JournaledSetChanges<T>;
   /** Discards changes made since the last checkpoint or restore, the order of re-added values is not preserved. */
@@ -62,7 +62,7 @@ const internals = {} as JournaledSetInternals;
  *
  * - Userland should treat it as a `Set`, values are stored in the native internal slot
  * - `add()` by userland validates the argument via the validator passed on creation
- * - Userland can only modify the set while changes are being recorded, e.g. inside an updater of the node owning the set
+ * - Userland can only modify the set while changes are being journaled, e.g. inside an updater of the node owning the set
  * - Changes are journaled lazily (no allocation until the first change), checkpoint is O(1), restore is O(changes)
  * - Calling `Set.prototype.add/delete/clear` directly on the set bypasses change tracking and is not supported
  */
@@ -93,10 +93,10 @@ class JournaledSet<T> extends Set<T> {
   /** Net changes since the last checkpoint or restore, `undefined` if there are none. */
   #journal: Map<T, typeof ADDED | typeof DELETED> | undefined;
 
-  #recordedAdded: Set<T> | undefined;
-  #recordedRemoved: Set<T> | undefined;
-  /** Token of the current recording session, `undefined` if not recording. */
-  #recording: object | undefined;
+  #journaledAdded: Set<T> | undefined;
+  #journaledRemoved: Set<T> | undefined;
+  /** Token of the current journaling session, `undefined` if not journaling. */
+  #journaling: object | undefined;
 
   static {
     internals.add = (set, value) => set.#add(value);
@@ -109,23 +109,23 @@ class JournaledSet<T> extends Set<T> {
     internals.isJournaledSet = (value): value is JournaledSet<unknown> =>
       typeof value === 'object' && value !== null && #journal in value;
     internals.journal = set => {
-      if (set.#recording) {
-        throw new Error('Changes of the set are already being recorded');
+      if (set.#journaling) {
+        throw new Error('Changes of the set are already being journaled');
       }
 
-      const recording = {};
+      const journaling = {};
 
-      set.#recording = recording;
+      set.#journaling = journaling;
 
       return () => {
-        if (set.#recording !== recording) {
-          throw new Error('Recording of changes has already stopped');
+        if (set.#journaling !== journaling) {
+          throw new Error('Journaling of changes has already stopped');
         }
 
-        const added = set.#recordedAdded;
-        const removed = set.#recordedRemoved;
+        const added = set.#journaledAdded;
+        const removed = set.#journaledRemoved;
 
-        set.#recording = set.#recordedAdded = set.#recordedRemoved = undefined;
+        set.#journaling = set.#journaledAdded = set.#journaledRemoved = undefined;
 
         return added?.size || removed?.size ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_CHANGES;
       };
@@ -172,24 +172,24 @@ class JournaledSet<T> extends Set<T> {
   }
 
   #assertWritable(): void {
-    if (!this.#recording) {
-      throw new Error('Set can only be modified while its changes are being recorded');
+    if (!this.#journaling) {
+      throw new Error('Set can only be modified while its changes are being journaled');
     }
   }
 
-  #recordAdd(value: T): void {
-    this.#recordedRemoved?.delete(value) || (this.#recordedAdded ??= new Set()).add(value);
+  #journalAdd(value: T): void {
+    this.#journaledRemoved?.delete(value) || (this.#journaledAdded ??= new Set()).add(value);
   }
 
-  #recordDelete(value: T): void {
-    this.#recordedAdded?.delete(value) || (this.#recordedRemoved ??= new Set()).add(value);
+  #journalDelete(value: T): void {
+    this.#journaledAdded?.delete(value) || (this.#journaledRemoved ??= new Set()).add(value);
   }
 
   override add(value: T): this {
     this.#assertWritable();
     this.#assertValue(value);
 
-    this.#add(value) && this.#recordAdd(value);
+    this.#add(value) && this.#journalAdd(value);
 
     return this;
   }
@@ -198,7 +198,7 @@ class JournaledSet<T> extends Set<T> {
     this.#assertWritable();
 
     for (const value of this) {
-      this.#recordDelete(value);
+      this.#journalDelete(value);
 
       const journal = (this.#journal ??= new Map());
 
@@ -215,7 +215,7 @@ class JournaledSet<T> extends Set<T> {
       return false;
     }
 
-    this.#recordDelete(value);
+    this.#journalDelete(value);
 
     return true;
   }

@@ -44,7 +44,7 @@ scenario(
 );
 
 scenario(
-  'JournaledSet modified by userland outside of recording',
+  'JournaledSet modified by userland outside of journaling',
   bdd => {
     bdd
       .given('a set', () => create(['_:a']))
@@ -68,10 +68,10 @@ scenario(
 );
 
 scenario(
-  'JournaledSet recording changes',
+  'JournaledSet journaling changes',
   bdd => {
     bdd
-      .given('a set being recorded', () => {
+      .given('a set being journaled', () => {
         const set = create(['_:a', '_:b']);
 
         return { set, stop: journal(set) };
@@ -99,16 +99,16 @@ scenario(
 );
 
 scenario(
-  'JournaledSet recording without changes',
+  'JournaledSet journaling without changes',
   bdd => {
     bdd
-      .given('a set being recorded', () => {
+      .given('a set being journaled', () => {
         const set = create(['_:a']);
 
         return { set, stop: journal(set) };
       })
 
-      .when('started recording again', ({ set }) => captureError(() => journal(set)))
+      .when('started journaling again', ({ set }) => captureError(() => journal(set)))
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
 
@@ -126,7 +126,7 @@ scenario(
   'JournaledSet add() with invalid value',
   bdd => {
     bdd
-      .given('a set with validator being recorded', () => {
+      .given('a set with validator being journaled', () => {
         const set = create<NodeIdentifier>(undefined, value => {
           if (typeof value !== 'string' || !value.startsWith('_:')) {
             throw new TypeError('Value must be a blank node identifier');
@@ -142,16 +142,16 @@ scenario(
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
       .and('should not add', ({ set }) => expect(set.size).toBe(0))
-      .and('should record no changes', ({ stop }) => expect(stop().added.size).toBe(0));
+      .and('should journal no changes', ({ stop }) => expect(stop().added.size).toBe(0));
   },
   facility
 );
 
 scenario(
-  'JournaledSet clear() while recording',
+  'JournaledSet clear() while journaling',
   bdd => {
     bdd
-      .given('a set being recorded', () => {
+      .given('a set being journaled', () => {
         const set = create(['_:a', '_:b']);
 
         return { set, stop: journal(set) };
@@ -165,7 +165,7 @@ scenario(
       })
 
       .then('should be empty', ({ set }) => expect(set.size).toBe(0))
-      .and('should record removed', (_, { added, removed }) => {
+      .and('should journal removed', (_, { added, removed }) => {
         expect(added.size).toBe(0);
         expect(Array.from(removed)).toEqual(['_:a', '_:b']);
       })

@@ -7,8 +7,9 @@ import assertCustomPropertyValue from '../immediate/assertCustomPropertyValue.ts
  */
 export default function assertCustomPropertiesValid(node: object, keys: Iterable<string>): void {
   for (const key of keys) {
-    const value = (node as Record<string, unknown>)[key];
+    // Removed properties could fall back to inherited members, e.g. "toString", check own property only.
+    const descriptor = Object.getOwnPropertyDescriptor(node, key);
 
-    typeof value === 'undefined' || assertCustomPropertyValue(key, value);
+    descriptor && assertCustomPropertyValue(key, descriptor.value);
   }
 }

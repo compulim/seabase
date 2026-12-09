@@ -50,6 +50,14 @@ type GraphEntry = {
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
 };
 
+/** Changes of a node to be asserted by post-upsert assertions. */
+type NodeChanges = {
+  readonly customKeys: ReadonlySet<string>;
+  readonly hasPart: ReadonlySet<NodeIdentifier> | undefined;
+  readonly identifier: ReadonlySet<NodeIdentifier> | undefined;
+  readonly isPartOf: ReadonlySet<NodeIdentifier> | undefined;
+};
+
 /** Data of a node modified by `upsert()` during the transaction, assertions are run on them. */
 type TouchedNode = {
   /** Keys of custom properties modified during the transaction, the set is live and owned by the node. */
@@ -60,13 +68,14 @@ type TouchedNode = {
   identifier: Set<NodeIdentifier> | undefined;
   /** Net values added to "isPartOf" during the transaction, `undefined` if none. */
   isPartOf: Set<NodeIdentifier> | undefined;
+  /** `true` if post-upsert assertions of the last `upsert()` failed, the next `upsert()` asserts all changes instead of its own. */
+  unresolved: boolean;
 };
 
 /** A part referenced before the referenced node exists, e.g. the referenced node will be inserted later in the same transaction. */
 type PendingLink = {
   readonly key: PartKey;
   readonly ownerAtId: NodeIdentifier;
-  readonly partId: NodeIdentifier;
 };
 
 type TransactionState = {
@@ -74,11 +83,11 @@ type TransactionState = {
   /** Commit functions of nodes modified during this transaction, they will be checkpointed on success or restored on failure. */
   readonly nodesToCommit: Set<NodeCommit>;
   /**
-   * Auto-inverse of these parts are linked when the transaction is committed, after the referenced nodes are asserted to exist.
+   * Auto-inverse of these parts are linked when the referenced node is inserted, keyed by "@id" of the referenced node.
    *
-   * Keyed by JSON of `[key, ownerAtId, partId]`, so the same part is linked once, even if it failed to link multiple times.
+   * Links of the same referenced node are keyed by JSON of `[key, ownerAtId]`, so a part failed to link multiple times is linked once.
    */
-  readonly pendingLinks: Map<string, PendingLink>;
+  readonly pendingLinks: Map<NodeIdentifier, Map<string, PendingLink>>;
   /** Nodes modified by `upsert()` during this transaction, assertions are re-run on them when the transaction is committed. */
   readonly touchedNodes: Map<NodeImpl, TouchedNode>;
 };
@@ -303,11 +312,22 @@ class Graph extends EventTarget {
       // New node must be checkpointed on success, otherwise, its initial values would be restored on next failure.
       nodesToCommit.add(result.commit);
       this.#state.set(node['@id'], { commit: result.commit, node });
+      this.#resolvePendingLinks(state, node['@id']);
     }
 
     const atId = node['@id'];
     const { changes } = result;
     const touchedNode = this.#touch(state, node, changes);
+    // Successful upsert() only asserts its own changes, otherwise, N upsert() would assert N(N+1)/2 changes.
+    // After a failed upsert(), the next upsert() asserts all changes, so it throws again until the error is fixed.
+    const changesToAssert: NodeChanges = touchedNode.unresolved
+      ? touchedNode
+      : {
+          customKeys: changes.customKeys,
+          hasPart: changes.hasPart.added,
+          identifier: changes.identifier.added,
+          isPartOf: changes.isPartOf.added
+        };
 
     // The affected node list includes itself (both @id and "identifier", including removed ones).
     this.#markAffected(state, node);
@@ -317,7 +337,7 @@ class Graph extends EventTarget {
       this.#releaseAlias(atId, alias);
     }
 
-    this.#claimAliases(atId, touchedNode.identifier);
+    this.#claimAliases(atId, changesToAssert.identifier);
 
     // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
     for (const partId of changes.hasPart.removed) {
@@ -337,7 +357,9 @@ class Graph extends EventTarget {
     }
 
     // Assertion error wins over updater error (if any), as it describes what needs to be fixed before committing.
-    this.#assertTouchedNode(node, touchedNode);
+    touchedNode.unresolved = true;
+    this.#assertTouchedNode(node, changesToAssert);
+    touchedNode.unresolved = false;
 
     if (updaterError) {
       throw updaterError.error;
@@ -345,7 +367,7 @@ class Graph extends EventTarget {
   }
 
   /** Post-upsert: throws if the node is invalid, or conflicts with other nodes of the graph. */
-  #assertTouchedNode(node: NodeImpl, touchedNode: TouchedNode): void {
+  #assertTouchedNode(node: NodeImpl, touchedNode: NodeChanges): void {
     const atId = node['@id'];
     const aliasMap = this.#identifierAliasMap;
     const nodes = this.#state;
@@ -373,7 +395,7 @@ class Graph extends EventTarget {
     touchedNode.identifier && assertAliasesUnique(atId, touchedNode.identifier, nodes, aliasMap);
   }
 
-  /** Post-edit: re-runs post-upsert assertions on nodes touched during the transaction, and links parts which failed to link. */
+  /** Post-edit: re-runs post-upsert assertions on nodes touched during the transaction. */
   #assertTransaction(state: TransactionState): void {
     for (const [node, touchedNode] of state.touchedNodes) {
       const atId = node['@id'];
@@ -388,21 +410,6 @@ class Graph extends EventTarget {
 
       // Immediate assertions are not re-run, every write is either validated when written, or by post-upsert assertions.
       this.#assertTouchedNode(node, touchedNode);
-    }
-
-    // Parts referencing non-existent nodes failed to link, the error was caught and the nodes are inserted afterward.
-    // All parts are asserted to exist above, link them now, unless the part was removed afterward.
-    for (const { key, ownerAtId, partId } of state.pendingLinks.values()) {
-      if (this.#state.get(ownerAtId)?.node[key]?.has(partId)) {
-        // Defensive: a missing node would be pushed to pending links again, throw instead of linking it.
-        if (!this.#state.has(partId)) {
-          throw new Error(
-            `Internal error: node "${partId}" referenced by "${key}" of node "${ownerAtId}" must exist when committing`
-          );
-        }
-
-        this.#linkPart(state, ownerAtId, key, partId);
-      }
     }
   }
 
@@ -432,13 +439,28 @@ class Graph extends EventTarget {
     const partEntry = this.#queryEntryByAtId(partId);
 
     if (!partEntry) {
-      // Non-existent node will be thrown by assertions, link it on commit if userland caught the error and inserted it.
-      const pendingLinkKey = JSON.stringify([key, ownerAtId, partId]);
+      // Non-existent node will be thrown by assertions, link it when inserted if userland caught the error.
+      const pendingLinks = state.pendingLinks.get(partId) ?? new Map<string, PendingLink>();
+      const pendingLinkKey = JSON.stringify([key, ownerAtId]);
 
-      state.pendingLinks.has(pendingLinkKey) || state.pendingLinks.set(pendingLinkKey, { key, ownerAtId, partId });
+      pendingLinks.size || state.pendingLinks.set(partId, pendingLinks);
+      pendingLinks.has(pendingLinkKey) || pendingLinks.set(pendingLinkKey, { key, ownerAtId });
     } else if (addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
       state.nodesToCommit.add(partEntry.commit);
       this.#markAffected(state, partEntry.node);
+    }
+  }
+
+  /** The node is inserted, links parts referencing it before it was inserted, unless the part was removed afterward. */
+  #resolvePendingLinks(state: TransactionState, atId: NodeIdentifier): void {
+    const pendingLinks = state.pendingLinks.get(atId);
+
+    if (pendingLinks) {
+      state.pendingLinks.delete(atId);
+
+      for (const { key, ownerAtId } of pendingLinks.values()) {
+        this.#state.get(ownerAtId)?.node[key]?.has(atId) && this.#linkPart(state, ownerAtId, key, atId);
+      }
     }
   }
 
@@ -449,6 +471,9 @@ class Graph extends EventTarget {
     if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
       state.nodesToCommit.add(partEntry.commit);
       this.#markAffected(state, partEntry.node);
+
+      // The reference no longer exists, assertions should not check it.
+      state.touchedNodes.get(partEntry.node)?.[INVERSE_PART_KEY[key]]?.delete(ownerAtId);
     }
   }
 
@@ -466,7 +491,13 @@ class Graph extends EventTarget {
     let touchedNode = state.touchedNodes.get(node);
 
     if (!touchedNode) {
-      touchedNode = { customKeys: changes.customKeys, hasPart: undefined, identifier: undefined, isPartOf: undefined };
+      touchedNode = {
+        customKeys: changes.customKeys,
+        hasPart: undefined,
+        identifier: undefined,
+        isPartOf: undefined,
+        unresolved: false
+      };
 
       state.touchedNodes.set(node, touchedNode);
     }

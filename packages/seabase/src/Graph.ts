@@ -73,8 +73,12 @@ type TransactionState = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
   /** Commit functions of nodes modified during this transaction, they will be checkpointed on success or restored on failure. */
   readonly nodesToCommit: Set<NodeCommit>;
-  /** Auto-inverse of these parts are linked when the transaction is committed, after the referenced nodes are asserted to exist. */
-  readonly pendingLinks: PendingLink[];
+  /**
+   * Auto-inverse of these parts are linked when the transaction is committed, after the referenced nodes are asserted to exist.
+   *
+   * Keyed by JSON of `[key, ownerAtId, partId]`, so the same part is linked once, even if it failed to link multiple times.
+   */
+  readonly pendingLinks: Map<string, PendingLink>;
   /** Nodes modified by `upsert()` during this transaction, assertions are re-run on them when the transaction is committed. */
   readonly touchedNodes: Map<NodeImpl, TouchedNode>;
 };
@@ -132,7 +136,7 @@ class Graph extends EventTarget {
         const state: TransactionState = {
           affectedNodeIdentifiers: new Set(),
           nodesToCommit: new Set(),
-          pendingLinks: [],
+          pendingLinks: new Map(),
           touchedNodes: new Map()
         };
 
@@ -388,8 +392,17 @@ class Graph extends EventTarget {
 
     // Parts referencing non-existent nodes failed to link, the error was caught and the nodes are inserted afterward.
     // All parts are asserted to exist above, link them now, unless the part was removed afterward.
-    for (const { key, ownerAtId, partId } of state.pendingLinks) {
-      this.#state.get(ownerAtId)?.node[key]?.has(partId) && this.#linkPart(state, ownerAtId, key, partId);
+    for (const { key, ownerAtId, partId } of state.pendingLinks.values()) {
+      if (this.#state.get(ownerAtId)?.node[key]?.has(partId)) {
+        // Defensive: a missing node would be pushed to pending links again, throw instead of linking it.
+        if (!this.#state.has(partId)) {
+          throw new Error(
+            `Internal error: node "${partId}" referenced by "${key}" of node "${ownerAtId}" must exist when committing`
+          );
+        }
+
+        this.#linkPart(state, ownerAtId, key, partId);
+      }
     }
   }
 
@@ -420,7 +433,9 @@ class Graph extends EventTarget {
 
     if (!partEntry) {
       // Non-existent node will be thrown by assertions, link it on commit if userland caught the error and inserted it.
-      state.pendingLinks.push({ key, ownerAtId, partId });
+      const pendingLinkKey = JSON.stringify([key, ownerAtId, partId]);
+
+      state.pendingLinks.has(pendingLinkKey) || state.pendingLinks.set(pendingLinkKey, { key, ownerAtId, partId });
     } else if (addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
       state.nodesToCommit.add(partEntry.commit);
       this.#markAffected(state, partEntry.node);

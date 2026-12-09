@@ -356,6 +356,129 @@ scenario(
 );
 
 scenario(
+  'referencing a node which is inserted and then deleted in the same transaction',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when('a child is inserted before its parent, then the parent is inserted and deleted', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            try {
+              transaction.upsert('_:m-3', () => ({
+                '@id': '_:m-3',
+                '@type': new Set(['Message']),
+                isPartOf: new Set(['_:c-3'])
+              }));
+            } catch {
+              // Intentionally ignored, the parent is inserted afterward.
+            }
+
+            transaction.upsert('_:c-3', () => ({ '@id': '_:c-3', '@type': new Set(['Conversation']) }));
+            transaction.delete('_:c-3');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty('message', 'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist')
+      )
+      .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined())
+      .and('should not insert the parent', ({ graph }) => expect(graph.queryByIdentifier('_:c-3')).toBeUndefined());
+  },
+  facility
+);
+
+scenario(
+  'referencing a non-existent node repeatedly before inserting it',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when('the same reference failed multiple times, then the parent is inserted', ({ controller }) => {
+        const upsertErrors: unknown[] = [];
+
+        const editError = captureError(() =>
+          controller.edit(transaction => {
+            for (let index = 0; index < 3; index++) {
+              try {
+                transaction.upsert('_:m-3', node =>
+                  node
+                    ? { ...node, isPartOf: new Set(['_:c-3']) }
+                    : { '@id': '_:m-3', '@type': new Set(['Message']), isPartOf: new Set(['_:c-3']) }
+                );
+              } catch (error) {
+                upsertErrors.push(error);
+              }
+
+              // Removes the part, so it is added again in next iteration.
+              index < 2 && transaction.upsert('_:m-3', node => ({ ...node!, isPartOf: undefined }));
+            }
+
+            transaction.upsert('_:c-3', () => ({ '@id': '_:c-3', '@type': new Set(['Conversation']) }));
+          })
+        );
+
+        return { editError, upsertErrors };
+      })
+
+      .then('every upsert() should throw', (_, { upsertErrors }) => expect(upsertErrors).toHaveLength(3))
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should link the child to the parent', ({ graph }) =>
+        expect(partsOf(graph, '_:m-3', 'isPartOf')).toEqual(['_:c-3'])
+      )
+      .and('should link the parent to the child', ({ graph }) =>
+        expect(partsOf(graph, '_:c-3', 'hasPart')).toEqual(['_:m-3'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'referencing non-existent nodes with identifiers containing separator-like characters',
+  bdd => {
+    bdd
+      .given('a graph', createGraph)
+
+      .when('2 different references would collide if concatenated, then their parents are inserted', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            try {
+              transaction.upsert('_:a', () => ({
+                '@id': '_:a',
+                '@type': new Set(['Message']),
+                isPartOf: new Set(['_:b _:c'])
+              }));
+            } catch {
+              // Intentionally ignored, the parent is inserted afterward.
+            }
+
+            try {
+              transaction.upsert('_:a _:b', () => ({
+                '@id': '_:a _:b',
+                '@type': new Set(['Message']),
+                isPartOf: new Set(['_:c'])
+              }));
+            } catch {
+              // Intentionally ignored, the parent is inserted afterward.
+            }
+
+            transaction.upsert('_:b _:c', () => ({ '@id': '_:b _:c', '@type': new Set(['Conversation']) }));
+            transaction.upsert('_:c', () => ({ '@id': '_:c', '@type': new Set(['Conversation']) }));
+          })
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should link the first parent', ({ graph }) => expect(partsOf(graph, '_:b _:c', 'hasPart')).toEqual(['_:a']))
+      .and('should link the second parent', ({ graph }) =>
+        expect(partsOf(graph, '_:c', 'hasPart')).toEqual(['_:a _:b'])
+      );
+  },
+  facility
+);
+
+scenario(
   'deleting a referenced node in the same transaction',
   bdd => {
     bdd

@@ -1,60 +1,58 @@
 import { createUndoableArray, type UndoableArray } from '@compulim/undoability';
 import assertCustomPropertyElement from './assertion/immediate/assertCustomPropertyElement.ts';
+import { forEachArrayElement, toIndex } from './forEachArrayElement.ts';
 
 type CustomPropertyValue = boolean | number | string;
 
 type CustomPropertyArray = {
   /** Internal undoable array, writes are not validated, use `[Symbol.checkpoint]()` or `[Symbol.restore]()` on it. */
   readonly array: UndoableArray<CustomPropertyValue>;
-  /** Exposed to userland, writes are validated immediately and atomically. */
+  /** Removes holes and `undefined` from the array, writes go through the internal undoable array. */
+  readonly compact: () => void;
+  /** Exposed to userland, element types are validated immediately and atomically, holes and `undefined` are allowed. */
   readonly exposed: CustomPropertyValue[];
 };
 
 type CustomPropertyArrayState = {
   readonly array: UndoableArray<CustomPropertyValue>;
   readonly key: string;
+  /** Set when a write may have added holes or `undefined`, only flagged arrays are scanned by `compact()`. */
+  mayHaveHoles: boolean;
   readonly onWrite: () => void;
 };
 
 type Mutator = (this: unknown, ...args: unknown[]) => unknown;
 
-const MAX_ARRAY_LENGTH = 4294967295;
-
 /** Reads the state of the exposed array, only available when read directly from the exposed array (not inherited). */
 const STATE = Symbol('state');
 
-/** Returns the array index of the key, or `-1` if the key is not an array index. */
-function toIndex(key: string | symbol): number {
-  if (typeof key !== 'string') {
-    return -1;
+/** Validates the element, `undefined` is allowed but flags the array, returns `true` if it may become a hole. */
+function checkElement(key: string, value: unknown): boolean {
+  if (typeof value === 'undefined') {
+    return true;
   }
 
-  const index = +key;
+  assertCustomPropertyElement(key, value);
 
-  // Canonical array index only, e.g. "01", "1e3", or "-0" are not array indices.
-  return index < MAX_ARRAY_LENGTH && String(index >>> 0) === key ? index : -1;
+  return false;
 }
 
-function assertNoHoleAt(key: string, index: number, length: number): void {
-  if (index > length) {
-    throw new TypeError(
-      `Value of "${key}" must not have holes, cannot write at index ${index} which is beyond length ${length}`
-    );
-  }
-}
+/** Copies elements into a new array, holes and `undefined` are skipped. */
+function toDenseValues(values: readonly (CustomPropertyValue | undefined)[]): CustomPropertyValue[] {
+  const denseValues: CustomPropertyValue[] = [];
 
-function assertLength(key: string, value: unknown, length: number): void {
-  // Invalid lengths are rejected by the array natively, e.g. RangeError on -1.
-  if (+(value as number) > length) {
-    throw new TypeError(`Value of "${key}" must not have holes, cannot grow the length from ${length} to ${value}`);
-  }
+  forEachArrayElement(values, value => {
+    typeof value === 'undefined' || denseValues.push(value);
+  });
+
+  return denseValues;
 }
 
 /**
  * Creates a mutator which validates the arguments, which will become new elements, before running the native method.
  *
  * Arguments between `start` (inclusive) and `end` (exclusive, capped by number of arguments if `Infinity`) are new
- * elements. Missing arguments are validated as `undefined`, e.g. `fill()` fills with `undefined`.
+ * elements. Missing arguments are treated as `undefined`, e.g. `fill()` fills with `undefined`, which flags the array.
  *
  * The native method runs on the internal undoable array, transient states (e.g. holes during `splice()`) are not
  * observable, and the method never throws halfway through, so the call is atomic.
@@ -69,12 +67,16 @@ function createMutator(native: Mutator, start: number, end: number): Mutator {
     }
 
     const { array, key, onWrite } = state;
+    let mayHaveHoles = false;
 
     onWrite();
 
     for (let index = start, { length } = args, stop = end === Infinity ? length : end; index < stop; index++) {
-      assertCustomPropertyElement(key, args[index]);
+      checkElement(key, args[index]) && (mayHaveHoles = true);
     }
+
+    // Set only after all arguments are validated, the call is rejected atomically.
+    mayHaveHoles && (state.mayHaveHoles = true);
 
     return Reflect.apply(native, array, args);
   };
@@ -111,25 +113,23 @@ const MUTATORS: ReadonlyMap<PropertyKey, Mutator> = new Map([
  *
  * Every write to the exposed array calls `onWrite()` first, which should throw if the array is not writable.
  *
- * The exposed array never holds invalid values or holes, writes are validated immediately, and rejected atomically:
+ * Element types are validated immediately, invalid writes are rejected atomically:
  *
  * - elements must be `boolean`, `number` (except `NaN`), or `string`
  * - mutating methods (e.g. `push()`, `splice()`) validate all new elements before modifying the array
- * - writing an element at index beyond `length` throws, writing at `length` appends
- * - shrinking `length` is supported, growing `length` throws, e.g. `array.length = 10` no longer pre-allocates
- * - deleting an element throws, use `splice()` instead
  *
- * Generic methods called with the exposed array as `this` (e.g. `Array.prototype.splice.call(array, 0, 1)`) are not
- * supported, they may delete elements or grow `length` in intermediate steps and throw halfway through. Call the
- * method on the exposed array instead, e.g. `array.splice(0, 1)`.
+ * Holes and `undefined` are allowed temporarily, e.g. `delete array[0]`, `array[10] = 'x'`, or `array.length = 10`.
+ * Writes which may add them flag the array, `compact()` removes them from flagged arrays and shifts the indices.
+ *
+ * Initial values are copied without holes and `undefined`.
  */
 function createCustomPropertyArray(
   key: string,
-  values: readonly CustomPropertyValue[],
+  values: readonly (CustomPropertyValue | undefined)[],
   onWrite: () => void
 ): CustomPropertyArray {
-  const array = createUndoableArray<CustomPropertyValue>(values);
-  const state: CustomPropertyArrayState = { array, key, onWrite };
+  const array = createUndoableArray<CustomPropertyValue>(toDenseValues(values));
+  const state: CustomPropertyArrayState = { array, key, mayHaveHoles: false, onWrite };
 
   // 2 layers of traps: this proxy validates, the undoable array saves changes, then they are applied to the array.
   const exposed: CustomPropertyValue[] = new Proxy(array, {
@@ -137,7 +137,8 @@ function createCustomPropertyArray(
       onWrite();
 
       if (property === 'length') {
-        'value' in descriptor && assertLength(key, descriptor.value, target.length);
+        // Invalid lengths are rejected by the array natively, e.g. RangeError on -1.
+        'value' in descriptor && +descriptor.value > target.length && (state.mayHaveHoles = true);
       } else {
         const index = toIndex(property);
 
@@ -146,10 +147,12 @@ function createCustomPropertyArray(
             throw new TypeError(`Element of "${key}" must be a data property`);
           }
 
-          assertNoHoleAt(key, index, target.length);
+          const { length } = target;
 
           // Defining a new element without value is the same as setting it to `undefined`.
-          ('value' in descriptor || index === target.length) && assertCustomPropertyElement(key, descriptor.value);
+          const mayAddUndefined = ('value' in descriptor || index >= length) && checkElement(key, descriptor.value);
+
+          (mayAddUndefined || index > length) && (state.mayHaveHoles = true);
         }
       }
 
@@ -161,9 +164,7 @@ function createCustomPropertyArray(
 
       const index = toIndex(property);
 
-      if (index !== -1 && index < target.length) {
-        throw new TypeError(`Value of "${key}" must not have holes, cannot delete element at index ${index}`);
-      }
+      index !== -1 && index < target.length && (state.mayHaveHoles = true);
 
       return Reflect.deleteProperty(target, property);
     },
@@ -186,14 +187,12 @@ function createCustomPropertyArray(
       onWrite();
 
       if (property === 'length') {
-        assertLength(key, value, target.length);
+        // Invalid lengths are rejected by the array natively, e.g. RangeError on -1.
+        +value > target.length && (state.mayHaveHoles = true);
       } else {
         const index = toIndex(property);
 
-        if (index !== -1) {
-          assertNoHoleAt(key, index, target.length);
-          assertCustomPropertyElement(key, value);
-        }
+        index !== -1 && (checkElement(key, value) || index > target.length) && (state.mayHaveHoles = true);
       }
 
       // Other properties are rejected by the undoable array.
@@ -204,7 +203,27 @@ function createCustomPropertyArray(
     }
   });
 
-  return { array, exposed };
+  const compact = (): void => {
+    if (!state.mayHaveHoles) {
+      return;
+    }
+
+    state.mayHaveHoles = false;
+
+    let nextIndex = 0;
+
+    // Elements are moved forward in-place, never beyond the current index, writes are journaled by the undoable array.
+    forEachArrayElement(array, (value, index) => {
+      if (typeof value !== 'undefined') {
+        index === nextIndex || (array[nextIndex] = value);
+        nextIndex++;
+      }
+    });
+
+    nextIndex === array.length || (array.length = nextIndex);
+  };
+
+  return { array, compact, exposed };
 }
 
 export { createCustomPropertyArray, type CustomPropertyArray, type CustomPropertyValue };

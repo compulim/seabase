@@ -15,13 +15,17 @@ import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
  *
  * Other properties are custom properties, their values must be array of `boolean`, `number`, or `string`.
  *
- * Custom property arrays are validated on every write, invalid writes throw immediately and leave the array unchanged:
+ * Elements of custom property arrays are validated on every write, invalid writes throw immediately and leave the array
+ * unchanged, elements must be `boolean`, `number` (except `NaN`), or `string`.
  *
- * - elements must be `boolean`, `number` (except `NaN`), or `string`, holes are not allowed
- * - growing `length` no longer works (e.g. `array.length = 10` throws), shrinking `length` is supported
- * - writing an element beyond `length` or deleting an element throws, use `push()` or `splice()` instead
- * - call mutating methods on the array itself (e.g. `array.splice(0, 1)`), generic calls such as
- *   `Array.prototype.splice.call(array, 0, 1)` may throw halfway through
+ * Holes and `undefined` are allowed inside the updater, they are removed when the update finishes:
+ *
+ * - e.g. `delete array[1]`, `array[10] = 'x'`, `array.length = 10`, or `array.push(undefined)`
+ * - inside the updater, holes read as `undefined`, e.g. via `array[1]`, `[...array]`, or `for...of`
+ * - after the update, remaining elements are moved forward, indices may shift, e.g. `['a', , 'c']` becomes `['a', 'c']`
+ * - arrays which become empty are removed, the property becomes absent
+ * - same applies to arrays assigned to the node or returned by the updater, e.g. `node.name = ['a', undefined]`
+ * - arrays detached from the node (e.g. replaced by another array) are not modified
  *
  * Optional properties are absent (`undefined`) when they are empty, userland should create them lazily:
  *

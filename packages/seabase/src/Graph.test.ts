@@ -1156,7 +1156,7 @@ scenario(
       .then('upsert() should throw', (_, { upsertError }) =>
         expect(upsertError).toHaveProperty(
           'message',
-          'Value of "nickname" must be an array of boolean, number, or string, without holes'
+          'Value of "nickname" must be an array of boolean, number, or string'
         )
       )
       .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
@@ -1300,6 +1300,86 @@ scenario(
       .and('should not insert the node', ({ graph }) => expect(graph.queryByIdentifier('_:other')).toBeUndefined())
       .and('should not claim its identifier', ({ graph }) =>
         expect(graph.queryByIdentifier('urn:com-example:other')).toBeUndefined()
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.upsert() with custom array having holes',
+  bdd => {
+    bdd
+      .given('a graph with a person', createGraphWithPerson)
+
+      .when.oneOf<{ editError: unknown; inUpdater?: unknown[] | undefined }>([
+        [
+          'holes are added in-place',
+          ({ controller }) => {
+            let inUpdater: unknown[] | undefined;
+
+            const result = upsertAndCatch(controller, node => {
+              const name = node['name'] as string[];
+
+              name[2] = 'Johnny';
+              name.push(undefined as unknown as string, 'JD');
+              inUpdater = [...name];
+
+              return node;
+            });
+
+            return { ...result, inUpdater };
+          }
+        ],
+        [
+          'the returned node has holes',
+          ({ controller }) =>
+            upsertAndCatch(controller, node => ({
+              ...node,
+              // eslint-disable-next-line no-sparse-arrays
+              name: ['John Doe', , 'Johnny', undefined, 'JD'] as string[]
+            }))
+        ],
+        [
+          'the returned node has holes added in-place',
+          ({ controller }) =>
+            upsertAndCatch(controller, node => {
+              const name = node['name'] as string[];
+
+              name[2] = 'Johnny';
+              name.push(undefined as unknown as string, 'JD');
+
+              return { ...node };
+            })
+        ]
+      ])
+
+      .then('should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should read holes as undefined in the updater', (_, { inUpdater }) => {
+        // Only in-place updater reads the array.
+        typeof inUpdater === 'undefined' ||
+          expect(inUpdater).toEqual(['John Doe', undefined, 'Johnny', undefined, 'JD']);
+      })
+      .and('should remove holes and undefined after upsert', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe', 'Johnny', 'JD'])
+      )
+
+      .when('the transaction fails after adding holes', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:person', node => {
+              delete (node!['name'] as string[])[0];
+
+              return node!;
+            });
+
+            throw new Error('Artificial');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial'))
+      .and('should restore the custom property', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe', 'Johnny', 'JD'])
       );
   },
   facility

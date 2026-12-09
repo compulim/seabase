@@ -133,13 +133,6 @@ scenario(
         ],
         ['push() with NaN', ({ exposed }) => ({ error: captureError(() => exposed.push(NaN)), errorType: TypeError })],
         [
-          'push() with undefined',
-          ({ exposed }) => ({
-            error: captureError(() => exposed.push(undefined as unknown as string)),
-            errorType: TypeError
-          })
-        ],
-        [
           'unshift() with null',
           ({ exposed }) => ({
             error: captureError(() => exposed.unshift('z', null as unknown as string)),
@@ -156,13 +149,6 @@ scenario(
         [
           'fill() with an object',
           ({ exposed }) => ({ error: captureError(() => exposed.fill({} as string)), errorType: TypeError })
-        ],
-        [
-          'fill() without value',
-          ({ exposed }) => ({
-            error: captureError(() => (exposed as unknown as { fill: () => void }).fill()),
-            errorType: TypeError
-          })
         ],
         [
           'sort() with a throwing comparator',
@@ -187,14 +173,6 @@ scenario(
           })
         ],
         [
-          'setting an element beyond length',
-          ({ exposed }) => ({ error: captureError(() => (exposed[4] = 'e')), errorType: TypeError })
-        ],
-        [
-          'setting "length" to grow',
-          ({ exposed }) => ({ error: captureError(() => (exposed.length = 10)), errorType: TypeError })
-        ],
-        [
           'setting "length" to -1',
           ({ exposed }) => ({ error: captureError(() => (exposed.length = -1)), errorType: RangeError })
         ],
@@ -206,14 +184,6 @@ scenario(
           })
         ],
         [
-          'deleting the first element',
-          ({ exposed }) => ({ error: captureError(() => delete exposed[0]), errorType: TypeError })
-        ],
-        [
-          'deleting the last element',
-          ({ exposed }) => ({ error: captureError(() => delete exposed[2]), errorType: TypeError })
-        ],
-        [
           'defining an element with an object',
           ({ exposed }) => ({
             error: captureError(() => Object.defineProperty(exposed, 0, { value: {} })),
@@ -221,30 +191,9 @@ scenario(
           })
         ],
         [
-          'defining an element at length without value',
-          ({ exposed }) => ({
-            error: captureError(() => Object.defineProperty(exposed, 3, { writable: true })),
-            errorType: TypeError
-          })
-        ],
-        [
-          'defining an element beyond length',
-          ({ exposed }) => ({
-            error: captureError(() => Object.defineProperty(exposed, 4, { value: 'e' })),
-            errorType: TypeError
-          })
-        ],
-        [
           'defining an element as accessor',
           ({ exposed }) => ({
             error: captureError(() => Object.defineProperty(exposed, 0, { get: () => 'x' })),
-            errorType: TypeError
-          })
-        ],
-        [
-          'defining "length" to grow',
-          ({ exposed }) => ({
-            error: captureError(() => Object.defineProperty(exposed, 'length', { value: 10 })),
             errorType: TypeError
           })
         ],
@@ -274,9 +223,11 @@ scenario(
 
       .when.oneOf([
         ['push() with an object', ({ exposed }) => captureError(() => exposed.push({} as string))],
-        ['setting an element beyond length', ({ exposed }) => captureError(() => (exposed[4] = 'e'))],
-        ['setting "length" to grow', ({ exposed }) => captureError(() => (exposed.length = 10))],
-        ['deleting an element', ({ exposed }) => captureError(() => delete exposed[0])]
+        ['setting an element with an object', ({ exposed }) => captureError(() => (exposed[0] = {} as string))],
+        [
+          'defining an element with an object',
+          ({ exposed }) => captureError(() => Object.defineProperty(exposed, 0, { value: {} }))
+        ]
       ])
 
       .then('should mention the key', (_, error) =>
@@ -442,25 +393,25 @@ scenario(
     bdd
       .given('an array of "a", "b", "c"', () => createSubject())
 
-      .when.oneOf<unknown>([
-        [
-          'Array.prototype.push.call() with valid values',
-          ({ exposed }) => Array.prototype.push.call(exposed, 'd', 'e')
-        ],
-        ['Array.prototype.fill.call() with valid value', ({ exposed }) => Array.prototype.fill.call(exposed, 'x', 1)]
-      ])
-
-      .then('should modify the array via traps', ({ exposed }, result) =>
-        expectSameAsArray(exposed, result === exposed ? ['a', 'x', 'x'] : ['a', 'b', 'c', 'd', 'e'])
+      .when.oneOf(
+        (
+          [
+            ['Array.prototype.push.call() with valid values', array => Array.prototype.push.call(array, 'd', 'e')],
+            ['Array.prototype.fill.call() with valid value', array => Array.prototype.fill.call(array, 'x', 1)],
+            // Natively, splice() moves elements and deletes the trailing ones before shrinking "length".
+            ['Array.prototype.splice.call() deletes an element', array => Array.prototype.splice.call(array, 0, 1)]
+          ] satisfies [string, Operation][]
+        ).map(([name, operation]) => [
+          name,
+          ({ exposed }) => ({ expected: runNatively(operation), result: operation(exposed) })
+        ])
       )
 
-      // Natively, splice() moves elements and deletes the trailing ones before shrinking "length".
-      .when('Array.prototype.splice.call() deletes an element', ({ exposed }) =>
-        captureError(() => Array.prototype.splice.call(exposed, 0, 1))
+      .then('should return the same result as a plain array', ({ exposed }, { expected, result }) =>
+        expect(result === exposed ? expected.array : result).toEqual(expected.result)
       )
-
-      .then('should throw as it creates holes in intermediate steps', (_, error) =>
-        expect(error).toBeInstanceOf(TypeError)
+      .and('should modify the array via traps', ({ exposed }, { expected }) =>
+        expectSameAsArray(exposed, expected.array)
       );
   },
   facility
@@ -493,6 +444,233 @@ scenario(
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should restore to the checkpoint', ({ exposed }) => expectSameAsArray(exposed, ['a', 'b', 'c', 'd']));
+  },
+  facility
+);
+
+/** Removes holes and `undefined` from a plain array, same as `compact()`. */
+function toDense(values: readonly unknown[]): unknown[] {
+  return values.filter(value => typeof value !== 'undefined');
+}
+
+const HOLEY_OPERATIONS: readonly (readonly [string, Operation])[] = Object.freeze([
+  ['push(undefined)', array => array.push(undefined as unknown as string)],
+  ['push("d", undefined, "e")', array => array.push('d', undefined as unknown as string, 'e')],
+  ['unshift(undefined, "z")', array => array.unshift(undefined as unknown as string, 'z')],
+  ['splice(1, 1, undefined)', array => array.splice(1, 1, undefined as unknown as string)],
+  ['fill()', array => (array as unknown as { fill: () => unknown }).fill()],
+  ['fill(undefined, 1, 2)', array => array.fill(undefined as unknown as string, 1, 2)],
+  ['setting an element to undefined', array => (array[1] = undefined as unknown as string)],
+  ['setting an element at length to undefined', array => (array[3] = undefined as unknown as string)],
+  ['setting an element beyond length', array => (array[5] = 'f')],
+  ['setting "length" to grow', array => (array.length = 10)],
+  ['deleting the first element', array => delete array[0]],
+  ['deleting the last element', array => delete array[2]],
+  ['defining an element to undefined', array => Object.defineProperty(array, 1, { value: undefined })],
+  ['defining an element at length without value', array => Object.defineProperty(array, 3, { writable: true })],
+  ['defining an element beyond length', array => Object.defineProperty(array, 5, { value: 'f' })],
+  ['defining "length" to grow', array => Object.defineProperty(array, 'length', { value: 10 })],
+  ['Array.prototype.splice.call() inserting', array => Array.prototype.splice.call(array, 1, 0, 'x', 'y')]
+]);
+
+scenario(
+  'createCustomPropertyArray() with operations which may add holes or undefined',
+  bdd => {
+    bdd
+      .given('an array of "a", "b", "c"', () => createSubject())
+
+      .when.oneOf(
+        HOLEY_OPERATIONS.map(([name, operation]) => [
+          name,
+          ({ exposed }) => ({ expected: runNatively(operation), result: operation(exposed) })
+        ])
+      )
+
+      .then('should return the same result as a plain array', ({ exposed }, { expected, result }) =>
+        expect(result === exposed ? expected.array : result).toEqual(expected.result)
+      )
+      .and('should modify the same as a plain array, including holes', ({ exposed }, { expected }) =>
+        expectSameAsArray(exposed, expected.array)
+      )
+
+      .when('compact() is called', ({ compact, exposed, writeCount }, { expected }) => {
+        compact();
+
+        return { exposed, expected, writeCount };
+      })
+
+      .then('should remove holes and undefined', (_, { exposed, expected }) =>
+        expectSameAsArray(exposed, toDense(expected.array))
+      )
+      .and('should not call onWrite()', (subject, { writeCount }) => expect(subject.writeCount).toBe(writeCount))
+
+      .when('the internal array is restored', ({ array, exposed }) => {
+        array[UndoableSymbol.restore]();
+
+        return exposed;
+      })
+
+      .then('should undo the operation and the compaction', (_, exposed) => expectSameAsArray(exposed, INITIAL_VALUES));
+  },
+  facility
+);
+
+scenario(
+  'createCustomPropertyArray() compact() without holes',
+  bdd => {
+    bdd
+      .given('an array of "a", "b", "c" checkpointed', () => {
+        const subject = createSubject();
+
+        subject.array[UndoableSymbol.checkpoint]();
+
+        return subject;
+      })
+
+      .when.oneOf(
+        VALID_OPERATIONS.map(([name, operation]) => [
+          name,
+          ({ array, compact, exposed }) => {
+            operation(exposed);
+            array[UndoableSymbol.checkpoint]();
+
+            compact();
+
+            return array[UndoableSymbol.restore]();
+          }
+        ])
+      )
+
+      .then('should not modify the array', (_, restored) => expect(restored).toBe(false));
+  },
+  facility
+);
+
+scenario(
+  'createCustomPropertyArray() compact() after holes are filled',
+  bdd => {
+    bdd
+      .given('an array of "a", "b", "c"', () => createSubject())
+
+      .when('an element is deleted and written back', ({ compact, exposed }) => {
+        delete exposed[1];
+        exposed[1] = 'x';
+
+        compact();
+
+        return exposed;
+      })
+
+      .then('should keep the elements', (_, exposed) => expectSameAsArray(exposed, ['a', 'x', 'c']))
+
+      .when('compact() is called again after holes are added', ({ compact, exposed }) => {
+        delete exposed[0];
+        compact();
+
+        delete exposed[0];
+        compact();
+
+        return exposed;
+      })
+
+      .then('should compact every time', (_, exposed) => expectSameAsArray(exposed, ['c']));
+  },
+  facility
+);
+
+scenario(
+  'createCustomPropertyArray() with sparse arrays',
+  bdd => {
+    bdd
+      .given('an array of "a", "b", "c"', () => createSubject())
+
+      .when.oneOf<readonly unknown[]>([
+        [
+          '"length" is set to a huge number',
+          ({ exposed }) => {
+            exposed.length = 4_000_000_000;
+
+            return ['a', 'b', 'c'];
+          }
+        ],
+        [
+          'an element is set at a huge index',
+          ({ exposed }) => {
+            exposed[4_000_000_000] = 'x';
+
+            return ['a', 'b', 'c', 'x'];
+          }
+        ],
+        [
+          'elements are set with many holes in between',
+          ({ exposed }) => {
+            // The `for` loop visits "x" before switching to Object.keys(), "y" and "z" are visited after switching.
+            exposed[1_000] = 'x';
+            exposed[3_000] = 'y';
+            exposed[5_000] = 'z';
+
+            return ['a', 'b', 'c', 'x', 'y', 'z'];
+          }
+        ],
+        [
+          'holes and undefined are mixed in a large array',
+          ({ exposed }) => {
+            exposed.length = 10_000;
+
+            for (let index = 3; index < 10_000; index += 2) {
+              exposed[index] = index % 4 === 1 ? (undefined as unknown as string) : index;
+            }
+
+            return ['a', 'b', 'c', ...Array.from({ length: 2_500 }, (_, index) => 3 + index * 4)];
+          }
+        ]
+      ])
+
+      .then('should compact quickly', ({ compact, exposed }, expected) => {
+        const now = Date.now();
+
+        compact();
+
+        expect(Date.now() - now).toBeLessThan(1_000);
+        expectSameAsArray(exposed, expected);
+      })
+      .and('should restore', ({ array, exposed }) => {
+        array[UndoableSymbol.restore]();
+
+        expectSameAsArray(exposed, INITIAL_VALUES);
+      });
+  },
+  facility
+);
+
+scenario(
+  'createCustomPropertyArray() with initial values having holes or undefined',
+  bdd => {
+    bdd
+      .given('initial values', () => {})
+
+      .when.oneOf<{ expected: readonly unknown[]; values: readonly CustomPropertyValue[] }>([
+        [
+          'having holes and undefined',
+          // eslint-disable-next-line no-sparse-arrays
+          () => ({ expected: ['a', 'b'], values: ['a', , undefined, 'b'] as unknown as CustomPropertyValue[] })
+        ],
+        [
+          'having a huge length',
+          () => {
+            const values: CustomPropertyValue[] = ['a'];
+
+            values[4_000_000_000] = 'b';
+
+            return { expected: ['a', 'b'], values };
+          }
+        ],
+        ['having only undefined', () => ({ expected: [], values: [undefined] as unknown as CustomPropertyValue[] })]
+      ])
+
+      .then('should copy without holes and undefined', (_, { expected, values }) =>
+        expectSameAsArray(createSubject(values).exposed, expected)
+      );
   },
   facility
 );

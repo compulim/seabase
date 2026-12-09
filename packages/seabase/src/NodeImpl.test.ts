@@ -124,24 +124,160 @@ scenario(
         update(node, () => {
           node['@type'] = new Set(['Person']);
           node['name'] = ['John Doe'];
-        });
+        }).commit('checkpoint');
 
         return node;
       })
 
-      .when('an element is written beyond length', node =>
-        captureError(() => update(node, () => ((node['name'] as string[])[2] = 'Mary')))
+      .when('holes and undefined are added', node => {
+        let valuesInUpdater: unknown[] | undefined;
+
+        const { commit } = update(node, () => {
+          const name = node['name'] as string[];
+
+          name[3] = 'Mary';
+          name.push(undefined as unknown as string, 'Alice');
+
+          valuesInUpdater = [...name];
+        });
+
+        return { commit, valuesInUpdater };
+      })
+
+      .then('should read holes as undefined in the updater', (_, { valuesInUpdater }) =>
+        expect(valuesInUpdater).toEqual(['John Doe', undefined, undefined, 'Mary', undefined, 'Alice'])
+      )
+      .and('should remove holes and undefined after update', node =>
+        expect(node['name']).toEqual(['John Doe', 'Mary', 'Alice'])
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
-      .and('should not change the custom property', node => expect(node['name']).toEqual(['John Doe']))
+      .when('restored', (node, { commit }) => {
+        commit('restore');
+
+        return node;
+      })
+
+      .then('should restore the custom property', node => expect(node['name']).toEqual(['John Doe']))
+
+      .when('the updater throws after adding holes', node =>
+        captureError(() =>
+          update(node, () => {
+            delete (node['name'] as string[])[0];
+            (node['name'] as string[]).push('Mary');
+
+            throw new Error('Artificial');
+          })
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial'))
+      .and('should remove holes after update', node => expect(node['name']).toEqual(['Mary']))
 
       .when('an invalid element is pushed', node =>
         captureError(() => update(node, () => (node['name'] as unknown[]).push({})))
       )
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
-      .and('should not change the custom property', node => expect(node['name']).toEqual(['John Doe']));
+      .and('should not change the custom property', node => expect(node['name']).toEqual(['Mary']));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl with custom array having only holes or undefined',
+  bdd => {
+    bdd
+      .given('a node with a custom property', () => {
+        const node = new NodeImpl('_:a');
+
+        update(node, () => {
+          node['@type'] = new Set(['Person']);
+          node['name'] = ['John Doe'];
+        });
+
+        return node;
+      })
+
+      .when.oneOf([
+        ['the only element is deleted', node => update(node, () => delete (node['name'] as string[])[0])],
+        [
+          'the only element is set to undefined',
+          node => update(node, () => ((node['name'] as string[])[0] = undefined as unknown as string))
+        ],
+        [
+          'assigned with an array of holes and undefined',
+          // eslint-disable-next-line no-sparse-arrays
+          node => update(node, () => (node['name'] = [, undefined] as unknown as string[]))
+        ]
+      ])
+
+      .then('should remove the custom property', node => {
+        expect(node['name']).toBeUndefined();
+        expect('name' in node).toBe(false);
+      });
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl assigned with custom array having holes',
+  bdd => {
+    bdd
+      .given('a node', () => new NodeImpl('_:a'))
+
+      .when('a plain array with holes and undefined is assigned', node => {
+        // eslint-disable-next-line no-sparse-arrays
+        const values = ['a', , undefined, 'b'] as unknown as string[];
+
+        update(node, () => {
+          node['@type'] = new Set(['Person']);
+          node['name'] = values;
+        });
+
+        return values;
+      })
+
+      .then('should copy without holes and undefined', node => expect(node['name']).toEqual(['a', 'b']))
+      // eslint-disable-next-line no-sparse-arrays
+      .and('should not modify the assigned array', (_, values) => expect(values).toEqual(['a', , undefined, 'b']));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl with detached custom array having holes',
+  bdd => {
+    bdd
+      .given('a node with a custom property', () => {
+        const node = new NodeImpl('_:a');
+
+        update(node, () => {
+          node['@type'] = new Set(['Person']);
+          node['name'] = ['John', 'Doe'];
+        });
+
+        return node;
+      })
+
+      .when('a hole is added and the array is replaced', node => {
+        let detached: string[] | undefined;
+
+        update(node, () => {
+          detached = node['name'] as string[];
+
+          delete detached[0];
+          node['name'] = ['Mary'];
+        });
+
+        return detached!;
+      })
+
+      .then('should not compact the detached array', (_, detached) => {
+        expect(detached).toHaveLength(2);
+        expect(0 in detached).toBe(false);
+        expect(detached[1]).toBe('Doe');
+      })
+      .and('should attach the new array', node => expect(node['name']).toEqual(['Mary']));
   },
   facility
 );

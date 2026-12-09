@@ -538,7 +538,7 @@ class NodeImpl implements Node {
       for (const [key, value] of customEntries) {
         typeof value === 'undefined' ||
           value === this.#customProperties?.get(key)?.exposed ||
-          this.#writeCustomProperty(key, value as readonly CustomPropertyValue[]);
+          this.#writeCustomProperty(key, value as readonly (CustomPropertyValue | undefined)[]);
       }
     }
   }
@@ -622,7 +622,7 @@ class NodeImpl implements Node {
     this.#replaceSet(partSet, key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF, value);
   }
 
-  #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomPropertyArray {
+  #createCustomProperty(key: string, values: readonly (CustomPropertyValue | undefined)[]): CustomPropertyArray {
     const customPropertyArray = createCustomPropertyArray(key, values, () => {
       this.#assertUpdating();
 
@@ -649,8 +649,12 @@ class NodeImpl implements Node {
     this.#writeCustomProperty(key, value);
   }
 
-  /** Attaches a new array of the values to a custom property, or removes it if `undefined`, values must be validated. */
-  #writeCustomProperty(key: string, value: readonly CustomPropertyValue[] | undefined): void {
+  /**
+   * Attaches a new array of the values to a custom property, or removes it if `undefined`, values must be validated.
+   *
+   * Holes and `undefined` are not copied.
+   */
+  #writeCustomProperty(key: string, value: readonly (CustomPropertyValue | undefined)[] | undefined): void {
     if (typeof value === 'undefined') {
       // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
       this.#customProperties?.delete(key) && (this.#modifiedCustomKeys ??= new Set()).add(key);
@@ -698,7 +702,7 @@ class NodeImpl implements Node {
         isPartOf: stopJournalingIsPartOf()
       };
 
-      this.#housekeepEmptyCustomProperties();
+      this.#housekeepCustomProperties();
       this.#updatePresence();
     }
 
@@ -708,14 +712,24 @@ class NodeImpl implements Node {
     };
   }
 
-  /** Removes empty custom properties and sets after `update()`, so they become absent. */
-  #housekeepEmptyCustomProperties(): void {
+  /**
+   * Removes holes and `undefined` from modified custom properties after `update()`, then removes empty ones, so they
+   * become absent.
+   *
+   * Only arrays attached to the node are compacted, detached arrays are left as-is.
+   */
+  #housekeepCustomProperties(): void {
     const customProperties = this.#customProperties;
     const modifiedCustomKeys = this.#modifiedCustomKeys;
 
     if (customProperties && modifiedCustomKeys?.size) {
       for (const key of modifiedCustomKeys) {
-        customProperties.get(key)?.array.length === 0 && customProperties.delete(key);
+        const customProperty = customProperties.get(key);
+
+        if (customProperty) {
+          customProperty.compact();
+          customProperty.array.length === 0 && customProperties.delete(key);
+        }
       }
     }
   }

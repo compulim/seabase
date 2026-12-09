@@ -205,6 +205,8 @@ class Graph extends EventTarget {
     let node: NodeImpl;
     let result: NodeUpdateResult;
     // Errors thrown by the updater are rethrown after applying changes made before the error.
+    // Changes made before the error will be committed, so they are still checked. If a check fails, the node is reverted
+    // and the check error wins over the updater error, as it describes why the changes were not applied.
     let updaterError: { error: unknown } | undefined;
 
     if (entry) {
@@ -269,6 +271,7 @@ class Graph extends EventTarget {
       // Conflicts with other nodes are only known after the update, revert the update to keep the graph consistent.
       entry && revertUpdate(node);
 
+      // Check error wins over updater error (if any).
       throw error;
     }
 

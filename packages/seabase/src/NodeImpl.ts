@@ -643,7 +643,7 @@ class NodeImpl extends ProxyBase implements Node {
       };
 
       this.#housekeepEmptyCustomProperties();
-    this.#updatePresence();
+      this.#updatePresence();
     }
 
     return {

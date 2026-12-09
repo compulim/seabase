@@ -77,9 +77,9 @@ const NO_SET_CHANGES: JournaledSetChanges<never> = Object.freeze({ added: EMPTY_
  * e.g. switching values between 2 properties.
  */
 class SetProperty<T> {
-  constructor(values: Iterable<T> | undefined, assertValue: (value: unknown) => void) {
+  constructor(assertValue: (value: unknown) => void) {
     this.#assertValue = assertValue;
-    this.current = this.#checkpointed = createSet<T>(values, assertValue);
+    this.current = this.#checkpointed = createSet<T>(undefined, assertValue);
   }
 
   /** The set attached to the node. */
@@ -278,12 +278,12 @@ class NodeImpl implements Node {
   [key: string]: unknown;
 
   #atId: NodeIdentifier;
-  #atType = new SetProperty<string>(undefined, assertTypeElement);
+  #atType = new SetProperty<string>(assertTypeElement);
   /** Lazily created, as most nodes may not have custom properties. */
   #customProperties: UndoableMap<string, CustomProperty> | undefined;
-  #hasPart = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifierElement);
-  #identifier = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifierElement);
-  #isPartOf = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifierElement);
+  #hasPart = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
+  #identifier = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
+  #isPartOf = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
   /** Bits of optional sets which are present, a set could be present and empty during `update()`. */
   #presence = 0;
   #temporal: string | undefined;

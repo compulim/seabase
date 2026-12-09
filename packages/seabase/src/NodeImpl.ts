@@ -612,10 +612,10 @@ class NodeImpl extends ProxyBase implements Node {
     }
 
     // Sets are writable by userland only while they are being recorded.
-    const atTypeStopJournaling = this.#atType.journal();
-    const hasPartStopJournaling = this.#hasPart.journal();
-    const identifierStopJournaling = this.#identifier.journal();
-    const isPartOfStopJournaling = this.#isPartOf.journal();
+    const stopJournalingAtType = this.#atType.journal();
+    const stopJournalingHasPart = this.#hasPart.journal();
+    const stopJournalingIdentifier = this.#identifier.journal();
+    const stopJournalingIsPartOf = this.#isPartOf.journal();
 
     let changes: NodeUpdateResult['changes'];
 
@@ -633,13 +633,13 @@ class NodeImpl extends ProxyBase implements Node {
 
       this.#isUpdating = false;
 
-      atTypeStopJournaling();
+      stopJournalingAtType();
 
       changes = {
         customKeys: this.#modifiedCustomKeys ?? EMPTY_CUSTOM_KEYS,
-        hasPart: hasPartStopJournaling(),
-        identifier: identifierStopJournaling(),
-        isPartOf: isPartOfStopJournaling()
+        hasPart: stopJournalingHasPart(),
+        identifier: stopJournalingIdentifier(),
+        isPartOf: stopJournalingIsPartOf()
       };
 
       this.#normalize();

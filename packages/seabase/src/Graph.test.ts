@@ -1025,12 +1025,15 @@ scenario(
 
           const editError = captureError(() =>
             controller.edit(transaction => {
+              transaction.upsert('_:other', () => ({ '@id': '_:other', '@type': new Set(['Person']) }));
+
               try {
-                transaction.upsert('_:other', () => ({
-                  '@id': '_:other',
-                  '@type': new Set(['Person']),
-                  identifier: new Set(['urn:com-example:person-1'])
-                }));
+                transaction.upsert('_:other', node => {
+                  node!.identifier ??= new Set();
+                  node!.identifier.add('urn:com-example:person-1');
+
+                  return node!;
+                });
               } catch (error) {
                 upsertError = error;
               }

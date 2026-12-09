@@ -2,6 +2,7 @@ import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
+import { type Node } from './Node.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -48,6 +49,14 @@ function createGraphWithConversation(): Precondition {
   });
 
   return precondition;
+}
+
+/** Adds a part to the node in-place, failed post-upsert assertions do not revert in-place changes. */
+function addPartInPlace<T extends Node>(node: T, key: 'hasPart' | 'isPartOf', partId: NodeIdentifier): T {
+  node[key] ??= new Set();
+  node[key].add(partId);
+
+  return node;
 }
 
 function captureError(fn: () => void): unknown {
@@ -263,22 +272,20 @@ scenario(
 );
 
 scenario(
-  'inserting a child before its parent in the same transaction',
+  'referencing a parent before it is inserted in the same transaction',
   bdd => {
     bdd
       .given('a graph with a conversation', createGraphWithConversation)
 
-      .when('a child is inserted before its parent', ({ controller }) => {
+      .when('a child references its parent in-place before the parent is inserted', ({ controller }) => {
         let upsertError: unknown;
 
         const editError = captureError(() =>
           controller.edit(transaction => {
+            transaction.upsert('_:m-3', () => ({ '@id': '_:m-3', '@type': new Set(['Message']) }));
+
             try {
-              transaction.upsert('_:m-3', () => ({
-                '@id': '_:m-3',
-                '@type': new Set(['Message']),
-                isPartOf: new Set(['_:c-3'])
-              }));
+              transaction.upsert('_:m-3', node => addPartInPlace(node!, 'isPartOf', '_:c-3'));
             } catch (error) {
               upsertError = error;
             }
@@ -319,13 +326,10 @@ scenario(
         const editError = captureError(() =>
           controller.edit(transaction => {
             transaction.upsert('_:c-2', node => ({ ...node!, name: ['Second'] }));
+            transaction.upsert('_:m-3', () => ({ '@id': '_:m-3', '@type': new Set(['Message']) }));
 
             try {
-              transaction.upsert('_:m-3', () => ({
-                '@id': '_:m-3',
-                '@type': new Set(['Message']),
-                isPartOf: new Set(['_:c-3'])
-              }));
+              transaction.upsert('_:m-3', node => addPartInPlace(node!, 'isPartOf', '_:c-3'));
             } catch (error) {
               upsertError = error;
             }
@@ -361,15 +365,13 @@ scenario(
     bdd
       .given('a graph with a conversation', createGraphWithConversation)
 
-      .when('a child is inserted before its parent, then the parent is inserted and deleted', ({ controller }) =>
+      .when('a child references its parent in-place, then the parent is inserted and deleted', ({ controller }) =>
         captureError(() =>
           controller.edit(transaction => {
+            transaction.upsert('_:m-3', () => ({ '@id': '_:m-3', '@type': new Set(['Message']) }));
+
             try {
-              transaction.upsert('_:m-3', () => ({
-                '@id': '_:m-3',
-                '@type': new Set(['Message']),
-                isPartOf: new Set(['_:c-3'])
-              }));
+              transaction.upsert('_:m-3', node => addPartInPlace(node!, 'isPartOf', '_:c-3'));
             } catch {
               // Intentionally ignored, the parent is inserted afterward.
             }
@@ -485,19 +487,22 @@ scenario(
 
         const editError = captureError(() =>
           controller.edit(transaction => {
+            transaction.upsert('_:m-3', () => ({ '@id': '_:m-3', '@type': new Set(['Message']) }));
+
             for (let index = 0; index < 3; index++) {
               try {
-                transaction.upsert('_:m-3', node =>
-                  node
-                    ? { ...node, isPartOf: new Set(['_:c-3']) }
-                    : { '@id': '_:m-3', '@type': new Set(['Message']), isPartOf: new Set(['_:c-3']) }
-                );
+                transaction.upsert('_:m-3', node => addPartInPlace(node!, 'isPartOf', '_:c-3'));
               } catch (error) {
                 upsertErrors.push(error);
               }
 
               // Removes the part, so it is added again in next iteration.
-              index < 2 && transaction.upsert('_:m-3', node => ({ ...node!, isPartOf: undefined }));
+              index < 2 &&
+                transaction.upsert('_:m-3', node => {
+                  node!.isPartOf!.delete('_:c-3');
+
+                  return node!;
+                });
             }
 
             transaction.upsert('_:c-3', () => ({ '@id': '_:c-3', '@type': new Set(['Conversation']) }));
@@ -528,22 +533,17 @@ scenario(
       .when('2 different references would collide if concatenated, then their parents are inserted', ({ controller }) =>
         captureError(() =>
           controller.edit(transaction => {
+            transaction.upsert('_:a', () => ({ '@id': '_:a', '@type': new Set(['Message']) }));
+            transaction.upsert('_:a _:b', () => ({ '@id': '_:a _:b', '@type': new Set(['Message']) }));
+
             try {
-              transaction.upsert('_:a', () => ({
-                '@id': '_:a',
-                '@type': new Set(['Message']),
-                isPartOf: new Set(['_:b _:c'])
-              }));
+              transaction.upsert('_:a', node => addPartInPlace(node!, 'isPartOf', '_:b _:c'));
             } catch {
               // Intentionally ignored, the parent is inserted afterward.
             }
 
             try {
-              transaction.upsert('_:a _:b', () => ({
-                '@id': '_:a _:b',
-                '@type': new Set(['Message']),
-                isPartOf: new Set(['_:c'])
-              }));
+              transaction.upsert('_:a _:b', node => addPartInPlace(node!, 'isPartOf', '_:c'));
             } catch {
               // Intentionally ignored, the parent is inserted afterward.
             }

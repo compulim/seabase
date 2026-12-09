@@ -6,7 +6,7 @@ import assertCustomPropertiesValid from './assertion/postUpsert/assertCustomProp
 import assertIdentifierNotSelfReferenced from './assertion/postUpsert/assertIdentifierNotSelfReferenced.ts';
 import assertPartsNotSelfReferenced from './assertion/postUpsert/assertPartsNotSelfReferenced.ts';
 import { type Node } from './Node.ts';
-import { addPart, assign, deletePart, initialize, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
+import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -756,7 +756,7 @@ for (const key of ['hasPart', 'isPartOf'] as const) {
 }
 
 scenario(
-  'NodeImpl initialized with initialize()',
+  'NodeImpl assigned when new',
   bdd => {
     bdd
       .given('a new node and an init object', () => ({
@@ -771,7 +771,7 @@ scenario(
         node: new NodeImpl('_:a')
       }))
 
-      .when('initialize() is called inside update()', ({ init, node }) => update(node, () => initialize(node, init)))
+      .when('assign() is called inside update()', ({ init, node }) => update(node, () => assign(node, init)))
 
       .then('should copy "@type"', ({ init, node }) => {
         expect(Array.from(node['@type'])).toEqual(['Person']);
@@ -803,19 +803,98 @@ scenario(
 );
 
 scenario(
-  'NodeImpl initialized with invalid value',
+  'NodeImpl assigned with invalid value',
   bdd => {
     bdd
       .given('a new node', () => new NodeImpl('_:a'))
 
-      .when('initialized with "hasPart" containing its "@id"', node =>
-        captureError(() =>
-          update(node, () => initialize(node, { '@type': new Set(['Thing']), hasPart: new Set(['_:a']) }))
-        )
+      .when('assigned with "hasPart" containing its "@id"', node =>
+        captureError(() => update(node, () => assign(node, { '@type': new Set(['Thing']), hasPart: new Set(['_:a']) })))
       )
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not have "hasPart"', node => expect(node.hasPart).toBeUndefined());
+      .and('should not have "hasPart"', node => expect(node.hasPart).toBeUndefined())
+      .and('should not have "@type" assigned before the invalid value', node => expect(node['@type'].size).toBe(0));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl assigned in one shot',
+  bdd => {
+    bdd
+      .given('a node with "name"', () => {
+        const node = new NodeImpl('_:a');
+        const { commit } = update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
+
+        commit('checkpoint');
+
+        return node;
+      })
+
+      .when.oneOf([
+        [
+          'assigned with a valid value followed by an invalid value',
+          node =>
+            captureError(() =>
+              update(node, () =>
+                assign(node, {
+                  '@type': new Set(['Doctor']),
+                  hasPart: new Set(['_:child']),
+                  name: ['Johnny'],
+                  nickname: [{}]
+                })
+              )
+            )
+        ],
+        [
+          'assigned with valid values and beforeWrite() throws',
+          node =>
+            captureError(() =>
+              update(node, () =>
+                assign(node, { '@type': new Set(['Doctor']), hasPart: new Set(['_:child']), name: ['Johnny'] }, () => {
+                  throw new Error('Artificial error');
+                })
+              )
+            )
+        ]
+      ])
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not change "@type"', node => expect(Array.from(node['@type'])).toEqual(['Person']))
+      .and('should not change "hasPart"', node => expect(node.hasPart).toBeUndefined())
+      .and('should not change "name"', node => expect(node['name']).toEqual(['John Doe']));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl assigned with beforeWrite()',
+  bdd => {
+    bdd
+      .given('a node with "name"', () => {
+        const node = new NodeImpl('_:a');
+        const { commit } = update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
+
+        commit('checkpoint');
+
+        return node;
+      })
+
+      .when('assigned with valid values', node => {
+        const nameInBeforeWrite: unknown[] = [];
+
+        update(node, () =>
+          assign(node, { '@type': new Set(['Person']), name: ['Johnny'] }, () => nameInBeforeWrite.push(node['name']))
+        );
+
+        return nameInBeforeWrite;
+      })
+
+      .then('should call beforeWrite() before writing', (_, nameInBeforeWrite) =>
+        expect(nameInBeforeWrite).toEqual([['John Doe']])
+      )
+      .and('should write', node => expect(node['name']).toEqual(['Johnny']));
   },
   facility
 );

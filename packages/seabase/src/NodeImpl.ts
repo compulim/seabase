@@ -104,19 +104,6 @@ class SetProperty<T> {
     this.#checkpointed = this.current;
   }
 
-  /**
-   * Adds values to the attached set in-place, values must be validated. Must be called while journaling.
-   *
-   * Only use it when the attached set is not held by anyone else, e.g. initializing a new node, otherwise use `replace()`.
-   */
-  fill(values: Iterable<T>): void {
-    const current = this.current;
-
-    for (const value of values) {
-      current.add(value);
-    }
-  }
-
   /** Replaces the attached set with a new set of the values, values must be validated. Must be called while journaling. */
   replace(values: Iterable<T>): void {
     const base = this.#base;
@@ -226,9 +213,8 @@ function unwrap(node: NodeImpl): NodeImpl {
 }
 
 let _addPart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
-let _assign: (node: NodeImpl, init: object) => void;
+let _assign: (node: NodeImpl, init: object, beforeWrite: (() => void) | undefined) => void;
 let _deletePart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
-let _initialize: (node: NodeImpl, init: object) => void;
 let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
 
 /**
@@ -318,17 +304,7 @@ class NodeImpl implements Node {
       return true;
     };
 
-    _assign = (node, init) => {
-      node = unwrap(node);
-
-      for (const key of node.#ownKeys()) {
-        key === '@id' || Object.hasOwn(init, key) || node.#delete(key);
-      }
-
-      for (const [key, value] of Object.entries(init)) {
-        key === '@id' || node.#set(key, value);
-      }
-    };
+    _assign = (node, init, beforeWrite) => unwrap(node).#assign(init, beforeWrite);
 
     _deletePart = (node, key, identifier) => {
       node = unwrap(node);
@@ -344,7 +320,6 @@ class NodeImpl implements Node {
       return true;
     };
 
-    _initialize = (node, init) => unwrap(node).#initialize(init);
     _update = (node, updater) => unwrap(node).#update(updater);
 
     proxyHandler = {
@@ -448,20 +423,9 @@ class NodeImpl implements Node {
   set identifier(value: unknown) {
     this.#assertUpdating();
 
-    if (typeof value === 'undefined') {
-      // Replaced instead of cleared, userland may still hold the set.
-      this.#presence & PRESENCE_IDENTIFIER && this.#identifier.replace(EMPTY_SET);
-      this.#presence &= ~PRESENCE_IDENTIFIER;
+    typeof value === 'undefined' || value === this.#identifier.current || assertIdentifierValue(this.#atId, value);
 
-      return;
-    } else if (value !== this.#identifier.current) {
-      assertIdentifierValue(this.#atId, value);
-
-      // The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
-      this.#identifier.replace(value);
-    }
-
-    this.#presence |= PRESENCE_IDENTIFIER;
+    this.#replaceSet(this.#identifier, PRESENCE_IDENTIFIER, value);
   }
 
   get isPartOf(): Set<NodeIdentifier> | undefined {
@@ -488,6 +452,107 @@ class NodeImpl implements Node {
   #assertUpdating(): void {
     if (!this.#isUpdating) {
       throw new Error('Node can only be modified inside the updater');
+    }
+  }
+
+  /**
+   * Makes the node the same as the passing object in one shot, properties not in the object are removed.
+   *
+   * Every value is validated before `beforeWrite()` is called and anything is written, if anything throws, the node is unchanged.
+   */
+  #assign(init: object, beforeWrite: (() => void) | undefined): void {
+    this.#assertUpdating();
+
+    const atId = this.#atId;
+    let atType: unknown;
+    let customEntries: [string, unknown][] | undefined;
+    let hasPart: unknown;
+    let identifier: unknown;
+    let isPartOf: unknown;
+    let temporal: unknown;
+
+    // Every value is read once, getters could return a different value on next read.
+    for (const [key, value] of Object.entries(init)) {
+      switch (key) {
+        case '@id':
+          break;
+
+        case '@type':
+          atType = value;
+          break;
+
+        case 'hasPart':
+          hasPart = value;
+          break;
+
+        case 'identifier':
+          identifier = value;
+          break;
+
+        case 'isPartOf':
+          isPartOf = value;
+          break;
+
+        case 'temporal':
+          temporal = value;
+          break;
+
+        default:
+          (customEntries ??= []).push([key, value]);
+      }
+    }
+
+    // Containers already attached to the node are skipped, they could be modified in-place and are checked by assertions.
+    atType === this.#atType.current || assertAtTypeValue(atType);
+    typeof hasPart === 'undefined' || hasPart === this.#hasPart.current || assertPartValue(atId, 'hasPart', hasPart);
+    typeof identifier === 'undefined' ||
+      identifier === this.#identifier.current ||
+      assertIdentifierValue(atId, identifier);
+    typeof isPartOf === 'undefined' ||
+      isPartOf === this.#isPartOf.current ||
+      assertPartValue(atId, 'isPartOf', isPartOf);
+    assertTemporalValue(temporal);
+
+    if (customEntries) {
+      for (const [key, value] of customEntries) {
+        if (typeof value !== 'undefined') {
+          assertCustomPropertyKey(key);
+          value === this.#customProperties?.get(key)?.exposed || assertCustomPropertyValue(key, value);
+        }
+      }
+    }
+
+    beforeWrite?.();
+
+    // Everything is validated, nothing below throws.
+    atType === this.#atType.current || this.#atType.replace(atType as ReadonlySet<string>);
+    this.#replaceSet(this.#hasPart, PRESENCE_HAS_PART, hasPart);
+    this.#replaceSet(this.#identifier, PRESENCE_IDENTIFIER, identifier);
+    this.#replaceSet(this.#isPartOf, PRESENCE_IS_PART_OF, isPartOf);
+    this.#temporal = temporal as string | undefined;
+
+    const customProperties = this.#customProperties;
+
+    if (customProperties?.size) {
+      const keys = new Set<string>();
+
+      if (customEntries) {
+        for (const [key, value] of customEntries) {
+          typeof value === 'undefined' || keys.add(key);
+        }
+      }
+
+      for (const key of Array.from(customProperties.keys())) {
+        keys.has(key) || this.#writeCustomProperty(key, undefined);
+      }
+    }
+
+    if (customEntries) {
+      for (const [key, value] of customEntries) {
+        typeof value === 'undefined' ||
+          value === this.#customProperties?.get(key)?.exposed ||
+          this.#writeCustomProperty(key, value as readonly CustomPropertyValue[]);
+      }
     }
   }
 
@@ -524,48 +589,6 @@ class NodeImpl implements Node {
     }
   }
 
-  /** Copies properties into a new node, its sets are not exposed yet, so they are filled in-place instead of replaced. */
-  #initialize(init: object): void {
-    for (const [key, value] of Object.entries(init)) {
-      switch (key) {
-        case '@id':
-          break;
-
-        case '@type':
-          this.#assertUpdating();
-          assertAtTypeValue(value);
-          this.#atType.fill(value);
-          break;
-
-        case 'hasPart':
-        case 'isPartOf':
-          if (typeof value === 'undefined') {
-            break;
-          }
-
-          this.#assertUpdating();
-          assertPartValue(this.#atId, key, value);
-          (key === 'hasPart' ? this.#hasPart : this.#isPartOf).fill(value);
-          this.#presence |= key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF;
-          break;
-
-        case 'identifier':
-          if (typeof value === 'undefined') {
-            break;
-          }
-
-          this.#assertUpdating();
-          assertIdentifierValue(this.#atId, value);
-          this.#identifier.fill(value);
-          this.#presence |= PRESENCE_IDENTIFIER;
-          break;
-
-        default:
-          this.#set(key, value);
-      }
-    }
-  }
-
   #ownKeys(): string[] {
     const keys = ['@id', '@type'];
     const presence = this.#presence;
@@ -584,6 +607,19 @@ class NodeImpl implements Node {
     return keys;
   }
 
+  /** Attaches a new set of the values to an optional set property, or removes it if `undefined`, values must be validated. */
+  #replaceSet(property: SetProperty<NodeIdentifier>, bit: number, value: unknown): void {
+    if (typeof value === 'undefined') {
+      // Replaced instead of cleared, userland may still hold the set.
+      this.#presence & bit && property.replace(EMPTY_SET);
+      this.#presence &= ~bit;
+    } else {
+      // The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
+      value === property.current || property.replace(value as ReadonlySet<NodeIdentifier>);
+      this.#presence |= bit;
+    }
+  }
+
   /** Sets a standard property via its setter, or a custom property. */
   #set(key: string, value: unknown): void {
     STANDARD_KEYS.has(key) ? (this[key] = value) : this.#setCustomProperty(key, value);
@@ -593,22 +629,10 @@ class NodeImpl implements Node {
     this.#assertUpdating();
 
     const partSet = key === 'hasPart' ? this.#hasPart : this.#isPartOf;
-    const bit = key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF;
 
-    if (typeof value === 'undefined') {
-      // Replaced instead of cleared, userland may still hold the set.
-      this.#presence & bit && partSet.replace(EMPTY_SET);
-      this.#presence &= ~bit;
+    typeof value === 'undefined' || value === partSet.current || assertPartValue(this.#atId, key, value);
 
-      return;
-    } else if (value !== partSet.current) {
-      assertPartValue(this.#atId, key, value);
-
-      // The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
-      partSet.replace(value);
-    }
-
-    this.#presence |= bit;
+    this.#replaceSet(partSet, key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF, value);
   }
 
   #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomProperty {
@@ -652,28 +676,31 @@ class NodeImpl implements Node {
   #setCustomProperty(key: string, value: unknown): void {
     this.#assertUpdating();
 
-    if (typeof value === 'undefined') {
-      // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
-      if (this.#customProperties?.delete(key)) {
-        (this.#modifiedCustomKeys ??= new Set()).add(key);
+    if (typeof value !== 'undefined') {
+      assertCustomPropertyKey(key);
+
+      if (value === this.#customProperties?.get(key)?.exposed) {
+        return;
       }
 
-      return;
+      assertCustomPropertyValue(key, value);
     }
 
-    assertCustomPropertyKey(key);
+    this.#writeCustomProperty(key, value);
+  }
 
-    if (value === this.#customProperties?.get(key)?.exposed) {
-      return;
+  /** Attaches a new array of the values to a custom property, or removes it if `undefined`, values must be validated. */
+  #writeCustomProperty(key: string, value: readonly CustomPropertyValue[] | undefined): void {
+    if (typeof value === 'undefined') {
+      // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
+      this.#customProperties?.delete(key) && (this.#modifiedCustomKeys ??= new Set()).add(key);
+    } else {
+      (this.#modifiedCustomKeys ??= new Set()).add(key);
+
+      // Always replace with a new array instead of overwriting the existing one in place.
+      // Userland may still hold the existing array, e.g. switching values between 2 properties.
+      (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, value));
     }
-
-    assertCustomPropertyValue(key, value);
-
-    (this.#modifiedCustomKeys ??= new Set()).add(key);
-
-    // Always replace with a new array instead of overwriting the existing one in place.
-    // Userland may still hold the existing array, e.g. switching values between 2 properties.
-    (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, value));
   }
 
   #update(updater: () => void): NodeUpdateResult {
@@ -794,26 +821,20 @@ function addPart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): bool
 }
 
 /**
- * Bulk-edits the node to be the same as the passing object via setters, properties not in the object are removed.
+ * Makes the node the same as the passing object in one shot, properties not in the object are removed.
+ *
+ * Every value is validated first, then `beforeWrite()` is called, e.g. to check the passing object against the graph,
+ * then values are written. If anything throws, nothing is written and the node is unchanged.
  *
  * Must be called inside `update()`. "@id" is skipped as it cannot be changed.
  */
-function assign(node: NodeImpl, init: object): void {
-  _assign(node, init);
+function assign(node: NodeImpl, init: object, beforeWrite?: () => void): void {
+  _assign(node, init, beforeWrite);
 }
 
 /** Deletes an identifier from "hasPart" or "isPartOf" of the node, bypassing `update()`, returns `true` if it was deleted. */
 function deletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
   return _deletePart(node, key, identifier);
-}
-
-/**
- * Copies the passing object into a newly constructed node, faster than `assign()` as sets are filled in-place.
- *
- * Must be called inside the first `update()` of the node. "@id" is skipped as it is set by the constructor.
- */
-function initialize(node: NodeImpl, init: object): void {
-  _initialize(node, init);
 }
 
 /**
@@ -831,7 +852,6 @@ export {
   addPart,
   assign,
   deletePart,
-  initialize,
   NodeImpl,
   update,
   type CustomPropertyValue,

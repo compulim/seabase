@@ -17,14 +17,13 @@ import {
   addPart,
   assign,
   deletePart,
-  initialize,
   NodeImpl,
   update,
   type NodeCommit,
   type NodeUpdateResult,
   type PartKey
 } from './NodeImpl.ts';
-import { EMPTY_ITERATOR } from './noOp.ts';
+import { EMPTY_ITERATOR, EMPTY_SET } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import allIdenitifers from './schema/private/allIdentifiers.ts';
 
@@ -112,6 +111,28 @@ function accumulateAdded<T>(
   }
 
   return accumulated;
+}
+
+/** Composes net changes of 2 consecutive sessions into net changes of both. */
+function composeChanges<T>(first: JournaledSetChanges<T>, second: JournaledSetChanges<T>): JournaledSetChanges<T> {
+  if (!second.added.size && !second.removed.size) {
+    return first;
+  } else if (!first.added.size && !first.removed.size) {
+    return second;
+  }
+
+  const added = new Set(first.added);
+  const removed = new Set(first.removed);
+
+  for (const value of second.removed) {
+    added.delete(value) || removed.add(value);
+  }
+
+  for (const value of second.added) {
+    removed.delete(value) || added.add(value);
+  }
+
+  return { added, removed };
 }
 
 type GraphChangeEventInit = {
@@ -268,7 +289,9 @@ class Graph extends EventTarget {
     const { affectedNodeIdentifiers, nodesToCommit } = state;
     const entry = this.#queryEntryByIdentifier(identifier);
     let node: NodeImpl;
-    let result: NodeUpdateResult;
+    let changes: NodeUpdateResult['changes'];
+    // Returned node is checked before it is applied, it is not applied if it would fail post-upsert assertions.
+    let checked = false;
     // Errors thrown by the updater are rethrown after changes made before the error are applied to the graph.
     let updaterError: { error: unknown } | undefined;
 
@@ -276,26 +299,51 @@ class Graph extends EventTarget {
       node = entry.node;
 
       const atId = node['@id'];
+      let nextNode: Node | undefined;
 
       // Updater may modify the existing node in-place, it must be restored if the transaction is rolled back.
       nodesToCommit.add(entry.commit);
 
-      // Changes are never reverted, changes made before the error are applied to the graph and asserted.
-      result = update(node, () => {
+      // In-place changes are never reverted, changes made before the error are applied to the graph and asserted.
+      changes = update(node, () => {
         try {
-          const nextNode = updater(node);
+          const returnedNode = updater(node);
 
-          if (nextNode !== node) {
-            assertNodeObject(nextNode);
-            assertAtIdUnchanged(atId, nextNode['@id']);
+          if (returnedNode !== node) {
+            assertNodeObject(returnedNode);
+            assertAtIdUnchanged(atId, returnedNode['@id']);
 
             // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
-            assign(node, nextNode);
+            nextNode = returnedNode;
           }
         } catch (error) {
           updaterError = { error };
         }
-      });
+      }).changes;
+
+      if (nextNode) {
+        const inPlaceChanges = changes;
+        const returnedNode = nextNode;
+        const touchedNode = state.touchedNodes.get(node);
+        const unresolved = touchedNode?.unresolved && touchedNode;
+
+        // Returned node is applied in one shot, only if it passes all assertions, otherwise, only in-place changes are kept.
+        try {
+          const { changes: assignChanges } = update(node, () =>
+            assign(node, returnedNode, () =>
+              this.#assertTouchedNode(
+                returnedNode,
+                this.#getChangesOfNextNode(node, returnedNode, inPlaceChanges, unresolved)
+              )
+            )
+          );
+
+          changes = this.#composeNodeChanges(inPlaceChanges, assignChanges);
+          checked = true;
+        } catch (error) {
+          updaterError = { error };
+        }
+      }
     } else {
       const init = updater(undefined);
 
@@ -303,11 +351,18 @@ class Graph extends EventTarget {
       assertAtIdNotUsed(init['@id'], this.#state);
 
       // Copy userland node into our node, so userland cannot modify it without upsert.
-      // If anything throws before the node is added to the graph, the node is discarded.
+      // The node is checked before it is added to the graph, if anything throws, the node is discarded.
       node = new NodeImpl(init['@id']);
-      result = update(node, () => initialize(node, init));
 
-      assertInsertedIdentifier(node, identifier);
+      const result = update(node, () =>
+        assign(node, init, () => {
+          assertInsertedIdentifier(init, identifier);
+          this.#assertTouchedNode(init, this.#getChangesOfNextNode(node, init, undefined, undefined));
+        })
+      );
+
+      changes = result.changes;
+      checked = true;
 
       // New node must be checkpointed on success, otherwise, its initial values would be restored on next failure.
       nodesToCommit.add(result.commit);
@@ -316,7 +371,6 @@ class Graph extends EventTarget {
     }
 
     const atId = node['@id'];
-    const { changes } = result;
     const touchedNode = this.#touch(state, node, changes);
     // Successful upsert() only asserts its own changes, otherwise, N upsert() would assert N(N+1)/2 changes.
     // After a failed upsert(), the next upsert() asserts all changes, so it throws again until the error is fixed.
@@ -357,17 +411,26 @@ class Graph extends EventTarget {
     }
 
     // Assertion error wins over updater error (if any), as it describes what needs to be fixed before committing.
-    touchedNode.unresolved = true;
-    this.#assertTouchedNode(node, changesToAssert);
-    touchedNode.unresolved = false;
+    // Checked node passed the same assertions before it was applied.
+    if (checked) {
+      touchedNode.unresolved = false;
+    } else {
+      touchedNode.unresolved = true;
+      this.#assertTouchedNode(node, changesToAssert);
+      touchedNode.unresolved = false;
+    }
 
     if (updaterError) {
       throw updaterError.error;
     }
   }
 
-  /** Post-upsert: throws if the node is invalid, or conflicts with other nodes of the graph. */
-  #assertTouchedNode(node: NodeImpl, touchedNode: NodeChanges): void {
+  /**
+   * Post-upsert: throws if the node is invalid, or conflicts with other nodes of the graph.
+   *
+   * The node could be a userland node not applied yet, its aliases are not claimed yet.
+   */
+  #assertTouchedNode(node: Node, touchedNode: NodeChanges): void {
     const atId = node['@id'];
     const aliasMap = this.#identifierAliasMap;
     const nodes = this.#state;
@@ -411,6 +474,72 @@ class Graph extends EventTarget {
       // Immediate assertions are not re-run, every write is either validated when written, or by post-upsert assertions.
       this.#assertTouchedNode(node, touchedNode);
     }
+  }
+
+  /** Composes net changes of the in-place update and the update applying the returned node. */
+  #composeNodeChanges(
+    first: NodeUpdateResult['changes'],
+    second: NodeUpdateResult['changes']
+  ): NodeUpdateResult['changes'] {
+    return {
+      customKeys: second.customKeys,
+      hasPart: composeChanges(first.hasPart, second.hasPart),
+      identifier: composeChanges(first.identifier, second.identifier),
+      isPartOf: composeChanges(first.isPartOf, second.isPartOf)
+    };
+  }
+
+  /**
+   * Returns changes to assert if the node is going to be replaced by the next node, i.e. values of the next node which
+   * were not in the node when `upsert()` started.
+   *
+   * @param inPlaceChanges Changes made in-place to the node since `upsert()` started.
+   * @param unresolved Changes accumulated during the transaction, if the last `upsert()` of the node failed.
+   */
+  #getChangesOfNextNode(
+    node: NodeImpl,
+    nextNode: Node,
+    inPlaceChanges: NodeUpdateResult['changes'] | undefined,
+    unresolved: TouchedNode | false | undefined
+  ): NodeChanges {
+    const getAdded = (key: 'hasPart' | 'identifier' | 'isPartOf'): ReadonlySet<NodeIdentifier> | undefined => {
+      const nextValues = nextNode[key];
+
+      if (!nextValues) {
+        return undefined;
+      }
+
+      const current = node[key];
+      const { added, removed } = inPlaceChanges?.[key] ?? { added: EMPTY_SET, removed: EMPTY_SET };
+      let result: Set<NodeIdentifier> | undefined;
+
+      if (nextValues === current) {
+        // The same set is kept, only in-place changes are added.
+        result = added.size ? new Set(added) : undefined;
+      } else {
+        for (const value of nextValues) {
+          // Value was in the node when upsert() started.
+          (current?.has(value) && !added.has(value)) || removed.has(value) || (result ??= new Set()).add(value);
+        }
+      }
+
+      const accumulated = unresolved && unresolved[key];
+
+      if (accumulated) {
+        for (const value of accumulated) {
+          nextValues.has(value) && (result ??= new Set()).add(value);
+        }
+      }
+
+      return result;
+    };
+
+    return {
+      customKeys: inPlaceChanges?.customKeys ?? EMPTY_SET,
+      hasPart: getAdded('hasPart'),
+      identifier: getAdded('identifier'),
+      isPartOf: getAdded('isPartOf')
+    };
   }
 
   /** Maps aliases to the node, unless they are already used by other nodes, conflicts are thrown by assertions. */

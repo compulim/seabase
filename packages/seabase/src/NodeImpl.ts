@@ -642,7 +642,8 @@ class NodeImpl extends ProxyBase implements Node {
         isPartOf: stopJournalingIsPartOf()
       };
 
-      this.#normalize();
+      this.#housekeepEmptyCustomProperties();
+    this.#updatePresence();
     }
 
     return {
@@ -652,7 +653,7 @@ class NodeImpl extends ProxyBase implements Node {
   }
 
   /** Removes empty custom properties and sets after `update()`, so they become absent. */
-  #normalize(): void {
+  #housekeepEmptyCustomProperties(): void {
     const customProperties = this.#customProperties;
     const modifiedCustomKeys = this.#modifiedCustomKeys;
 
@@ -661,8 +662,6 @@ class NodeImpl extends ProxyBase implements Node {
         customProperties.get(key)?.array.length === 0 && customProperties.delete(key);
       }
     }
-
-    this.#updatePresence();
   }
 
   /** Empty sets are absent. */

@@ -146,11 +146,11 @@ class SetProperty<T> {
   }
 
   /**
-   * Starts recording changes, sets can only be modified or replaced by userland while recording.
+   * Starts journaling changes, sets can only be modified or replaced by userland while journaling.
    *
-   * Returns a function to stop recording, which returns net changes between the set when recording started and the current set.
+   * Returns a function to stop journaling, which returns net changes between the set when journaling started and the current set.
    */
-  startRecording(): () => JournaledSetChanges<T> {
+  journal(): () => JournaledSetChanges<T> {
     if (this.#base) {
       throw new Error('Changes are already being recorded');
     }
@@ -168,41 +168,37 @@ class SetProperty<T> {
 
       stopped = true;
 
-      return this.#stopRecording();
-    };
-  }
+      const baseChanges = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
+      const baseValues = this.#baseValues;
+      const stopRecordingReplacements = this.#stopRecordingReplacements;
 
-  #stopRecording(): JournaledSetChanges<T> {
-    const baseChanges = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
-    const baseValues = this.#baseValues;
-    const stopRecordingReplacements = this.#stopRecordingReplacements;
+      this.#base = this.#baseValues = this.#stopRecordingBase = undefined;
 
-    this.#base = this.#baseValues = this.#stopRecordingBase = undefined;
+      if (stopRecordingReplacements?.length) {
+        for (const stopRecording of stopRecordingReplacements) {
+          stopRecording();
+        }
 
-    if (stopRecordingReplacements?.length) {
-      for (const stopRecording of stopRecordingReplacements) {
-        stopRecording();
+        stopRecordingReplacements.length = 0;
       }
 
-      stopRecordingReplacements.length = 0;
-    }
+      if (!baseValues) {
+        return baseChanges;
+      }
 
-    if (!baseValues) {
-      return baseChanges;
-    }
+      let added: Set<T> | undefined;
+      let removed: Set<T> | undefined;
 
-    let added: Set<T> | undefined;
-    let removed: Set<T> | undefined;
+      for (const value of this.current) {
+        baseValues.has(value) || (added ??= new Set()).add(value);
+      }
 
-    for (const value of this.current) {
-      baseValues.has(value) || (added ??= new Set()).add(value);
-    }
+      for (const value of baseValues) {
+        this.current.has(value) || (removed ??= new Set()).add(value);
+      }
 
-    for (const value of baseValues) {
-      this.current.has(value) || (removed ??= new Set()).add(value);
-    }
-
-    return added || removed ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_SET_CHANGES;
+      return added || removed ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_SET_CHANGES;
+    };
   }
 }
 
@@ -638,10 +634,10 @@ class NodeImpl extends ProxyBase implements Node {
     }
 
     // Sets are writable by userland only while they are being recorded.
-    const stopRecordingAtType = this.#atType.startRecording();
-    const stopRecordingHasPart = this.#hasPart.startRecording();
-    const stopRecordingIdentifier = this.#identifier.startRecording();
-    const stopRecordingIsPartOf = this.#isPartOf.startRecording();
+    const stopRecordingAtType = this.#atType.journal();
+    const stopRecordingHasPart = this.#hasPart.journal();
+    const stopRecordingIdentifier = this.#identifier.journal();
+    const stopRecordingIsPartOf = this.#isPartOf.journal();
 
     let changes: NodeUpdateResult['changes'];
 

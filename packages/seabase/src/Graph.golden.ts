@@ -1491,3 +1491,81 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  '3-step swapping "identifier" between 2 nodes',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('2 nodes are inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:2']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('3-step swapping the "identifier"', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
+            assert(node.identifier);
+
+            node.identifier.clear();
+
+            return node;
+          });
+
+          transaction.upsert('_:person-2', node => {
+            assert(node);
+            assertPerson(node);
+            assert(node.identifier);
+
+            node.identifier.clear();
+            node.identifier.add('urn:com-example:person:1');
+
+            return node;
+          });
+
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
+
+            node.identifier ??= new Set();
+            node.identifier.add('urn:com-example:person:2');
+
+            return node;
+          });
+        });
+      })
+      .then('first node should have identifier of the second node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assert(node.identifier);
+
+        assert.deepEqual(Array.from(node.identifier), ['urn:com-example:person:2']);
+      })
+      .and('second node should have identifier of the first node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-2');
+
+        assert(node);
+        assert(node.identifier);
+
+        assert.deepEqual(Array.from(node.identifier), ['urn:com-example:person:1']);
+      });
+  },
+  NodeTest
+);

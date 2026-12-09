@@ -3,8 +3,7 @@ import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
 import assertCustomPropertiesValid from './assertion/postUpsert/assertCustomPropertiesValid.ts';
-import assertIdentifierNotSelfReferenced from './assertion/postUpsert/assertIdentifierNotSelfReferenced.ts';
-import assertPartsNotSelfReferenced from './assertion/postUpsert/assertPartsNotSelfReferenced.ts';
+import assertNotSelfReferenced from './assertion/postUpsert/assertNotSelfReferenced.ts';
 import { type Node } from './Node.ts';
 import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -650,11 +649,8 @@ function tryUpdate(node: NodeImpl, fn: () => void): unknown {
   commit('checkpoint');
 
   const error = captureError(() => {
-    const { changes } = update(node, fn);
-
-    assertIdentifierNotSelfReferenced(node, changes.identifier.added);
-    assertPartsNotSelfReferenced(node, 'hasPart', changes.hasPart.added);
-    assertPartsNotSelfReferenced(node, 'isPartOf', changes.isPartOf.added);
+    update(node, fn);
+    assertNotSelfReferenced(node);
   });
 
   commit(error ? 'restore' : 'checkpoint');

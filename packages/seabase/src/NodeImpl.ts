@@ -145,15 +145,34 @@ class SetProperty<T> {
     this.current = checkpointed;
   }
 
-  /** Starts recording changes, sets can only be modified or replaced by userland while recording. */
-  startRecording(): void {
+  /**
+   * Starts recording changes, sets can only be modified or replaced by userland while recording.
+   *
+   * Returns a function to stop recording, which returns net changes between the set when recording started and the current set.
+   */
+  startRecording(): () => JournaledSetChanges<T> {
+    if (this.#base) {
+      throw new Error('Changes are already being recorded');
+    }
+
     this.#base = this.current;
     this.#baseValues = undefined;
     this.#stopRecordingBase = recordChanges(this.current);
+
+    let stopped = false;
+
+    return () => {
+      if (stopped) {
+        throw new Error('Recording has already been stopped');
+      }
+
+      stopped = true;
+
+      return this.#stopRecording();
+    };
   }
 
-  /** Stops recording and returns net changes between the base set when recording started and the current set. */
-  stopRecording(): JournaledSetChanges<T> {
+  #stopRecording(): JournaledSetChanges<T> {
     const baseChanges = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
     const baseValues = this.#baseValues;
     const stopRecordingReplacements = this.#stopRecordingReplacements;
@@ -618,10 +637,10 @@ class NodeImpl extends ProxyBase implements Node {
     }
 
     // Sets are writable by userland only while they are being recorded.
-    this.#atType.startRecording();
-    this.#hasPart.startRecording();
-    this.#identifier.startRecording();
-    this.#isPartOf.startRecording();
+    const stopRecordingAtType = this.#atType.startRecording();
+    const stopRecordingHasPart = this.#hasPart.startRecording();
+    const stopRecordingIdentifier = this.#identifier.startRecording();
+    const stopRecordingIsPartOf = this.#isPartOf.startRecording();
 
     let changes: NodeUpdateResult['changes'];
 
@@ -638,12 +657,12 @@ class NodeImpl extends ProxyBase implements Node {
 
       this.#isUpdating = false;
 
-      this.#atType.stopRecording();
+      stopRecordingAtType();
 
       changes = {
-        hasPart: this.#hasPart.stopRecording(),
-        identifier: this.#identifier.stopRecording(),
-        isPartOf: this.#isPartOf.stopRecording()
+        hasPart: stopRecordingHasPart(),
+        identifier: stopRecordingIdentifier(),
+        isPartOf: stopRecordingIsPartOf()
       };
     }
 

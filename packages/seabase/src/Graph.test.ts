@@ -219,6 +219,24 @@ scenario(
 );
 
 scenario(
+  'Graph.upsert() to insert a node without @type',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+
+      .when('a node without @type is upserted', ({ controller }) =>
+        captureError(() =>
+          controller.edit(transaction => transaction.upsert('_:thing', () => ({ '@id': '_:thing' }) as unknown as Node))
+        )
+      )
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .and('should not add the node', ({ graph }) => expect(graph.queryByIdentifier('_:thing')).toBeUndefined());
+  },
+  facility
+);
+
+scenario(
   'Graph.upsert() with identifier used by another node',
   bdd => {
     bdd

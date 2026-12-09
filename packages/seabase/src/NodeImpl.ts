@@ -201,30 +201,19 @@ class SetProperty<T> {
   }
 }
 
-/** Points from the proxy target to the node (proxy), so the shared proxy handler can reach private members. */
-const SELF = Symbol();
+/** Unwraps the proxy to the node instance, only answered by the "get" trap, it is not a property of the node. */
+const TARGET = Symbol();
 
 // Populated by the static block of `NodeImpl`, as traps need to access private members.
-let proxyHandler: ProxyHandler<object>;
+let proxyHandler: ProxyHandler<NodeImpl>;
 
-/** Constructs `this` as a proxy, so private fields of subclass are installed on the proxy. */
-class ProxyBase {
-  constructor() {
-    const target = Object.create(new.target.prototype);
-    const proxy = new Proxy(target, proxyHandler);
-
-    // Configurable, so it can be hidden by the "getOwnPropertyDescriptor" and "ownKeys" traps.
-    Object.defineProperty(target, SELF, { configurable: true, value: proxy });
-
-    return proxy;
-  }
-}
-
-function nodeOf(target: object): NodeImpl {
-  return (target as { [SELF]: NodeImpl })[SELF];
+/** Returns the node instance behind the proxy, so friend functions can reach private members. */
+function unwrap(node: NodeImpl): NodeImpl {
+  return (node as unknown as { [TARGET]: NodeImpl })[TARGET];
 }
 
 let _addPart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
+let _assign: (node: NodeImpl, init: object) => void;
 let _deletePart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
 let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
 
@@ -239,7 +228,7 @@ let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
  * Standard properties:
  *
  * - `@id`, required, set at constructor, constant and not modifiable
- * - `@type`, required, works like `Set<string>`, defaults to `"Thing"`, must contain at least 1 value
+ * - `@type`, required, works like `Set<string>`, no default value, must contain at least 1 value
  * - `hasPart`/`isPartOf`, optional, works like `Set<NodeIdentifier>`, must not contain `@id` or `identifier` of this node
  * - `identifier`, optional, works like `Set<NodeIdentifier>`, must not contain `@id`
  * - `temporal`, optional, ISO timestamp string, e.g. `"2000-01-02T03:04:05.678Z"`
@@ -253,15 +242,17 @@ let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
  * node.hasPart.add('_:child');
  * ```
  */
-class NodeImpl extends ProxyBase implements Node {
+class NodeImpl implements Node {
   constructor(id: NodeIdentifier) {
-    super();
-
     if (!is(nodeIdentifierSchema, id)) {
       throw new TypeError('"@id" must be a node identifier');
     }
 
     this.#atId = id;
+
+    // Private fields are installed on the instance, not the proxy, as V8 installs private fields on a proxy very slowly.
+    // Traps forward to the instance, so getters/setters are called with the instance as `this`.
+    return new Proxy(this, proxyHandler);
   }
 
   /**
@@ -273,7 +264,7 @@ class NodeImpl extends ProxyBase implements Node {
   [key: string]: unknown;
 
   #atId: NodeIdentifier;
-  #atType = new SetProperty<string>(['Thing'], assertTypeElement);
+  #atType = new SetProperty<string>(undefined, assertTypeElement);
   /** Lazily created, as most nodes may not have custom properties. */
   #customProperties: UndoableMap<string, CustomProperty> | undefined;
   #hasPart = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifierElement);
@@ -302,6 +293,8 @@ class NodeImpl extends ProxyBase implements Node {
 
   static {
     _addPart = (node, key, identifier) => {
+      node = unwrap(node);
+
       if (!addToSet((key === 'hasPart' ? node.#hasPart : node.#isPartOf).current, identifier)) {
         return false;
       }
@@ -311,7 +304,21 @@ class NodeImpl extends ProxyBase implements Node {
       return true;
     };
 
+    _assign = (node, init) => {
+      node = unwrap(node);
+
+      for (const key of node.#ownKeys()) {
+        key === '@id' || Object.hasOwn(init, key) || node.#delete(key);
+      }
+
+      for (const [key, value] of Object.entries(init)) {
+        key === '@id' || node.#set(key, value);
+      }
+    };
+
     _deletePart = (node, key, identifier) => {
+      node = unwrap(node);
+
       const partSet = (key === 'hasPart' ? node.#hasPart : node.#isPartOf).current;
 
       if (!deleteFromSet(partSet, identifier)) {
@@ -323,68 +330,59 @@ class NodeImpl extends ProxyBase implements Node {
       return true;
     };
 
-    _update = (node, updater) => node.#update(updater);
+    _update = (node, updater) => unwrap(node).#update(updater);
 
     proxyHandler = {
       defineProperty() {
         throw new TypeError('Cannot define property on a node, assign the property instead');
       },
       deleteProperty(target, key) {
-        const node = nodeOf(target);
-
         if (typeof key !== 'string') {
           throw new TypeError('Cannot delete symbol property of a node');
-        } else if (STANDARD_KEYS.has(key)) {
-          node[key] = undefined;
-        } else {
-          node.#setCustomProperty(key, undefined);
         }
+
+        target.#delete(key);
 
         return true;
       },
-      get(target, key, receiver) {
-        if (typeof key === 'string' && !STANDARD_KEYS.has(key)) {
-          const customProperty = nodeOf(target).#customProperties?.get(key);
+      get(target, key) {
+        if (key === TARGET) {
+          return target;
+        } else if (typeof key === 'string' && !STANDARD_KEYS.has(key)) {
+          const customProperty = target.#customProperties?.get(key);
 
           if (customProperty) {
             return customProperty.exposed;
           }
         }
 
-        return Reflect.get(target, key, receiver);
+        // Getters are called with the instance as `this`, private members are not reachable via the proxy.
+        return Reflect.get(target, key);
       },
       getOwnPropertyDescriptor(target, key) {
-        const node = nodeOf(target);
-
-        return typeof key === 'string' && node.#hasOwn(key)
-          ? { configurable: true, enumerable: true, value: node[key], writable: key !== '@id' }
+        return typeof key === 'string' && target.#hasOwn(key)
+          ? { configurable: true, enumerable: true, value: target.#get(key), writable: key !== '@id' }
           : undefined;
       },
       has(target, key) {
-        if (typeof key === 'string') {
-          const node = nodeOf(target);
-
-          if (STANDARD_KEYS.has(key) || node.#hasOwn(key)) {
-            return node.#hasOwn(key);
-          }
+        if (typeof key === 'string' && (STANDARD_KEYS.has(key) || target.#hasOwn(key))) {
+          return target.#hasOwn(key);
         }
 
-        return key !== SELF && Reflect.has(target, key);
+        return Reflect.has(target, key);
       },
       ownKeys(target) {
-        return nodeOf(target).#ownKeys();
+        return target.#ownKeys();
       },
       preventExtensions() {
         throw new TypeError('Cannot prevent extensions on a node');
       },
-      set(target, key, value, receiver) {
+      set(target, key, value) {
         if (typeof key !== 'string') {
           throw new TypeError('Cannot set symbol property on a node');
-        } else if (STANDARD_KEYS.has(key)) {
-          return Reflect.set(target, key, value, receiver);
         }
 
-        nodeOf(target).#setCustomProperty(key, value);
+        target.#set(key, value);
 
         return true;
       },
@@ -478,6 +476,16 @@ class NodeImpl extends ProxyBase implements Node {
     }
   }
 
+  /** Removes a standard or custom property. */
+  #delete(key: string): void {
+    STANDARD_KEYS.has(key) ? (this[key] = undefined) : this.#setCustomProperty(key, undefined);
+  }
+
+  /** Gets a standard or custom property. */
+  #get(key: string): unknown {
+    return STANDARD_KEYS.has(key) ? this[key] : this.#customProperties?.get(key)?.exposed;
+  }
+
   #hasOwn(key: string): boolean {
     switch (key) {
       case '@id':
@@ -517,6 +525,11 @@ class NodeImpl extends ProxyBase implements Node {
     }
 
     return keys;
+  }
+
+  /** Sets a standard property via its setter, or a custom property. */
+  #set(key: string, value: unknown): void {
+    STANDARD_KEYS.has(key) ? (this[key] = value) : this.#setCustomProperty(key, value);
   }
 
   #setPartSet(key: PartKey, value: unknown): void {
@@ -729,13 +742,7 @@ function addPart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): bool
  * Must be called inside `update()`. "@id" is skipped as it cannot be changed.
  */
 function assign(node: NodeImpl, init: object): void {
-  for (const key of Object.keys(node)) {
-    key === '@id' || Object.hasOwn(init, key) || delete node[key];
-  }
-
-  for (const [key, value] of Object.entries(init)) {
-    key === '@id' || (node[key] = value);
-  }
+  _assign(node, init);
 }
 
 /** Deletes an identifier from "hasPart" or "isPartOf" of the node, bypassing `update()`, returns `true` if it was deleted. */

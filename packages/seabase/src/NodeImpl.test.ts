@@ -62,6 +62,7 @@ scenario(
         const node = new NodeImpl('_:a');
 
         update(node, () => {
+          node['@type'] = new Set(['Thing']);
           node['name'] = ['John Doe'];
         });
 

@@ -1429,3 +1429,67 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'conflict in upsert should not rollback earlier edits in same upsert',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is edited', precondition => {
+        let innerError: any;
+        let innerName;
+
+        precondition.controller.edit(transaction => {
+          try {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+              assert(node.name);
+
+              node.name[0] = 'David Doe';
+              node.identifier = new Set(['_:person-1']); // Throw.
+
+              return node;
+            });
+          } catch (error) {
+            innerError = error; // Should throw.
+          }
+
+          // Should dirty read.
+          const node = precondition.graph.queryByIdentifier('_:person-1');
+
+          assert(node);
+          assertPerson(node);
+          assert(node.name);
+
+          innerName = node.name[0]; // Should be "David Doe".
+
+          // Edit completed successfully (despite conflict), everything should commit.
+        });
+
+        return { innerError, innerName };
+      })
+      .then('upsert conflict should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
+      .and('should not roll back inside edit()', (_, outcome) => assert.equal(outcome.innerName, 'David Doe'))
+      .and('should not roll back outside edit()', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.equal(node.name, ['David Doe']);
+      });
+  },
+  NodeTest
+);

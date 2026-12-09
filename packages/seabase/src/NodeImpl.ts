@@ -89,8 +89,10 @@ class SetProperty<T> {
   current: JournaledSet<T>;
 
   #assertValue: (value: unknown) => void;
+
   /** The set attached to the node at the last checkpoint or restore. */
   #checkpointed: JournaledSet<T>;
+
   /** The set attached to the node when recording started. */
   #base: JournaledSet<T> | undefined;
   /** Values of the base set when recording started, only populated after the set is replaced. */
@@ -98,6 +100,7 @@ class SetProperty<T> {
   #stopRecordingBase: (() => JournaledSetChanges<T>) | undefined;
   /** Stops recording of sets created during the recording, reused across sessions to reduce memory pressure. */
   #stopRecordingReplacements: (() => unknown)[] | undefined;
+
   /** The base set of the last journaling session, used by `revert()`, `undefined` if it cannot be reverted. */
   #lastBase: JournaledSet<T> | undefined;
   /** Values of the base set when the last journaling session started, only populated if the set was replaced. */
@@ -322,27 +325,32 @@ class NodeImpl extends ProxyBase implements Node {
 
   #atId: NodeIdentifier;
   #atType = new SetProperty<string>(['Thing'], assertType);
+  /** Lazily created, as most nodes may not have custom properties. */
+  #customProperties: UndoableMap<string, CustomProperty> | undefined;
   #hasPart = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
   #identifier = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
   #isPartOf = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
   /** Bits of optional sets which are present, a set could be present and empty during `update()`. */
   #presence = 0;
   #temporal: string | undefined;
+
   #checkpointTemporal: string | undefined;
-  /** Lazily created, as most nodes may not have custom properties. */
-  #customProperties: UndoableMap<string, CustomProperty> | undefined;
+  #commit: NodeCommit | undefined;
   /**
    * Arrays modified since the last checkpoint or restore, including those which are no longer attached.
    *
    * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
    */
   #dirtyArrays: Set<UndoableArray<CustomPropertyValue>> | undefined;
+
+  #isUpdating = false;
   /**
    * Keys of custom properties modified during the current `update()`, they are validated on completion.
    *
    * Lazily created and reused across sessions to reduce memory pressure, it is cleared when `update()` completes or fails.
    */
   #modifiedCustomKeys: Set<string> | undefined;
+
   /**
    * Values of arrays when they were first modified in-place during the last `update()`, used by `#revert()`.
    *
@@ -361,8 +369,6 @@ class NodeImpl extends ProxyBase implements Node {
   #revertTemporal: string | undefined;
   /** `true` if the last `update()` could be reverted. */
   #revertible = false;
-  #isUpdating = false;
-  #commit: NodeCommit | undefined;
 
   static {
     _addPart = (node, key, identifier) => {
@@ -671,6 +677,11 @@ class NodeImpl extends ProxyBase implements Node {
     return { array, exposed };
   }
 
+  #deleteCustomProperty(key: string): void {
+    this.#snapshotCustomProperty(key);
+    this.#customProperties?.delete(key);
+  }
+
   #setCustomProperty(key: string, value: unknown): void {
     this.#assertUpdating();
 
@@ -701,11 +712,6 @@ class NodeImpl extends ProxyBase implements Node {
     // Always replace with a new array instead of overwriting the existing one in place.
     // Userland may still hold the existing array, e.g. switching values between 2 properties.
     (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, value));
-  }
-
-  #deleteCustomProperty(key: string): void {
-    this.#snapshotCustomProperty(key);
-    this.#customProperties?.delete(key);
   }
 
   /** Saves the custom property before it is first replaced or removed during `update()`, so it could be reverted. */
@@ -837,6 +843,13 @@ class NodeImpl extends ProxyBase implements Node {
     }
   }
 
+  /** Discards data of the last `update()` which is only needed by `#revert()`. */
+  #discardRevert(): void {
+    this.#revertible = false;
+    this.#arraySnapshots?.clear();
+    this.#customPropertySnapshots?.clear();
+  }
+
   /** Reverts changes made during the last `update()`, changes are still journaled and could be restored to the last checkpoint. */
   #revert(): void {
     if (!this.#revertible) {
@@ -879,13 +892,6 @@ class NodeImpl extends ProxyBase implements Node {
     this.#modifiedCustomKeys?.clear();
     this.#presence = this.#revertPresence;
     this.#temporal = this.#revertTemporal;
-  }
-
-  /** Discards data of the last `update()` which is only needed by `#revert()`. */
-  #discardRevert(): void {
-    this.#revertible = false;
-    this.#arraySnapshots?.clear();
-    this.#customPropertySnapshots?.clear();
   }
 
   #checkpoint(): void {

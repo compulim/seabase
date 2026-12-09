@@ -152,6 +152,11 @@ class Graph extends EventTarget {
     });
   }
 
+  /** Maps "identifier" (alias) to "@id". */
+  #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
+  /** Maps "@id" to graph entry. */
+  #state = createUndoableMap<NodeIdentifier, GraphEntry>();
+
   #editing = false;
 
   #delete(state: TransactionState, identifier: NodeIdentifier): boolean {
@@ -337,15 +342,6 @@ class Graph extends EventTarget {
     }
   }
 
-  /** Marks "@id" and "identifier" of the node as affected. */
-  #markAffected(state: TransactionState, node: NodeImpl): void {
-    const { affectedNodeIdentifiers } = state;
-
-    for (const identifier of allIdenitifers(node)) {
-      affectedNodeIdentifiers.add(identifier);
-    }
-  }
-
   /** Throws if any of the referenced "@id" does not exist in the graph. */
   #assertPartsExist(ownerAtId: NodeIdentifier, key: PartKey, partIds: ReadonlySet<NodeIdentifier>): void {
     for (const partId of partIds) {
@@ -380,10 +376,14 @@ class Graph extends EventTarget {
     }
   }
 
-  /** Maps "identifier" (alias) to "@id". */
-  #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
-  /** Maps "@id" to graph entry. */
-  #state = createUndoableMap<NodeIdentifier, GraphEntry>();
+  /** Marks "@id" and "identifier" of the node as affected. */
+  #markAffected(state: TransactionState, node: NodeImpl): void {
+    const { affectedNodeIdentifiers } = state;
+
+    for (const identifier of allIdenitifers(node)) {
+      affectedNodeIdentifiers.add(identifier);
+    }
+  }
 
   #queryEntryByAtId(atId: NodeIdentifier): GraphEntry | undefined {
     return this.#state.get(atId);

@@ -89,12 +89,14 @@ class JournaledSet<T> extends Set<T> {
   }
 
   #assertValue: AssertValue;
+
   /** Net changes since the last checkpoint or restore, `undefined` if there are none. */
   #journal: Map<T, typeof ADDED | typeof DELETED> | undefined;
-  /** Token of the current recording session, `undefined` if not recording. */
-  #recording: object | undefined;
+
   #recordedAdded: Set<T> | undefined;
   #recordedRemoved: Set<T> | undefined;
+  /** Token of the current recording session, `undefined` if not recording. */
+  #recording: object | undefined;
 
   static {
     internals.add = (set, value) => set.#add(value);

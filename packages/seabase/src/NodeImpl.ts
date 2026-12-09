@@ -5,7 +5,15 @@ import {
   type UndoableArray,
   type UndoableMap
 } from '@compulim/undoability';
-import { array, boolean, is, isoTimestamp, number, pipe, set, string, union } from 'valibot';
+import { is } from 'valibot';
+import assertAtTypeValue from './assertion/immediate/assertAtTypeValue.ts';
+import assertCustomPropertyKey from './assertion/immediate/assertCustomPropertyKey.ts';
+import assertCustomPropertyValue from './assertion/immediate/assertCustomPropertyValue.ts';
+import assertIdentifierValue from './assertion/immediate/assertIdentifierValue.ts';
+import assertNodeIdentifierElement from './assertion/immediate/assertNodeIdentifierElement.ts';
+import assertPartValue from './assertion/immediate/assertPartValue.ts';
+import assertTemporalValue from './assertion/immediate/assertTemporalValue.ts';
+import assertTypeElement from './assertion/immediate/assertTypeElement.ts';
 import {
   add as addToSet,
   checkpoint as checkpointSet,
@@ -27,11 +35,16 @@ type NodeCommit = (mode: 'checkpoint' | 'restore') => void;
 
 type PartKey = 'hasPart' | 'isPartOf';
 
-const ALL_PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
-
 type NodeUpdateResult = {
-  /** Net changes made to sets during the update, used by the graph to maintain aliases and auto-inverse parts. */
+  /** Changes made during the update, used by the graph to maintain aliases and auto-inverse parts, and to run assertions. */
   readonly changes: {
+    /**
+     * Keys of custom properties modified since the last checkpoint or restore, including removed ones.
+     *
+     * The set is live and owned by the node, it is cleared on checkpoint or restore.
+     */
+    readonly customKeys: ReadonlySet<string>;
+    /** Net changes made to the set during the update. */
     readonly hasPart: JournaledSetChanges<NodeIdentifier>;
     readonly identifier: JournaledSetChanges<NodeIdentifier>;
     readonly isPartOf: JournaledSetChanges<NodeIdentifier>;
@@ -53,23 +66,7 @@ const PRESENCE_IS_PART_OF = 4;
 
 const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
 
-// Values must be JSON-serializable, holes are rejected as they read as `undefined`.
-const customPropertyValueSchema = array(union([boolean(), number(), string()]));
-const nodeIdentifierPlainSetSchema = set(nodeIdentifierSchema);
-const temporalSchema = pipe(string(), isoTimestamp());
-const typeSetSchema = set(string());
-
-function assertNodeIdentifier(value: unknown): void {
-  if (!is(nodeIdentifierSchema, value)) {
-    throw new TypeError('Value must be a node identifier');
-  }
-}
-
-function assertType(value: unknown): void {
-  if (typeof value !== 'string') {
-    throw new TypeError('Value of "@type" must be a string');
-  }
-}
+const EMPTY_CUSTOM_KEYS: ReadonlySet<string> = EMPTY_SET;
 
 const NO_SET_CHANGES: JournaledSetChanges<never> = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
 
@@ -101,18 +98,10 @@ class SetProperty<T> {
   /** Stops recording of sets created during the recording, reused across sessions to reduce memory pressure. */
   #stopRecordingReplacements: (() => unknown)[] | undefined;
 
-  /** The base set of the last journaling session, used by `revert()`, `undefined` if it cannot be reverted. */
-  #lastBase: JournaledSet<T> | undefined;
-  /** Values of the base set when the last journaling session started, only populated if the set was replaced. */
-  #lastBaseValues: Set<T> | undefined;
-  /** Net changes of the last journaling session. */
-  #lastChanges: JournaledSetChanges<T> | undefined;
-
   checkpoint(): void {
     checkpointSet(this.current);
 
     this.#checkpointed = this.current;
-    this.#lastBase = this.#lastBaseValues = this.#lastChanges = undefined;
   }
 
   /** Replaces the attached set with a new set of the values, values must be validated. Must be called while recording. */
@@ -153,45 +142,6 @@ class SetProperty<T> {
     restoreSet(checkpointed);
 
     this.current = checkpointed;
-    this.#lastBase = this.#lastBaseValues = this.#lastChanges = undefined;
-  }
-
-  /**
-   * Reverts changes made during the last journaling session, including replacements, must be called after journaling stopped.
-   *
-   * Changes are made via friend functions, so they are still journaled and could be restored to the last checkpoint.
-   */
-  revert(): void {
-    const base = this.#lastBase;
-    const baseValues = this.#lastBaseValues;
-    const changes = this.#lastChanges;
-
-    if (!base || !changes) {
-      throw new Error('Set can only be reverted after journaling stopped');
-    }
-
-    this.#lastBase = this.#lastBaseValues = this.#lastChanges = undefined;
-
-    if (baseValues) {
-      // The set was replaced, the detached base set may have been modified afterward, rebuild it from its values.
-      for (const value of base) {
-        baseValues.has(value) || deleteFromSet(base, value);
-      }
-
-      for (const value of baseValues) {
-        addToSet(base, value);
-      }
-    } else {
-      for (const value of changes.added) {
-        deleteFromSet(base, value);
-      }
-
-      for (const value of changes.removed) {
-        addToSet(base, value);
-      }
-    }
-
-    this.current = base;
   }
 
   /**
@@ -205,7 +155,7 @@ class SetProperty<T> {
     }
 
     this.#base = this.current;
-    this.#baseValues = this.#lastBase = this.#lastBaseValues = this.#lastChanges = undefined;
+    this.#baseValues = undefined;
     this.#stopRecordingBase = recordChanges(this.current);
 
     let stopped = false;
@@ -217,14 +167,11 @@ class SetProperty<T> {
 
       stopped = true;
 
-      const base = this.#base;
       const baseChanges = this.#stopRecordingBase?.() ?? NO_SET_CHANGES;
       const baseValues = this.#baseValues;
       const stopRecordingReplacements = this.#stopRecordingReplacements;
 
       this.#base = this.#baseValues = this.#stopRecordingBase = undefined;
-      this.#lastBase = base;
-      this.#lastBaseValues = baseValues;
 
       if (stopRecordingReplacements?.length) {
         for (const stopRecording of stopRecordingReplacements) {
@@ -235,7 +182,7 @@ class SetProperty<T> {
       }
 
       if (!baseValues) {
-        return (this.#lastChanges = baseChanges);
+        return baseChanges;
       }
 
       let added: Set<T> | undefined;
@@ -249,8 +196,7 @@ class SetProperty<T> {
         this.current.has(value) || (removed ??= new Set()).add(value);
       }
 
-      return (this.#lastChanges =
-        added || removed ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_SET_CHANGES);
+      return added || removed ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_SET_CHANGES;
     };
   }
 }
@@ -280,7 +226,6 @@ function nodeOf(target: object): NodeImpl {
 
 let _addPart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
 let _deletePart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
-let _revertUpdate: (node: NodeImpl) => void;
 let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
 
 /**
@@ -328,12 +273,12 @@ class NodeImpl extends ProxyBase implements Node {
   [key: string]: unknown;
 
   #atId: NodeIdentifier;
-  #atType = new SetProperty<string>(['Thing'], assertType);
+  #atType = new SetProperty<string>(['Thing'], assertTypeElement);
   /** Lazily created, as most nodes may not have custom properties. */
   #customProperties: UndoableMap<string, CustomProperty> | undefined;
-  #hasPart = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
-  #identifier = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
-  #isPartOf = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifier);
+  #hasPart = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifierElement);
+  #identifier = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifierElement);
+  #isPartOf = new SetProperty<NodeIdentifier>(undefined, assertNodeIdentifierElement);
   /** Bits of optional sets which are present, a set could be present and empty during `update()`. */
   #presence = 0;
   #temporal: string | undefined;
@@ -349,30 +294,11 @@ class NodeImpl extends ProxyBase implements Node {
 
   #isUpdating = false;
   /**
-   * Keys of custom properties modified during the current `update()`, they are validated on completion.
+   * Keys of custom properties modified since the last checkpoint or restore, they are validated by assertions.
    *
-   * Lazily created and reused across sessions to reduce memory pressure, it is cleared when `update()` completes or fails.
+   * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
    */
   #modifiedCustomKeys: Set<string> | undefined;
-
-  /**
-   * Values of arrays when they were first modified in-place during the last `update()`, used by `#revert()`.
-   *
-   * Lazily created and reused across sessions to reduce memory pressure, it is cleared on next `update()`, checkpoint, or restore.
-   */
-  #arraySnapshots: Map<UndoableArray<CustomPropertyValue>, readonly CustomPropertyValue[]> | undefined;
-  /**
-   * Custom properties when they were first replaced or removed during the last `update()`, used by `#revert()`.
-   *
-   * Lazily created and reused across sessions to reduce memory pressure, it is cleared on next `update()`, checkpoint, or restore.
-   */
-  #customPropertySnapshots: Map<string, CustomProperty | undefined> | undefined;
-  /** Presence bits when the last `update()` started, used by `#revert()`. */
-  #revertPresence = 0;
-  /** "temporal" when the last `update()` started, used by `#revert()`. */
-  #revertTemporal: string | undefined;
-  /** `true` if the last `update()` could be reverted. */
-  #revertible = false;
 
   static {
     _addPart = (node, key, identifier) => {
@@ -397,7 +323,6 @@ class NodeImpl extends ProxyBase implements Node {
       return true;
     };
 
-    _revertUpdate = node => node.#revert();
     _update = (node, updater) => node.#update(updater);
 
     proxyHandler = {
@@ -486,11 +411,13 @@ class NodeImpl extends ProxyBase implements Node {
   set '@type'(value: unknown) {
     this.#assertUpdating();
 
-    if (typeof value === 'undefined') {
-      throw new TypeError('"@type" of a node is required');
+    if (value === this.#atType.current) {
+      return;
     }
 
-    this.#replaceSetValues(this.#atType, value, typeSetSchema, '"@type" must be a Set of string');
+    assertAtTypeValue(value);
+
+    this.#atType.replace(value);
   }
 
   get hasPart(): Set<NodeIdentifier> | undefined {
@@ -514,16 +441,12 @@ class NodeImpl extends ProxyBase implements Node {
       this.#presence &= ~PRESENCE_IDENTIFIER;
 
       return;
-    } else if (value instanceof Set && value.has(this.#atId)) {
-      throw new Error('Value of "@id" must not appear in the "identifier" property');
-    }
+    } else if (value !== this.#identifier.current) {
+      assertIdentifierValue(this.#atId, value);
 
-    this.#replaceSetValues(
-      this.#identifier,
-      value,
-      nodeIdentifierPlainSetSchema,
-      '"identifier" must be a Set of node identifier'
-    );
+      // The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
+      this.#identifier.replace(value);
+    }
 
     this.#presence |= PRESENCE_IDENTIFIER;
   }
@@ -543,9 +466,7 @@ class NodeImpl extends ProxyBase implements Node {
   set temporal(value: unknown) {
     this.#assertUpdating();
 
-    if (typeof value !== 'undefined' && !is(temporalSchema, value)) {
-      throw new TypeError('"temporal" must be an ISO timestamp');
-    }
+    assertTemporalValue(value);
 
     // String is immutable, it is safe to share.
     this.#temporal = value;
@@ -598,26 +519,6 @@ class NodeImpl extends ProxyBase implements Node {
     return keys;
   }
 
-  /**
-   * Replaces the set with a new set copied from the value, values are validated before modifying anything.
-   *
-   * The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
-   */
-  #replaceSetValues<T extends string>(
-    target: SetProperty<T>,
-    value: unknown,
-    schema: typeof nodeIdentifierPlainSetSchema | typeof typeSetSchema,
-    message: string
-  ): void {
-    if (value === target.current) {
-      return;
-    } else if (!is(schema, value)) {
-      throw new TypeError(message);
-    }
-
-    target.replace(value as unknown as ReadonlySet<T>);
-  }
-
   #setPartSet(key: PartKey, value: unknown): void {
     this.#assertUpdating();
 
@@ -630,11 +531,12 @@ class NodeImpl extends ProxyBase implements Node {
       this.#presence &= ~bit;
 
       return;
-    } else if (value instanceof Set && value.has(this.#atId)) {
-      throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
-    }
+    } else if (value !== partSet.current) {
+      assertPartValue(this.#atId, key, value);
 
-    this.#replaceSetValues(partSet, value, nodeIdentifierPlainSetSchema, `"${key}" must be a Set of node identifier`);
+      // The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
+      partSet.replace(value);
+    }
 
     this.#presence |= bit;
   }
@@ -644,10 +546,6 @@ class NodeImpl extends ProxyBase implements Node {
 
     const assertWritable = (): void => {
       this.#assertUpdating();
-
-      const arraySnapshots = (this.#arraySnapshots ??= new Map());
-
-      arraySnapshots.has(array) || arraySnapshots.set(array, Array.from(array));
 
       (this.#dirtyArrays ??= new Set()).add(array);
       (this.#modifiedCustomKeys ??= new Set()).add(key);
@@ -681,48 +579,31 @@ class NodeImpl extends ProxyBase implements Node {
     return { array, exposed };
   }
 
-  #deleteCustomProperty(key: string): void {
-    this.#snapshotCustomProperty(key);
-    this.#customProperties?.delete(key);
-  }
-
   #setCustomProperty(key: string, value: unknown): void {
     this.#assertUpdating();
 
-    if (key.startsWith('@')) {
-      if (typeof value === 'undefined') {
-        // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
-        return;
+    if (typeof value === 'undefined') {
+      // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
+      if (this.#customProperties?.delete(key)) {
+        (this.#modifiedCustomKeys ??= new Set()).add(key);
       }
 
-      throw new TypeError(`Property "${key}" is not supported`);
+      return;
     }
 
-    const customProperty = this.#customProperties?.get(key);
+    assertCustomPropertyKey(key);
 
-    if (typeof value === 'undefined') {
-      customProperty && this.#deleteCustomProperty(key);
-
+    if (value === this.#customProperties?.get(key)?.exposed) {
       return;
-    } else if (customProperty && value === customProperty.exposed) {
-      return;
-    } else if (!is(customPropertyValueSchema, value)) {
-      throw new TypeError(`Value of "${key}" must be an array of boolean, number, or string, without holes`);
     }
+
+    assertCustomPropertyValue(key, value);
 
     (this.#modifiedCustomKeys ??= new Set()).add(key);
-    this.#snapshotCustomProperty(key);
 
     // Always replace with a new array instead of overwriting the existing one in place.
     // Userland may still hold the existing array, e.g. switching values between 2 properties.
     (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, value));
-  }
-
-  /** Saves the custom property before it is first replaced or removed during `update()`, so it could be reverted. */
-  #snapshotCustomProperty(key: string): void {
-    const customPropertySnapshots = (this.#customPropertySnapshots ??= new Map());
-
-    customPropertySnapshots.has(key) || customPropertySnapshots.set(key, this.#customProperties?.get(key));
   }
 
   #update(updater: () => void): NodeUpdateResult {
@@ -738,19 +619,12 @@ class NodeImpl extends ProxyBase implements Node {
 
     let changes: NodeUpdateResult['changes'];
 
-    this.#arraySnapshots?.clear();
-    this.#customPropertySnapshots?.clear();
-    this.#revertPresence = this.#presence;
-    this.#revertTemporal = this.#temporal;
-    this.#revertible = false;
     this.#isUpdating = true;
 
-    let succeeded = false;
-
+    // Changes are kept even if the updater throws, the caller decides whether to restore them via the commit function.
+    // Assertions are not run here, they are run by the graph after the update.
     try {
       updater();
-
-      succeeded = true;
     } finally {
       // Absent sets must be empty, e.g. a set emptied by userland then removed.
       this.#presence & PRESENCE_HAS_PART || this.#hasPart.current.clear();
@@ -762,22 +636,13 @@ class NodeImpl extends ProxyBase implements Node {
       atTypeStopJournaling();
 
       changes = {
+        customKeys: this.#modifiedCustomKeys ?? EMPTY_CUSTOM_KEYS,
         hasPart: hasPartStopJournaling(),
         identifier: identifierStopJournaling(),
         isPartOf: isPartOfStopJournaling()
       };
 
-      this.#revertible = true;
-
-      succeeded || this.#revert();
-    }
-
-    try {
-      this.#validate(changes);
-    } catch (error) {
-      this.#revert();
-
-      throw error;
+      this.#normalize();
     }
 
     return {
@@ -786,120 +651,29 @@ class NodeImpl extends ProxyBase implements Node {
     };
   }
 
-  /** Validates the node after `update()`, removes empty custom properties and absent sets. */
-  #validate(changes: NodeUpdateResult['changes']): void {
-    // Sets could be replaced during the update, read them after the update.
-    const hasPart = this.#hasPart.current;
-    const identifier = this.#identifier.current;
-    const isPartOf = this.#isPartOf.current;
-
-    if (!this.#atType.current.size) {
-      throw new Error('"@type" must contain at least 1 value');
-    }
-
+  /** Removes empty custom properties and sets after `update()`, so they become absent. */
+  #normalize(): void {
     const customProperties = this.#customProperties;
     const modifiedCustomKeys = this.#modifiedCustomKeys;
 
     if (customProperties && modifiedCustomKeys?.size) {
-      try {
-        // Only modified custom properties are validated.
-        for (const key of modifiedCustomKeys) {
-          const customProperty = customProperties.get(key);
-
-          if (!customProperty) {
-            continue;
-          } else if (!is(customPropertyValueSchema, customProperty.array)) {
-            throw new TypeError(`Value of "${key}" must be an array of boolean, number, or string, without holes`);
-          }
-
-          customProperty.array.length || this.#deleteCustomProperty(key);
-        }
-      } finally {
-        modifiedCustomKeys.clear();
+      for (const key of modifiedCustomKeys) {
+        customProperties.get(key)?.array.length === 0 && customProperties.delete(key);
       }
     }
 
-    // Empty sets are absent.
+    this.#updatePresence();
+  }
+
+  /** Empty sets are absent. */
+  #updatePresence(): void {
     this.#presence =
-      (hasPart.size && PRESENCE_HAS_PART) |
-      (identifier.size && PRESENCE_IDENTIFIER) |
-      (isPartOf.size && PRESENCE_IS_PART_OF);
-
-    // Only added values are validated, this is O(changes).
-    const atId = this.#atId;
-
-    for (const alias of changes.identifier.added) {
-      if (alias === atId) {
-        throw new Error('Value of "@id" must not appear in the "identifier" property');
-      } else if (hasPart.has(alias)) {
-        throw new Error('"hasPart" property must not contains "@id" or "identifier" of this node');
-      } else if (isPartOf.has(alias)) {
-        throw new Error('"isPartOf" property must not contains "@id" or "identifier" of this node');
-      }
-    }
-
-    for (const key of ALL_PART_KEYS) {
-      for (const partId of changes[key].added) {
-        if (partId === atId || identifier.has(partId)) {
-          throw new Error(`"${key}" property must not contains "@id" or "identifier" of this node`);
-        }
-      }
-    }
-  }
-
-  /** Discards data of the last `update()` which is only needed by `#revert()`. */
-  #discardRevert(): void {
-    this.#revertible = false;
-    this.#arraySnapshots?.clear();
-    this.#customPropertySnapshots?.clear();
-  }
-
-  /** Reverts changes made during the last `update()`, changes are still journaled and could be restored to the last checkpoint. */
-  #revert(): void {
-    if (!this.#revertible) {
-      throw new Error('Only the last update() can be reverted, before any other changes');
-    }
-
-    this.#revertible = false;
-
-    this.#atType.revert();
-    this.#hasPart.revert();
-    this.#identifier.revert();
-    this.#isPartOf.revert();
-
-    const arraySnapshots = this.#arraySnapshots;
-
-    if (arraySnapshots?.size) {
-      for (const [array, values] of arraySnapshots) {
-        array.length = values.length;
-
-        for (let index = 0; index < values.length; index++) {
-          array[index] = values[index] as CustomPropertyValue;
-        }
-      }
-
-      arraySnapshots.clear();
-    }
-
-    const customPropertySnapshots = this.#customPropertySnapshots;
-
-    if (customPropertySnapshots?.size) {
-      const customProperties = this.#customProperties;
-
-      for (const [key, customProperty] of customPropertySnapshots) {
-        customProperty ? customProperties?.set(key, customProperty) : customProperties?.delete(key);
-      }
-
-      customPropertySnapshots.clear();
-    }
-
-    this.#modifiedCustomKeys?.clear();
-    this.#presence = this.#revertPresence;
-    this.#temporal = this.#revertTemporal;
+      (this.#hasPart.current.size && PRESENCE_HAS_PART) |
+      (this.#identifier.current.size && PRESENCE_IDENTIFIER) |
+      (this.#isPartOf.current.size && PRESENCE_IS_PART_OF);
   }
 
   #checkpoint(): void {
-    this.#discardRevert();
     this.#atType.checkpoint();
     this.#hasPart.checkpoint();
     this.#identifier.checkpoint();
@@ -917,19 +691,15 @@ class NodeImpl extends ProxyBase implements Node {
       dirtyArrays.clear();
     }
 
+    this.#modifiedCustomKeys?.clear();
     this.#checkpointTemporal = this.#temporal;
   }
 
   #restore(): void {
-    this.#discardRevert();
     this.#atType.restore();
     this.#hasPart.restore();
     this.#identifier.restore();
     this.#isPartOf.restore();
-
-    const hasPart = this.#hasPart.current;
-    const identifier = this.#identifier.current;
-    const isPartOf = this.#isPartOf.current;
 
     this.#customProperties?.[UndoableSymbol.restore]();
 
@@ -943,10 +713,8 @@ class NodeImpl extends ProxyBase implements Node {
       dirtyArrays.clear();
     }
 
-    this.#presence =
-      (hasPart.size && PRESENCE_HAS_PART) |
-      (identifier.size && PRESENCE_IDENTIFIER) |
-      (isPartOf.size && PRESENCE_IS_PART_OF);
+    this.#modifiedCustomKeys?.clear();
+    this.#updatePresence();
     this.#temporal = this.#checkpointTemporal;
   }
 }
@@ -977,20 +745,11 @@ function deletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): b
 }
 
 /**
- * Reverts changes made during the last `update()`, e.g. the graph found a conflict after the update.
- *
- * Must be called right after `update()` returned, before any other changes to the node, otherwise, throw.
- */
-function revertUpdate(node: NodeImpl): void {
-  _revertUpdate(node);
-}
-
-/**
  * Unlocks the node and calls the updater, throws if nested.
  *
- * After the updater returns, the node is validated. When the updater or the validation throws, changes made during
- * this update are reverted. Changes are still journaled, the caller could restore the node to the last checkpoint via
- * the commit function, which is stable per node and could be obtained earlier.
+ * Changes are kept even if the updater throws, and the node is not validated after the update, assertions are run by
+ * the caller. Changes are journaled, the caller could restore the node to the last checkpoint via the commit function,
+ * which is stable per node and could be obtained earlier.
  */
 function update(node: NodeImpl, updater: () => void): NodeUpdateResult {
   return _update(node, updater);
@@ -1001,7 +760,6 @@ export {
   assign,
   deletePart,
   NodeImpl,
-  revertUpdate,
   update,
   type CustomPropertyValue,
   type NodeCommit,

@@ -815,3 +815,171 @@ scenario(
   },
   facility
 );
+
+scenario(
+  'Graph.edit() with a caught post-upsert error',
+  bdd => {
+    bdd
+      .given('a graph with a person', createGraphWithPerson)
+
+      .when.oneOf([
+        [
+          'the error is not fixed',
+          ({ controller }) => {
+            let upsertError: unknown;
+
+            const editError = captureError(() =>
+              controller.edit(transaction => {
+                try {
+                  transaction.upsert('_:person', node => {
+                    node!['@type'].clear();
+                    (node!['name'] as string[]).push('Johnny');
+
+                    return node!;
+                  });
+                } catch (error) {
+                  upsertError = error;
+                }
+              })
+            );
+
+            return { editError, fixed: false, upsertError };
+          }
+        ],
+        [
+          'the error is fixed in the same transaction',
+          ({ controller }) => {
+            let upsertError: unknown;
+
+            const editError = captureError(() =>
+              controller.edit(transaction => {
+                try {
+                  transaction.upsert('_:person', node => {
+                    node!['@type'].clear();
+                    (node!['name'] as string[]).push('Johnny');
+
+                    return node!;
+                  });
+                } catch (error) {
+                  upsertError = error;
+                }
+
+                transaction.upsert('_:person', node => ({ ...node!, '@type': new Set(['Person']) }));
+              })
+            );
+
+            return { editError, fixed: true, upsertError };
+          }
+        ]
+      ])
+
+      .then('upsert() should throw', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty('message', '"@type" must contain at least 1 value')
+      )
+      .and('should keep changes of the failed upsert() only if fixed', ({ graph }, { fixed }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty(
+          'name',
+          fixed ? ['John Doe', 'Johnny'] : ['John Doe']
+        )
+      )
+      .and('edit() should throw only if not fixed', (_, { editError, fixed }) =>
+        fixed
+          ? expect(editError).toBeUndefined()
+          : expect(editError).toHaveProperty('message', '"@type" must contain at least 1 value')
+      )
+      .and('should commit or restore the node', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:person')!['@type'])).toEqual(['Person'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() with custom property modified in-place with invalid value',
+  bdd => {
+    bdd
+      .given('a graph with a person', createGraphWithPerson)
+
+      .when('a custom property is modified in-place with invalid value and the error is caught', ({ controller }) => {
+        let upsertError: unknown;
+
+        const editError = captureError(() =>
+          controller.edit(transaction => {
+            try {
+              transaction.upsert('_:person', node => {
+                (node!['name'] as unknown[]).push({});
+
+                return node!;
+              });
+            } catch (error) {
+              upsertError = error;
+            }
+
+            // Another upsert() on the node should throw again, as the error is not fixed.
+            transaction.upsert('_:person', node => node!);
+          })
+        );
+
+        return { editError, upsertError };
+      })
+
+      .then('upsert() should throw', (_, { upsertError }) => expect(upsertError).toBeInstanceOf(TypeError))
+      .and('edit() should throw', (_, { editError }) => expect(editError).toBeInstanceOf(TypeError))
+      .and('should restore the node', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() moving an identifier between nodes',
+  bdd => {
+    bdd
+      .given('a graph with a person', createGraphWithPerson)
+
+      .when(
+        'the identifier is claimed by another node before it is removed from the original node',
+        ({ controller }) => {
+          let upsertError: unknown;
+
+          const editError = captureError(() =>
+            controller.edit(transaction => {
+              try {
+                transaction.upsert('_:other', () => ({
+                  '@id': '_:other',
+                  '@type': new Set(['Person']),
+                  identifier: new Set(['urn:com-example:person-1'])
+                }));
+              } catch (error) {
+                upsertError = error;
+              }
+
+              transaction.upsert('_:person', node => {
+                node!.identifier!.delete('urn:com-example:person-1');
+
+                return node!;
+              });
+            })
+          );
+
+          return { editError, upsertError };
+        }
+      )
+
+      .then('upsert() should throw', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty(
+          'message',
+          '"identifier" of "urn:com-example:person-1" is already used by node "_:person"'
+        )
+      )
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should query the identifier to the other node', ({ graph }) =>
+        expect(graph.queryByIdentifier('urn:com-example:person-1')).toHaveProperty('@id', '_:other')
+      )
+      .and('should keep other identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('urn:com-example:person-2')).toHaveProperty('@id', '_:person')
+      );
+  },
+  facility
+);

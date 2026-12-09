@@ -1,12 +1,27 @@
 import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
+import assertAtIdNotUsed from './assertion/immediate/assertAtIdNotUsed.ts';
+import assertAtIdUnchanged from './assertion/immediate/assertAtIdUnchanged.ts';
+import assertAtTypeValue from './assertion/immediate/assertAtTypeValue.ts';
+import assertIdentifierValue from './assertion/immediate/assertIdentifierValue.ts';
+import assertInsertedIdentifier from './assertion/immediate/assertInsertedIdentifier.ts';
+import assertNodeObject from './assertion/immediate/assertNodeObject.ts';
+import assertPartValue from './assertion/immediate/assertPartValue.ts';
+import assertTemporalValue from './assertion/immediate/assertTemporalValue.ts';
+import assertPartExists from './assertion/postEdit/assertPartExists.ts';
+import assertAliasesUnique from './assertion/postUpsert/assertAliasesUnique.ts';
+import assertAtIdNotAliased from './assertion/postUpsert/assertAtIdNotAliased.ts';
+import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
+import assertCustomPropertiesValid from './assertion/postUpsert/assertCustomPropertiesValid.ts';
+import assertIdentifierNotSelfReferenced from './assertion/postUpsert/assertIdentifierNotSelfReferenced.ts';
+import assertPartsNotSelfReferenced from './assertion/postUpsert/assertPartsNotSelfReferenced.ts';
+import { type JournaledSetChanges } from './JournaledSet.ts';
 import { type Node } from './Node.ts';
 import {
   addPart,
   assign,
   deletePart,
   NodeImpl,
-  revertUpdate,
   update,
   type NodeCommit,
   type NodeUpdateResult,
@@ -38,20 +53,55 @@ type GraphEntry = {
   sortedPartIds?: readonly NodeIdentifier[] | undefined;
 };
 
+/** Data of a node modified by `upsert()` during the transaction, assertions are run on them. */
+type TouchedNode = {
+  /** Keys of custom properties modified during the transaction, the set is live and owned by the node. */
+  customKeys: ReadonlySet<string>;
+  /** Net values added to "hasPart" during the transaction, `undefined` if none. */
+  hasPart: Set<NodeIdentifier> | undefined;
+  /** Net values added to "identifier" during the transaction, `undefined` if none. */
+  identifier: Set<NodeIdentifier> | undefined;
+  /** Net values added to "isPartOf" during the transaction, `undefined` if none. */
+  isPartOf: Set<NodeIdentifier> | undefined;
+};
+
+/** A part referenced before the referenced node exists, e.g. the referenced node will be inserted later in the same transaction. */
+type PendingLink = {
+  readonly key: PartKey;
+  readonly ownerAtId: NodeIdentifier;
+  readonly partId: NodeIdentifier;
+};
+
 type TransactionState = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
   /** Commit functions of nodes modified during this transaction, they will be checkpointed on success or restored on failure. */
   readonly nodesToCommit: Set<NodeCommit>;
+  /** Auto-inverse of these parts are linked when the transaction is committed, after the referenced nodes are asserted to exist. */
+  readonly pendingLinks: PendingLink[];
+  /** Nodes modified by `upsert()` during this transaction, assertions are re-run on them when the transaction is committed. */
+  readonly touchedNodes: Map<NodeImpl, TouchedNode>;
 };
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 const INVERSE_PART_KEY = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
 
-function assertNode(value: unknown): asserts value is Node {
-  if (typeof value !== 'object' || value === null) {
-    throw new TypeError('Updater must return a node');
+/** Accumulates net values added to a set, returns `undefined` if nothing was ever added. */
+function accumulateAdded<T>(
+  accumulated: Set<T> | undefined,
+  { added, removed }: JournaledSetChanges<T>
+): Set<T> | undefined {
+  if (accumulated) {
+    for (const value of removed) {
+      accumulated.delete(value);
+    }
   }
+
+  for (const value of added) {
+    (accumulated ??= new Set()).add(value);
+  }
+
+  return accumulated;
 }
 
 type GraphChangeEventInit = {
@@ -84,11 +134,14 @@ class Graph extends EventTarget {
 
         const state: TransactionState = {
           affectedNodeIdentifiers: new Set(),
-          nodesToCommit: new Set()
+          nodesToCommit: new Set(),
+          pendingLinks: [],
+          touchedNodes: new Map()
         };
 
-        // Errors caught by userland are considered handled, the transaction will still be committed.
-        // upsert() and delete() always leave the graph consistent, so the transaction can be committed after their errors.
+        // Errors thrown by upsert() and delete() do not revert changes, userland could catch and fix them in the same transaction.
+        // When the transactor returns, all assertions are re-run, the graph must be consistent after a successful edit().
+        // If anything throws, the whole graph is restored, userland cannot stop it, they need to rerun the whole edit().
         let updating = false;
 
         const assertCallable = (): void => {
@@ -120,8 +173,10 @@ class Graph extends EventTarget {
               });
             }
           });
+
+          this.#assertTransaction(state);
         } catch (error) {
-          // Uncaught errors roll back the whole transaction.
+          // Uncaught errors and assertion errors roll back the whole transaction.
           for (const commit of state.nodesToCommit) {
             commit('restore');
           }
@@ -134,7 +189,7 @@ class Graph extends EventTarget {
           this.#editing = false;
         }
 
-        // Transactor returned, checkpoint all affected nodes and data structure.
+        // Transactor returned and assertions passed, checkpoint all affected nodes and data structure.
         for (const commit of state.nodesToCommit) {
           commit('checkpoint');
         }
@@ -176,7 +231,7 @@ class Graph extends EventTarget {
     if (node.identifier) {
       for (const alias of node.identifier) {
         state.affectedNodeIdentifiers.add(alias);
-        this.#identifierAliasMap.delete(alias);
+        this.#releaseAlias(atId, alias);
       }
     }
 
@@ -204,9 +259,7 @@ class Graph extends EventTarget {
     const entry = this.#queryEntryByIdentifier(identifier);
     let node: NodeImpl;
     let result: NodeUpdateResult;
-    // Errors thrown by the updater are rethrown after applying changes made before the error.
-    // Changes made before the error will be committed, so they are still checked. If a check fails, the node is reverted
-    // and the check error wins over the updater error, as it describes why the changes were not applied.
+    // Errors thrown by the updater are rethrown after changes made before the error are applied to the graph.
     let updaterError: { error: unknown } | undefined;
 
     if (entry) {
@@ -217,80 +270,53 @@ class Graph extends EventTarget {
       // Updater may modify the existing node in-place, it must be restored if the transaction is rolled back.
       nodesToCommit.add(entry.commit);
 
-      // Errors thrown by the updater are handled here, so changes made before the error are kept.
-      // Other errors, including validation errors, are thrown by update() after the node is reverted.
+      // Changes are never reverted, changes made before the error are applied to the graph and asserted.
       result = update(node, () => {
-        let nextNode: Node;
-
         try {
-          nextNode = updater(node);
+          const nextNode = updater(node);
+
+          if (nextNode !== node) {
+            assertNodeObject(nextNode);
+            assertAtIdUnchanged(atId, nextNode['@id']);
+
+            // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
+            assign(node, nextNode);
+          }
         } catch (error) {
           updaterError = { error };
-
-          return;
-        }
-
-        if (nextNode !== node) {
-          assertNode(nextNode);
-
-          // Update: "@id" is permanent.
-          if (nextNode['@id'] !== atId) {
-            throw new Error(`Updater must not change "@id" from "${atId}" to "${nextNode['@id']}"`);
-          }
-
-          // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
-          assign(node, nextNode);
         }
       });
     } else {
       const init = updater(undefined);
 
-      assertNode(init);
-
-      if (this.#state.has(init['@id'])) {
-        throw new Error(`"@id" of "${init['@id']}" is already used by another node`);
-      }
+      assertNodeObject(init);
+      assertAtIdNotUsed(init['@id'], this.#state);
 
       // Copy userland node into our node, so userland cannot modify it without upsert.
       // If anything throws before the node is added to the graph, the node is discarded.
       node = new NodeImpl(init['@id']);
       result = update(node, () => assign(node, init));
 
-      // Insert: the queried identifier must be either "@id" or one of the "identifier" of the new node.
-      if (node['@id'] !== identifier && !node.identifier?.has(identifier)) {
-        throw new Error(`Inserted node must have "${identifier}" in either "@id" or "identifier"`);
-      }
+      assertInsertedIdentifier(node, identifier);
+
+      // New node must be checkpointed on success, otherwise, its initial values would be restored on next failure.
+      nodesToCommit.add(result.commit);
+      this.#state.set(node['@id'], { commit: result.commit, node });
     }
 
     const atId = node['@id'];
     const { changes } = result;
-
-    try {
-      this.#assertConsistent(atId, changes);
-    } catch (error) {
-      // Conflicts with other nodes are only known after the update, revert the update to keep the graph consistent.
-      entry && revertUpdate(node);
-
-      // Check error wins over updater error (if any).
-      throw error;
-    }
-
-    // New node must be checkpointed on success, otherwise, its initial values would be restored on next failure.
-    entry || nodesToCommit.add(result.commit);
+    const touchedNode = this.#touch(state, node, changes);
 
     // The affected node list includes itself (both @id and "identifier", including removed ones).
     this.#markAffected(state, node);
 
     for (const alias of changes.identifier.removed) {
       affectedNodeIdentifiers.add(alias);
-      this.#identifierAliasMap.delete(alias);
+      this.#releaseAlias(atId, alias);
     }
 
-    for (const alias of changes.identifier.added) {
-      this.#identifierAliasMap.set(alias, atId);
-    }
-
-    entry || this.#state.set(atId, { commit: result.commit, node });
+    this.#claimAliases(atId, touchedNode.identifier);
 
     // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
     for (const partId of changes.hasPart.removed) {
@@ -309,61 +335,96 @@ class Graph extends EventTarget {
       this.#linkPart(state, atId, 'isPartOf', partId);
     }
 
+    // Assertion error wins over updater error (if any), as it describes what needs to be fixed before committing.
+    this.#assertTouchedNode(node, touchedNode);
+
     if (updaterError) {
       throw updaterError.error;
     }
   }
 
-  /** Throws if changes made to the node conflict with other nodes of the graph. */
-  #assertConsistent(atId: NodeIdentifier, changes: NodeUpdateResult['changes']): void {
-    // Fail-fast: nodes referenced by "hasPart"/"isPartOf" must already exist, so the graph is always consistent.
-    // Only added references are checked, existing references were checked when they were added.
-    this.#assertPartsExist(atId, 'hasPart', changes.hasPart.added);
-    this.#assertPartsExist(atId, 'isPartOf', changes.isPartOf.added);
+  /** Post-upsert: throws if the node is invalid, or conflicts with other nodes of the graph. */
+  #assertTouchedNode(node: NodeImpl, touchedNode: TouchedNode): void {
+    const atId = node['@id'];
+    const aliasMap = this.#identifierAliasMap;
+
+    assertAtTypeNotEmpty(node);
+    assertCustomPropertiesValid(node, touchedNode.customKeys);
+    touchedNode.hasPart && assertPartsNotSelfReferenced(node, 'hasPart', touchedNode.hasPart);
+    touchedNode.identifier && assertIdentifierNotSelfReferenced(node, touchedNode.identifier);
+    touchedNode.isPartOf && assertPartsNotSelfReferenced(node, 'isPartOf', touchedNode.isPartOf);
 
     // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
-    // - "identifier" can be updated by upsert, "@id" is permanent
-    // - "@id" of this node must not be used as an alias by another node
-    // - "identifier" of this node must not be used as "@id" or alias by another node
-    // Only added aliases are checked, existing aliases were checked when they were added.
-    const atIdAliasOf = this.#identifierAliasMap.get(atId);
+    assertAtIdNotAliased(atId, aliasMap);
+    touchedNode.identifier && assertAliasesUnique(atId, touchedNode.identifier, this.#state, aliasMap);
+  }
 
-    if (atIdAliasOf && atIdAliasOf !== atId) {
-      throw new Error(`"@id" of "${atId}" is already used as "identifier" by node "${atIdAliasOf}"`);
-    }
+  /** Post-edit: re-runs all assertions on nodes touched during the transaction, and links parts referenced before they existed. */
+  #assertTransaction(state: TransactionState): void {
+    for (const [node, touchedNode] of state.touchedNodes) {
+      const atId = node['@id'];
 
-    for (const alias of changes.identifier.added) {
-      if (this.#state.has(alias)) {
-        throw new Error(`"identifier" of "${alias}" is already used as "@id" by another node`);
+      if (this.#state.get(atId)?.node !== node) {
+        // The node is deleted.
+        continue;
       }
 
-      const aliasOf = this.#identifierAliasMap.get(alias);
+      // Immediate assertions, re-run on data modified during the transaction, e.g. modified in-place by userland.
+      assertAtTypeValue(node['@type']);
+      assertTemporalValue(node.temporal);
+      touchedNode.hasPart && assertPartValue(atId, 'hasPart', touchedNode.hasPart);
+      touchedNode.identifier && assertIdentifierValue(atId, touchedNode.identifier);
+      touchedNode.isPartOf && assertPartValue(atId, 'isPartOf', touchedNode.isPartOf);
 
-      if (aliasOf && aliasOf !== atId) {
-        throw new Error(`"identifier" of "${alias}" is already used by node "${aliasOf}"`);
+      // Aliases could be released by conflicting nodes later in the transaction, claim them before asserting.
+      this.#claimAliases(atId, touchedNode.identifier);
+
+      // Post-upsert assertions.
+      this.#assertTouchedNode(node, touchedNode);
+    }
+
+    // Post-edit assertions.
+    const nodes = this.#state;
+
+    for (const { key, ownerAtId, partId } of state.pendingLinks) {
+      // Skip if the part was removed afterward.
+      if (nodes.get(ownerAtId)?.node[key]?.has(partId)) {
+        assertPartExists(ownerAtId, key, partId, nodes, this.#identifierAliasMap);
+
+        this.#linkPart(state, ownerAtId, key, partId);
       }
     }
   }
 
-  /** Throws if any of the referenced "@id" does not exist in the graph. */
-  #assertPartsExist(ownerAtId: NodeIdentifier, key: PartKey, partIds: ReadonlySet<NodeIdentifier>): void {
-    for (const partId of partIds) {
-      if (this.#state.has(partId)) {
-        continue;
-      } else if (this.#identifierAliasMap.has(partId)) {
-        throw new Error(`"${key}" of node "${ownerAtId}" must reference "@id" instead of "identifier" of "${partId}"`);
-      }
+  /** Maps aliases to the node, unless they are already used by other nodes, conflicts are thrown by assertions. */
+  #claimAliases(atId: NodeIdentifier, aliases: Iterable<NodeIdentifier> | undefined): void {
+    if (aliases) {
+      const aliasMap = this.#identifierAliasMap;
 
-      throw new Error(`Node "${partId}" referenced by "${key}" of node "${ownerAtId}" does not exist`);
+      for (const alias of aliases) {
+        this.#state.has(alias) || aliasMap.has(alias) || aliasMap.set(alias, atId);
+      }
     }
+  }
+
+  /** Unmaps the alias, only if it is mapped to the node, it could be used by another node when the node failed to claim it. */
+  #releaseAlias(atId: NodeIdentifier, alias: NodeIdentifier): void {
+    this.#identifierAliasMap.get(alias) === atId && this.#identifierAliasMap.delete(alias);
   }
 
   /** "@id" was added to the part set of the owner node, add owner "@id" to the inverse part set of the referenced node. */
   #linkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
+    if (partId === ownerAtId) {
+      // Self-reference is invalid and will be thrown by assertions, do not link it.
+      return;
+    }
+
     const partEntry = this.#queryEntryByAtId(partId);
 
-    // Referenced node must exist, as checked by #assertPartsExist().
-    if (partEntry && addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
+    if (!partEntry) {
+      // Referenced node may be inserted later in the transaction, it will be asserted and linked on commit.
+      state.pendingLinks.push({ key, ownerAtId, partId });
+    } else if (addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
       state.nodesToCommit.add(partEntry.commit);
       this.#markAffected(state, partEntry.node);
     }
@@ -386,6 +447,24 @@ class Graph extends EventTarget {
     for (const identifier of allIdenitifers(node)) {
       affectedNodeIdentifiers.add(identifier);
     }
+  }
+
+  /** Accumulates changes made to the node during the transaction, so assertions can be re-run on them. */
+  #touch(state: TransactionState, node: NodeImpl, changes: NodeUpdateResult['changes']): TouchedNode {
+    let touchedNode = state.touchedNodes.get(node);
+
+    if (!touchedNode) {
+      touchedNode = { customKeys: changes.customKeys, hasPart: undefined, identifier: undefined, isPartOf: undefined };
+
+      state.touchedNodes.set(node, touchedNode);
+    }
+
+    touchedNode.customKeys = changes.customKeys;
+    touchedNode.hasPart = accumulateAdded(touchedNode.hasPart, changes.hasPart);
+    touchedNode.identifier = accumulateAdded(touchedNode.identifier, changes.identifier);
+    touchedNode.isPartOf = accumulateAdded(touchedNode.isPartOf, changes.isPartOf);
+
+    return touchedNode;
   }
 
   #queryEntryByAtId(atId: NodeIdentifier): GraphEntry | undefined {

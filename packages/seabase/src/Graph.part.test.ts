@@ -290,17 +290,54 @@ scenario(
         return { editError, upsertError };
       })
 
-      .then('upsert() should throw immediately', (_, { upsertError }) =>
-        expect(upsertError).toHaveProperty(
+      .then('upsert() should not throw', (_, { upsertError }) => expect(upsertError).toBeUndefined())
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should insert the child', ({ graph }) => expect(partsOf(graph, '_:m-3', 'isPartOf')).toEqual(['_:c-3']))
+      .and('should link the parent to the child', ({ graph }) =>
+        expect(partsOf(graph, '_:c-3', 'hasPart')).toEqual(['_:m-3'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'referencing a node which does not exist when the transaction is committed',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createGraphWithConversation)
+
+      .when('a child references a parent which is never inserted', ({ controller }) => {
+        let upsertError: unknown;
+
+        const editError = captureError(() =>
+          controller.edit(transaction => {
+            transaction.upsert('_:c-2', node => ({ ...node!, name: ['Second'] }));
+
+            try {
+              transaction.upsert('_:m-3', () => ({
+                '@id': '_:m-3',
+                '@type': new Set(['Message']),
+                isPartOf: new Set(['_:c-3'])
+              }));
+            } catch (error) {
+              upsertError = error;
+            }
+          })
+        );
+
+        return { editError, upsertError };
+      })
+
+      .then('upsert() should not throw', (_, { upsertError }) => expect(upsertError).toBeUndefined())
+      .and('edit() should throw', (_, { editError }) =>
+        expect(editError).toHaveProperty(
           'message',
           'Node "_:c-3" referenced by "isPartOf" of node "_:m-3" does not exist'
         )
       )
-      .and('edit() should not throw as the error is caught', (_, { editError }) => expect(editError).toBeUndefined())
       .and('should not insert the child', ({ graph }) => expect(graph.queryByIdentifier('_:m-3')).toBeUndefined())
-      .and('should insert the parent', ({ graph }) => expect(graph.queryByIdentifier('_:c-3')).toBeDefined())
-      .and('should not link the parent to the child', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:c-3')).not.toHaveProperty('hasPart')
+      .and('should restore other node', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:c-2')).not.toHaveProperty('name')
       );
   },
   facility
@@ -487,77 +524,95 @@ scenario(
 );
 
 scenario(
-  'committing after a conflict is caught',
+  'catching a conflict in upsert()',
   bdd => {
     bdd
       .given('a graph with a conversation', createGraphWithConversation)
 
-      .when('a conflicting upsert() is caught inside the transaction', ({ controller }) => {
-        let upsertError: unknown;
+      .when.oneOf([
+        [
+          'the conflict is not fixed',
+          ({ controller }) => {
+            let upsertError: unknown;
 
-        const editError = captureError(() =>
-          controller.edit(transaction => {
-            transaction.upsert('_:c-2', node => ({ ...node!, name: ['Second'] }));
+            const editError = captureError(() =>
+              controller.edit(transaction => {
+                transaction.upsert('_:c-2', node => ({ ...node!, name: ['Second'] }));
 
-            try {
-              transaction.upsert('_:c-1', node => {
-                node!.hasPart!.delete('_:m-1');
-                node!.name = ['First'];
-                node!.hasPart!.add('_:m-3'); // Conflict: the node does not exist.
+                try {
+                  transaction.upsert('_:c-1', node => {
+                    node!.name = ['First'];
+                    node!.identifier!.add('_:c-2'); // Conflict: used as "@id" by another node.
 
-                return node!;
-              });
-            } catch (error) {
-              upsertError = error;
-            }
-          })
-        );
+                    return node!;
+                  });
+                } catch (error) {
+                  upsertError = error;
+                }
+              })
+            );
 
-        return { editError, upsertError };
-      })
+            return { editError, fixed: false, upsertError };
+          }
+        ],
+        [
+          'the conflict is fixed in the same transaction',
+          ({ controller }) => {
+            let upsertError: unknown;
+
+            const editError = captureError(() =>
+              controller.edit(transaction => {
+                transaction.upsert('_:c-2', node => ({ ...node!, name: ['Second'] }));
+
+                try {
+                  transaction.upsert('_:c-1', node => {
+                    node!.name = ['First'];
+                    node!.identifier!.add('_:c-2'); // Conflict: used as "@id" by another node.
+
+                    return node!;
+                  });
+                } catch (error) {
+                  upsertError = error;
+                }
+
+                transaction.upsert('_:c-1', node => {
+                  node!.identifier!.delete('_:c-2');
+
+                  return node!;
+                });
+              })
+            );
+
+            return { editError, fixed: true, upsertError };
+          }
+        ]
+      ])
 
       .then('upsert() should throw', (_, { upsertError }) =>
         expect(upsertError).toHaveProperty(
           'message',
-          'Node "_:m-3" referenced by "hasPart" of node "_:c-1" does not exist'
+          '"identifier" of "_:c-2" is already used as "@id" by another node'
         )
       )
-      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
-      .and('should revert the conflicting upsert()', ({ graph }) => {
-        expect(partsOf(graph, '_:c-1', 'hasPart')).toEqual(['_:m-1', '_:m-2']);
-        expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('name');
-        expect(partsOf(graph, '_:m-1', 'isPartOf')).toEqual(['_:c-1']);
-      })
-      .and('should keep other upsert()', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:c-2')).toHaveProperty('name', ['Second'])
+      .and('edit() should throw only if not fixed', (_, { editError, fixed }) =>
+        fixed
+          ? expect(editError).toBeUndefined()
+          : expect(editError).toHaveProperty(
+              'message',
+              '"identifier" of "_:c-2" is already used as "@id" by another node'
+            )
       )
+      .and('should commit or restore the conflicting node', ({ graph }, { fixed }) => {
+        fixed
+          ? expect(graph.queryByIdentifier('_:c-1')).toHaveProperty('name', ['First'])
+          : expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('name');
 
-      .when('the transaction is rolled back afterward', ({ controller }) =>
-        captureError(() =>
-          controller.edit(transaction => {
-            transaction.upsert('_:c-2', node => ({ ...node!, name: ['Third'] }));
-
-            try {
-              transaction.upsert('_:c-1', node => {
-                node!.name = ['First'];
-                node!.identifier!.add('_:c-2'); // Conflict: used as "@id" by another node.
-
-                return node!;
-              });
-            } catch {}
-
-            throw new Error('Artificial error');
-          })
-        )
-      )
-
-      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
-      .and('should restore the conflicting node', ({ graph }) => {
-        expect(graph.queryByIdentifier('_:c-1')).not.toHaveProperty('name');
         expect(Array.from(graph.queryByIdentifier('_:c-1')!.identifier!)).toEqual(['urn:com-example:c-1']);
       })
-      .and('should restore other node', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:c-2')).toHaveProperty('name', ['Second'])
+      .and('should commit or restore other node', ({ graph }, { fixed }) =>
+        fixed
+          ? expect(graph.queryByIdentifier('_:c-2')).toHaveProperty('name', ['Second'])
+          : expect(graph.queryByIdentifier('_:c-2')).not.toHaveProperty('name')
       );
   },
   facility

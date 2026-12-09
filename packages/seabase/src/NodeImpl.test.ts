@@ -1,8 +1,12 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
+import assertCustomPropertiesValid from './assertion/postUpsert/assertCustomPropertiesValid.ts';
+import assertIdentifierNotSelfReferenced from './assertion/postUpsert/assertIdentifierNotSelfReferenced.ts';
+import assertPartsNotSelfReferenced from './assertion/postUpsert/assertPartsNotSelfReferenced.ts';
 import { type Node } from './Node.ts';
-import { addPart, assign, deletePart, NodeImpl, revertUpdate, update, type NodeCommit } from './NodeImpl.ts';
+import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -98,7 +102,9 @@ scenario(
 
       .when('"@type" is emptied', node => captureError(() => update(node, () => node['@type'].clear())))
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('update() should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should be emptied', node => expect(node['@type'].size).toBe(0))
+      .and('post-upsert assertion should throw', node => expect(() => assertAtTypeNotEmpty(node)).toThrow())
 
       .when('update() is nested', node => captureError(() => update(node, () => update(node, () => {}))))
 
@@ -116,15 +122,18 @@ scenario(
       .given('a node', () => new NodeImpl('_:a'))
 
       .when('custom array has holes', node =>
-        captureError(() =>
-          update(node, () => {
-            node['name'] = ['John Doe'];
-            (node['name'] as string[])[2] = 'Mary';
-          })
-        )
+        update(node, () => {
+          node['name'] = ['John Doe'];
+          (node['name'] as string[])[2] = 'Mary';
+        })
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error));
+      .then('should report the modified custom property', (_, { changes }) =>
+        expect(Array.from(changes.customKeys)).toEqual(['name'])
+      )
+      .and('post-upsert assertion should throw', (node, { changes }) =>
+        expect(() => assertCustomPropertiesValid(node, changes.customKeys)).toThrow(TypeError)
+      );
   },
   facility
 );
@@ -239,116 +248,52 @@ scenario(
 );
 
 scenario(
-  'NodeImpl reverting a failed update()',
+  'NodeImpl failed update()',
   bdd => {
     bdd
-      .given('a node checkpointed and modified', () => {
+      .given('a node checkpointed', () => {
         const node = new NodeImpl('_:a');
 
         const { commit } = update(node, () => {
           node['@type'] = new Set(['Person']);
           node.hasPart = new Set<NodeIdentifier>(['_:b']);
           node['name'] = ['John Doe'];
-          node['title'] = ['Engineer'];
           node.temporal = '1970-01-01T00:00:00.000Z';
         });
 
         commit('checkpoint');
 
-        update(node, () => {
-          (node['name'] as string[]).push('Johnny');
-        });
-
-        const name = node['name'] as string[];
-        const title = node['title'] as string[];
-
-        return { commit, name, node, title };
+        return { commit, node };
       })
 
-      .when.oneOf([
-        [
-          'the updater throws',
-          ({ node }) =>
-            captureError(() =>
-              update(node, () => {
-                node['@type'].add('Employee');
-                node.hasPart = new Set<NodeIdentifier>(['_:c']);
-                (node['name'] as string[])[0] = 'Mary Doe';
-                node['title'] = ['Manager'];
-                node['nickname'] = ['Mary'];
-                node.identifier = new Set<NodeIdentifier>(['_:d']);
-                node.temporal = undefined;
+      .when('the updater throws', ({ node }) =>
+        captureError(() =>
+          update(node, () => {
+            node['@type'].add('Employee');
+            node.hasPart = new Set<NodeIdentifier>(['_:c']);
+            (node['name'] as string[])[0] = 'Mary Doe';
+            node.temporal = undefined;
 
-                throw new Error('Artificial error');
-              })
-            )
-        ],
-        [
-          'the validation throws',
-          ({ node }) =>
-            captureError(() =>
-              update(node, () => {
-                node['@type'].add('Employee');
-                node.hasPart = new Set<NodeIdentifier>(['_:c']);
-                (node['name'] as string[])[0] = 'Mary Doe';
-                node['title'] = ['Manager'];
-                node['nickname'] = ['Mary'];
-                node.identifier = new Set<NodeIdentifier>(['_:d']);
-                node.identifier.add('_:a'); // Conflict: "@id" in "identifier".
-                node.temporal = undefined;
-              })
-            )
-        ]
-      ])
+            throw new Error('Artificial error');
+          })
+        )
+      )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should revert "@type"', ({ node }) => expect(Array.from(node['@type'])).toEqual(['Person']))
-      .and('should revert "hasPart"', ({ node }) => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
-      .and('should revert "identifier"', ({ node }) => expect(node.identifier).toBeUndefined())
-      .and('should revert custom properties', ({ name, node, title }) => {
-        expect(node['name']).toBe(name);
-        expect(Array.from(name)).toEqual(['John Doe', 'Johnny']);
-        expect(node['title']).toBe(title);
-        expect(Array.from(title)).toEqual(['Engineer']);
-        expect('nickname' in node).toBe(false);
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
+      .and('should keep changes made before the error', ({ node }) => {
+        expect(Array.from(node['@type'])).toEqual(['Person', 'Employee']);
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:c']);
+        expect(Array.from(node['name'] as string[])).toEqual(['Mary Doe']);
+        expect(node.temporal).toBeUndefined();
       })
-      .and('should revert "temporal"', ({ node }) => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'))
       .and('should restore to the last checkpoint', ({ commit, node }) => {
         commit('restore');
 
-        expect(Array.from(node['name'] as string[])).toEqual(['John Doe']);
+        expect(Array.from(node['@type'])).toEqual(['Person']);
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
+        expect(Array.from(node['name'] as string[])).toEqual(['John Doe']);
+        expect(node.temporal).toBe('1970-01-01T00:00:00.000Z');
       });
-  },
-  facility
-);
-
-scenario(
-  'NodeImpl revertUpdate()',
-  bdd => {
-    bdd
-      .given('a node', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
-          node['name'] = ['John Doe'];
-        });
-
-        return node;
-      })
-
-      .when('reverted after update()', node => {
-        update(node, () => {
-          (node['name'] as string[])[0] = 'Mary Doe';
-          node.isPartOf = new Set<NodeIdentifier>(['_:b']);
-        });
-
-        revertUpdate(node);
-      })
-
-      .then('should revert custom property', node => expect(Array.from(node['name'] as string[])).toEqual(['John Doe']))
-      .and('should revert "isPartOf"', node => expect(node.isPartOf).toBeUndefined())
-      .and('should throw when reverted again', node => expect(() => revertUpdate(node)).toThrow());
   },
   facility
 );
@@ -697,13 +642,19 @@ scenario(
   facility
 );
 
-/** Updates the node, on failure, restores the node like the graph does and returns the error. */
+/** Updates the node and runs post-upsert assertions, on failure, restores the node like the graph does and returns the error. */
 function tryUpdate(node: NodeImpl, fn: () => void): unknown {
   const { commit } = update(node, () => {});
 
   commit('checkpoint');
 
-  const error = captureError(() => update(node, fn));
+  const error = captureError(() => {
+    const { changes } = update(node, fn);
+
+    assertIdentifierNotSelfReferenced(node, changes.identifier.added);
+    assertPartsNotSelfReferenced(node, 'hasPart', changes.hasPart.added);
+    assertPartsNotSelfReferenced(node, 'isPartOf', changes.isPartOf.added);
+  });
 
   commit(error ? 'restore' : 'checkpoint');
 

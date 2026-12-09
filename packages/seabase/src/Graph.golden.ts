@@ -1627,11 +1627,13 @@ scenario(
           }
         ]
       ])
-      .then('upsert() should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
-      .and('edit() should not throw as the failed node is not inserted', (_, outcome) =>
-        assert.equal(outcome.outerError, undefined)
+      .then('upsert() should not throw as the referenced node could be inserted later', (_, outcome) =>
+        assert.equal(outcome.innerError, undefined)
       )
-      .and('should not insert the failed node', precondition => {
+      .and('edit() should throw as the referenced node is not inserted', (_, outcome) =>
+        assert.equal(outcome.outerError instanceof Error, true)
+      )
+      .and('should not insert the node', precondition => {
         assert.equal(precondition.graph.queryByIdentifier('_:conversation'), undefined);
         assert.equal(precondition.graph.queryByIdentifier('_:message-1'), undefined);
       });

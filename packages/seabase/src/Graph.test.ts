@@ -1094,10 +1094,10 @@ scenario(
           })
         ],
         [
-          'the returned node references a non-existent part',
+          'the returned node references itself as part',
           ({ controller }) => ({
-            expectedMessage: 'Node "_:c-404" referenced by "isPartOf" of node "_:person" does not exist',
-            ...upsertAndCatch(controller, node => ({ ...node, isPartOf: new Set(['_:c-404']), name: ['Johnny'] }))
+            expectedMessage: '"isPartOf" property must not contains "@id" or "identifier" of this node',
+            ...upsertAndCatch(controller, node => ({ ...node, isPartOf: new Set(['_:person']), name: ['Johnny'] }))
           })
         ],
         [

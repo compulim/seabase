@@ -1678,3 +1678,59 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'upserting with spread-clone of another node should not link to its custom properties',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('2 nodes', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('upserting first node with second node then modify the second node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => {
+            const secondNode = precondition.graph.queryByIdentifier('_:person-2');
+
+            assert(secondNode);
+
+            // Upsert should clone the custom property as the return value is a spread clone and not NodeImpl.
+            return { ...secondNode, '@id': '_:person-1' };
+          });
+
+          transaction.upsert('_:person-2', node => {
+            assert(node);
+            assertPerson(node);
+            assert(node.name);
+
+            node.name[0] = 'Jane Doe';
+
+            return node;
+          });
+        });
+      })
+      .then('first node custom property should not link to second node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['Mary Doe']);
+      });
+  },
+  NodeTest
+);

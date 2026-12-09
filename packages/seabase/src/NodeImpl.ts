@@ -1,5 +1,4 @@
 import {
-  createUndoableArray,
   createUndoableMap,
   Symbol as UndoableSymbol,
   type UndoableArray,
@@ -15,6 +14,11 @@ import assertPartValue from './assertion/immediate/assertPartValue.ts';
 import assertTemporalValue from './assertion/immediate/assertTemporalValue.ts';
 import assertTypeElement from './assertion/immediate/assertTypeElement.ts';
 import {
+  createCustomPropertyArray,
+  type CustomPropertyArray,
+  type CustomPropertyValue
+} from './createCustomPropertyArray.ts';
+import {
   add as addToSet,
   checkpoint as checkpointSet,
   create as createSet,
@@ -28,22 +32,14 @@ import { type Node } from './Node.ts';
 import { EMPTY_SET } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
-type CustomPropertyValue = boolean | number | string;
-
 /** Saves (`"checkpoint"`) or discards (`"restore"`) all changes made to the node since the last checkpoint or restore. */
 type NodeCommit = (mode: 'checkpoint' | 'restore') => void;
 
 type PartKey = 'hasPart' | 'isPartOf';
 
 type NodeUpdateResult = {
-  /** Changes made during the update, used by the graph to maintain aliases and auto-inverse parts, and to run assertions. */
+  /** Changes made during the update, used by the graph to maintain aliases and auto-inverse parts. */
   readonly changes: {
-    /**
-     * Keys of custom properties modified since the last checkpoint or restore, including removed ones.
-     *
-     * The set is live and owned by the node, it is cleared on checkpoint or restore.
-     */
-    readonly customKeys: ReadonlySet<string>;
     /** Net changes made to the set during the update. */
     readonly hasPart: JournaledSetChanges<NodeIdentifier>;
     readonly identifier: JournaledSetChanges<NodeIdentifier>;
@@ -53,20 +49,11 @@ type NodeUpdateResult = {
   readonly commit: NodeCommit;
 };
 
-type CustomProperty = {
-  /** Internal undoable array. */
-  readonly array: UndoableArray<CustomPropertyValue>;
-  /** Exposed to userland, writes are only allowed inside `update()`. */
-  readonly exposed: CustomPropertyValue[];
-};
-
 const PRESENCE_HAS_PART = 1;
 const PRESENCE_IDENTIFIER = 2;
 const PRESENCE_IS_PART_OF = 4;
 
 const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
-
-const EMPTY_CUSTOM_KEYS: ReadonlySet<string> = EMPTY_SET;
 
 const NO_SET_CHANGES: JournaledSetChanges<never> = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
 
@@ -266,7 +253,7 @@ class NodeImpl implements Node {
   #atId: NodeIdentifier;
   #atType = new SetProperty<string>(assertTypeElement);
   /** Lazily created, as most nodes may not have custom properties. */
-  #customProperties: UndoableMap<string, CustomProperty> | undefined;
+  #customProperties: UndoableMap<string, CustomPropertyArray> | undefined;
   #hasPart = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
   #identifier = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
   #isPartOf = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
@@ -285,7 +272,7 @@ class NodeImpl implements Node {
 
   #isUpdating = false;
   /**
-   * Keys of custom properties modified since the last checkpoint or restore, they are validated by assertions.
+   * Keys of custom properties modified since the last checkpoint or restore, empty ones are removed after `update()`.
    *
    * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
    */
@@ -635,42 +622,15 @@ class NodeImpl implements Node {
     this.#replaceSet(partSet, key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF, value);
   }
 
-  #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomProperty {
-    const array = createUndoableArray<CustomPropertyValue>(values);
-
-    const assertWritable = (): void => {
+  #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomPropertyArray {
+    const customPropertyArray = createCustomPropertyArray(key, values, () => {
       this.#assertUpdating();
 
-      (this.#dirtyArrays ??= new Set()).add(array);
+      (this.#dirtyArrays ??= new Set()).add(customPropertyArray.array);
       (this.#modifiedCustomKeys ??= new Set()).add(key);
-    };
-
-    // Reads are forwarded as-is, writes are only allowed inside update().
-    const exposed: CustomPropertyValue[] = new Proxy(array, {
-      defineProperty(target, property, descriptor) {
-        assertWritable();
-
-        return Reflect.defineProperty(target, property, descriptor);
-      },
-      deleteProperty(target, property) {
-        assertWritable();
-
-        return Reflect.deleteProperty(target, property);
-      },
-      preventExtensions() {
-        throw new TypeError('Cannot prevent extensions on a property of a node');
-      },
-      set(target, property, value, receiver) {
-        assertWritable();
-
-        return Reflect.set(target, property, value, receiver === exposed ? target : receiver);
-      },
-      setPrototypeOf() {
-        throw new TypeError('Cannot set prototype on a property of a node');
-      }
     });
 
-    return { array, exposed };
+    return customPropertyArray;
   }
 
   #setCustomProperty(key: string, value: unknown): void {
@@ -733,7 +693,6 @@ class NodeImpl implements Node {
       stopJournalingAtType();
 
       changes = {
-        customKeys: this.#modifiedCustomKeys ?? EMPTY_CUSTOM_KEYS,
         hasPart: stopJournalingHasPart(),
         identifier: stopJournalingIdentifier(),
         isPartOf: stopJournalingIsPartOf()

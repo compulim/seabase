@@ -954,7 +954,7 @@ scenario(
               upsertError = error;
             }
 
-            // Another upsert() on the node should throw again, as the error is not fixed.
+            // Invalid value is rejected immediately, the node remains valid.
             transaction.upsert('_:person', node => node!);
           })
         );
@@ -962,9 +962,11 @@ scenario(
         return { editError, upsertError };
       })
 
-      .then('upsert() should throw', (_, { upsertError }) => expect(upsertError).toBeInstanceOf(TypeError))
-      .and('edit() should throw', (_, { editError }) => expect(editError).toBeInstanceOf(TypeError))
-      .and('should restore the node', ({ graph }) =>
+      .then('upsert() should throw', (_, { upsertError }) =>
+        expect(upsertError).toHaveProperty('message', 'Element of "name" must be a boolean, number, or string')
+      )
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should not push the invalid value', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       );
   },
@@ -1228,7 +1230,7 @@ scenario(
 );
 
 scenario(
-  'Graph.edit() returning a node carrying an unfixed in-place error of a caught upsert()',
+  'Graph.edit() returning a node after an in-place error of a caught upsert()',
   bdd => {
     bdd
       .given('a graph with a person', createGraphWithPerson)
@@ -1259,20 +1261,17 @@ scenario(
         return { editError, upsertErrors };
       })
 
-      .then('both upsert() should throw', (_, { upsertErrors }) =>
+      .then('only the first upsert() should throw', (_, { upsertErrors }) =>
         expect(upsertErrors.map(error => (error as Error).message)).toEqual([
-          'Value of "name" must be an array of boolean, number, or string, without holes',
-          'Value of "name" must be an array of boolean, number, or string, without holes'
+          'Element of "name" must be a boolean, number, or string'
         ])
       )
-      .and('edit() should throw', (_, { editError }) =>
-        expect(editError).toHaveProperty(
-          'message',
-          'Value of "name" must be an array of boolean, number, or string, without holes'
-        )
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should not push the invalid value', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       )
-      .and('should not apply the returned node', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).not.toHaveProperty('nickname')
+      .and('should apply the returned node', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('nickname', ['Johnny'])
       );
   },
   facility

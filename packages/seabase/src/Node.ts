@@ -15,6 +15,14 @@ import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
  *
  * Other properties are custom properties, their values must be array of `boolean`, `number`, or `string`.
  *
+ * Custom property arrays are validated on every write, invalid writes throw immediately and leave the array unchanged:
+ *
+ * - elements must be `boolean`, `number` (except `NaN`), or `string`, holes are not allowed
+ * - growing `length` no longer works (e.g. `array.length = 10` throws), shrinking `length` is supported
+ * - writing an element beyond `length` or deleting an element throws, use `push()` or `splice()` instead
+ * - call mutating methods on the array itself (e.g. `array.splice(0, 1)`), generic calls such as
+ *   `Array.prototype.splice.call(array, 0, 1)` may throw halfway through
+ *
  * Optional properties are absent (`undefined`) when they are empty, userland should create them lazily:
  *
  * ```ts

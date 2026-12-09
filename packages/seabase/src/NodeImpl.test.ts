@@ -2,7 +2,6 @@ import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
-import assertCustomPropertiesValid from './assertion/postUpsert/assertCustomPropertiesValid.ts';
 import assertNotSelfReferenced from './assertion/postUpsert/assertNotSelfReferenced.ts';
 import { type Node } from './Node.ts';
 import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
@@ -119,21 +118,30 @@ scenario(
   'NodeImpl with custom array having holes',
   bdd => {
     bdd
-      .given('a node', () => new NodeImpl('_:a'))
+      .given('a node with a custom property', () => {
+        const node = new NodeImpl('_:a');
 
-      .when('custom array has holes', node =>
         update(node, () => {
+          node['@type'] = new Set(['Person']);
           node['name'] = ['John Doe'];
-          (node['name'] as string[])[2] = 'Mary';
-        })
+        });
+
+        return node;
+      })
+
+      .when('an element is written beyond length', node =>
+        captureError(() => update(node, () => ((node['name'] as string[])[2] = 'Mary')))
       )
 
-      .then('should report the modified custom property', (_, { changes }) =>
-        expect(Array.from(changes.customKeys)).toEqual(['name'])
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .and('should not change the custom property', node => expect(node['name']).toEqual(['John Doe']))
+
+      .when('an invalid element is pushed', node =>
+        captureError(() => update(node, () => (node['name'] as unknown[]).push({})))
       )
-      .and('post-upsert assertion should throw', (node, { changes }) =>
-        expect(() => assertCustomPropertiesValid(node, changes.customKeys)).toThrow(TypeError)
-      );
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .and('should not change the custom property', node => expect(node['name']).toEqual(['John Doe']));
   },
   facility
 );

@@ -1632,3 +1632,49 @@ scenario(
   },
   NodeTest
 );
+
+scenario(
+  'deleting a referenced node in same transaction',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when(
+        'a parent and child node is inserted and the child node is deleted at the end of the transaction',
+        precondition => {
+          let error: any;
+          let deleteReturnValue: boolean | undefined;
+
+          try {
+            precondition.controller.edit(transaction => {
+              transaction.upsert('_:message-1', () => ({
+                '@id': '_:message-1',
+                '@type': new Set(['Message'])
+              }));
+
+              transaction.upsert('_:conversation', () => ({
+                '@id': '_:conversation',
+                '@type': new Set(['Conversation']),
+                hasPart: new Set(['_:message-1'])
+              }));
+
+              // When child node is removed, the auto-inverse logic should remove it from "hasPart" property of the parent node.
+              deleteReturnValue = transaction.delete('_:message-1');
+            });
+          } catch (error) {
+            error = error;
+          }
+
+          return { deleteReturnValue, error };
+        }
+      )
+      .then('delete() should return true', (_, outcome) => assert.equal(outcome.deleteReturnValue, true))
+      .and('edit() should not throw', (_, outcome) => assert.equal(outcome.error, undefined))
+      .and('parent node should no longer reference the child node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:conversation');
+
+        assert(node);
+        assert.equal(node.hasPart, undefined);
+      });
+  },
+  NodeTest
+);

@@ -1,20 +1,28 @@
 // Namespace import so operations read as `undoableMap[Symbol.checkpoint]()`.
 // eslint-disable-next-line import/no-namespace
 import * as Symbol from './symbol.ts';
+import { type UndoableUnorderedMap } from './createUndoableUnorderedMap.ts';
 
-/** Undoable version of the `Map`, read-writeable, use `[Symbol.checkpoint]()` or `[Symbol.restore]()` to save or discard changes. */
-type UndoableMap<K, V> = Map<K, V> & {
-  readonly [Symbol.checkpoint]: () => boolean;
-  readonly [Symbol.restore]: () => boolean;
-};
+/**
+ * Undoable version of the `Map`, read-writeable, use `[Symbol.checkpoint]()` or `[Symbol.restore]()` to save or discard changes.
+ *
+ * Extends `UndoableUnorderedMap` by also keeping the iteration order on restore.
+ */
+type UndoableMap<K, V> = UndoableUnorderedMap<K, V>;
 
 type UndoableMapState<K, V> = {
   /** The dirty map, the entries are stored in its internal slot. */
   readonly map: Map<K, V>;
-  /** Checkpointed keys which were deleted and then re-set since the last checkpoint or restore, they enumerate last. */
+  /**
+   * Checkpointed keys which were deleted and then re-set since the last checkpoint or restore, they enumerate last.
+   *
+   * Always empty if iteration order is not kept.
+   */
   readonly moved: Set<K>;
   /** Changes made since the last checkpoint or restore, `ADDED`, `DELETED` or `UPDATED`. */
   readonly overlay: Map<K, typeof ADDED | typeof DELETED | typeof UPDATED>;
+  /** Keeps the iteration order on restore, otherwise, restore is always O(changes). */
+  readonly ordered: boolean;
   /** Checkpointed entries. */
   readonly target: Map<K, V>;
 };
@@ -31,7 +39,7 @@ const UPDATED = globalThis.Symbol('UPDATED');
 // Original methods are used to modify the internal slot of the dirty map, bypassing the overrides.
 const { clear: mapClear, delete: mapDelete, get: mapGet, has: mapHas, set: mapSet } = Map.prototype;
 
-function setEntry<K, V>({ map, moved, overlay, target }: UndoableMapState<K, V>, key: K, value: V): void {
+function setEntry<K, V>({ map, moved, ordered, overlay, target }: UndoableMapState<K, V>, key: K, value: V): void {
   if (mapHas.call(map, key)) {
     if (Object.is(mapGet.call(map, key), value)) {
       return;
@@ -56,6 +64,13 @@ function setEntry<K, V>({ map, moved, overlay, target }: UndoableMapState<K, V>,
   mapSet.call(map, key, value);
 
   if (overlay.get(key) === DELETED) {
+    if (!ordered) {
+      // Only checkpointed keys are marked as `DELETED`, without keeping the order, re-setting it is an update.
+      Object.is(target.get(key), value) ? overlay.delete(key) : overlay.set(key, UPDATED);
+
+      return;
+    }
+
     // Only checkpointed keys are marked as `DELETED`, re-inserting into the overlay moves the key to the end.
     overlay.delete(key);
     moved.add(key);
@@ -86,14 +101,14 @@ function clearEntries<K, V>({ map, moved, overlay, target }: UndoableMapState<K,
 }
 
 /** Returns `true` if there were changes to discard, otherwise, `false`. */
-function restoreUndoableMap<K, V>({ map, moved, overlay, target }: UndoableMapState<K, V>): boolean {
+function restoreUndoableMap<K, V>({ map, moved, ordered, overlay, target }: UndoableMapState<K, V>): boolean {
   if (!overlay.size) {
     return false;
   }
 
   let rebuild = !!moved.size;
 
-  if (!rebuild) {
+  if (!rebuild && ordered) {
     for (const change of overlay.values()) {
       if (change === DELETED) {
         rebuild = true;
@@ -111,6 +126,7 @@ function restoreUndoableMap<K, V>({ map, moved, overlay, target }: UndoableMapSt
     }
   } else {
     // Only new keys were added or values were updated, restoring them in-place does not change the order.
+    // If the order is not kept, deleted keys are re-set in-place too, they will enumerate last.
     for (const [key, change] of overlay) {
       change === ADDED ? mapDelete.call(map, key) : mapSet.call(map, key, target.get(key) as V);
     }
@@ -154,7 +170,8 @@ function checkpointUndoableMap<K, V>({ map, moved, overlay, target }: UndoableMa
  * - `getOrInsert()` and `getOrInsertComputed()` are only available if the platform supports them.
  * - Iteration order of `entries()`, `keys()`, `values()`, and `forEach()` is the same as a native `Map`: updating the
  *   value of an existing key keeps its position, deleting and re-setting a key moves it to the end. Checkpoint keeps
- *   the dirty order, restore brings back the checkpointed order.
+ *   the dirty order, restore brings back the checkpointed order. Use `createUndoableUnorderedMap()` if the order after
+ *   restore is not important, which restores in O(changes) instead of O(n) when a checkpointed key was deleted.
  * - Userland can only call `Map` members and the operations, getters/setters or other properties on the map are not
  *   supported. No properties can be added and the prototype cannot be changed.
  * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]`, they are not own properties of the map.
@@ -163,9 +180,17 @@ function checkpointUndoableMap<K, V>({ map, moved, overlay, target }: UndoableMa
  * - Calling `Map.prototype.set/delete/clear` directly on the undoable map bypasses change tracking and is not supported.
  */
 function createUndoableMap<K, V>(initial?: Iterable<readonly [K, V]> | null | undefined): UndoableMap<K, V> {
+  return createUndoableMapWithOrder(initial, true);
+}
+
+/** Creates an undoable `Map`, `ordered` controls whether iteration order is kept on restore. */
+function createUndoableMapWithOrder<K, V>(
+  initial: Iterable<readonly [K, V]> | null | undefined,
+  ordered: boolean
+): UndoableUnorderedMap<K, V> {
   const target = new Map<K, V>(initial);
   const map = new Map<K, V>(target);
-  const state: UndoableMapState<K, V> = { map, moved: new Set<K>(), overlay: new Map(), target };
+  const state: UndoableMapState<K, V> = { map, moved: new Set<K>(), ordered, overlay: new Map(), target };
 
   function assertReceiver(receiver: unknown): void {
     if (receiver !== map) {
@@ -255,7 +280,7 @@ function createUndoableMap<K, V>(initial?: Iterable<readonly [K, V]> | null | un
   // No properties can be added, and the prototype cannot be changed.
   Object.preventExtensions(map);
 
-  return map as UndoableMap<K, V>;
+  return map as UndoableUnorderedMap<K, V>;
 }
 
-export { createUndoableMap, type UndoableMap };
+export { createUndoableMap, createUndoableMapWithOrder, type UndoableMap };

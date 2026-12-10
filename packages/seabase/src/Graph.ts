@@ -1,4 +1,4 @@
-import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
+import { createUndoableUnorderedMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import assertAtIdNotUsed from './assertion/immediate/assertAtIdNotUsed.ts';
 import assertAliasesUnique from './assertion/postEdit/assertAliasesUnique.ts';
@@ -128,10 +128,10 @@ class Graph extends EventTarget {
   }
 
   /** Maps "identifier" (alias) to "@id". */
-  #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
+  #identifierAliasMap = createUndoableUnorderedMap<NodeIdentifier, NodeIdentifier>();
   #nodeOwner: NodeOwner;
   /** Maps "@id" to graph entry. */
-  #state = createUndoableMap<NodeIdentifier, GraphEntry>();
+  #state = createUndoableUnorderedMap<NodeIdentifier, GraphEntry>();
   /** State of the current `edit()`, `undefined` if not editing. */
   #transaction: TransactionState | undefined;
 

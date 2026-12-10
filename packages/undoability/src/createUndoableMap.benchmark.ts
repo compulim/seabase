@@ -1,4 +1,5 @@
 import { createUndoableMap, type UndoableMap } from './createUndoableMap.ts';
+import { createUndoableUnorderedMap, type UndoableUnorderedMap } from './createUndoableUnorderedMap.ts';
 import { measureRetained, printHeader, runRetainedMemory, runScenarios, type Scenario } from './helper.benchmark.ts';
 import * as Symbol from './symbol.ts';
 
@@ -24,6 +25,12 @@ const implementations: readonly Implementation[] = [
     create: initial => createUndoableMap(initial),
     commit: map => ((map as UndoableMap<number, number>)[Symbol.checkpoint](), map),
     rollback: map => ((map as UndoableMap<number, number>)[Symbol.restore](), map)
+  },
+  {
+    name: 'createUndoableUnorderedMap',
+    create: initial => createUndoableUnorderedMap(initial),
+    commit: map => ((map as UndoableUnorderedMap<number, number>)[Symbol.checkpoint](), map),
+    rollback: map => ((map as UndoableUnorderedMap<number, number>)[Symbol.restore](), map)
   },
   {
     // Baseline: mutable Map with a snapshot by copying, the identity of the map changes on every rollback.

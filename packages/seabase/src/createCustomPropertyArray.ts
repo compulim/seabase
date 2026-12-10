@@ -78,7 +78,10 @@ function createMutator(native: Mutator, start: number, end: number): Mutator {
     // Set only after all arguments are validated, the call is rejected atomically.
     mayHaveHoles && (state.mayHaveHoles = true);
 
-    return Reflect.apply(native, array, args);
+    const result = Reflect.apply(native, array, args);
+
+    // Methods returning the receiver (e.g. `reverse()`) return the exposed array, the internal array is never leaked.
+    return result === array ? this : result;
   };
 
   Object.defineProperties(mutator, {

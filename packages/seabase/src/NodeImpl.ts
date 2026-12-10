@@ -7,7 +7,6 @@ import {
 import { is } from 'valibot';
 import assertAtTypeValue from './assertion/immediate/assertAtTypeValue.ts';
 import assertCustomPropertyKey from './assertion/immediate/assertCustomPropertyKey.ts';
-import assertCustomPropertyValue from './assertion/immediate/assertCustomPropertyValue.ts';
 import assertIdentifierValue from './assertion/immediate/assertIdentifierValue.ts';
 import assertNodeIdentifierElement from './assertion/immediate/assertNodeIdentifierElement.ts';
 import assertPartValue from './assertion/immediate/assertPartValue.ts';
@@ -31,6 +30,7 @@ import {
 import { type Node } from './Node.ts';
 import { EMPTY_SET } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
+import { toCustomPropertyValues } from './toCustomPropertyValues.ts';
 
 /** Saves (`"checkpoint"`) or discards (`"restore"`) all changes made to the node since the last checkpoint or restore. */
 type NodeCommit = (mode: 'checkpoint' | 'restore') => void;
@@ -452,7 +452,8 @@ class NodeImpl implements Node {
 
     const atId = this.#atId;
     let atType: unknown;
-    let customEntries: [string, unknown][] | undefined;
+    // Values of custom properties to write are copied during validation, so caller-owned arrays are read once.
+    let customEntries: [key: string, value: unknown, values?: CustomPropertyValue[] | undefined][] | undefined;
     let hasPart: unknown;
     let identifier: unknown;
     let isPartOf: unknown;
@@ -501,10 +502,12 @@ class NodeImpl implements Node {
     assertTemporalValue(temporal);
 
     if (customEntries) {
-      for (const [key, value] of customEntries) {
+      for (const entry of customEntries) {
+        const [key, value] = entry;
+
         if (typeof value !== 'undefined') {
           assertCustomPropertyKey(key);
-          value === this.#customProperties?.get(key)?.exposed || assertCustomPropertyValue(key, value);
+          value === this.#customProperties?.get(key)?.exposed || (entry[2] = toCustomPropertyValues(key, value));
         }
       }
     }
@@ -535,10 +538,8 @@ class NodeImpl implements Node {
     }
 
     if (customEntries) {
-      for (const [key, value] of customEntries) {
-        typeof value === 'undefined' ||
-          value === this.#customProperties?.get(key)?.exposed ||
-          this.#setCustomPropertyWithoutValidation(key, value as readonly (CustomPropertyValue | undefined)[]);
+      for (const [key, , values] of customEntries) {
+        values && this.#setCustomPropertyWithoutValidation(key, values);
       }
     }
   }
@@ -643,16 +644,17 @@ class NodeImpl implements Node {
         return;
       }
 
-      assertCustomPropertyValue(key, value);
+      // Elements are read once, the copy is written.
+      this.#setCustomPropertyWithoutValidation(key, toCustomPropertyValues(key, value));
+    } else {
+      this.#setCustomPropertyWithoutValidation(key, undefined);
     }
-
-    this.#setCustomPropertyWithoutValidation(key, value);
   }
 
   /**
-   * Attaches a new array of the values to a custom property, or removes it if `undefined`, values must be validated.
+   * Attaches a new array of the values to a custom property, or removes it if `undefined`.
    *
-   * Holes and `undefined` are not copied.
+   * Values must be validated and copied by `toCustomPropertyValues()`, caller-owned arrays should not be passed.
    */
   #setCustomPropertyWithoutValidation(
     key: string,

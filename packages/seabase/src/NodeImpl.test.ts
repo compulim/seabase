@@ -1038,3 +1038,90 @@ scenario(
   },
   facility
 );
+
+/** Creates an array whose first element is read by a getter, returning `values` in order, then throwing. */
+function createChangingArray(values: readonly unknown[]): { array: unknown[]; readonly readCount: number } {
+  let readCount = 0;
+  const array: unknown[] = [];
+
+  Object.defineProperty(array, 0, {
+    enumerable: true,
+    get() {
+      if (readCount >= values.length) {
+        throw new Error('Artificial error');
+      }
+
+      return values[readCount++];
+    }
+  });
+
+  return {
+    array,
+    get readCount() {
+      return readCount;
+    }
+  };
+}
+
+scenario(
+  'NodeImpl reads each element of the assigned custom array once',
+  bdd => {
+    bdd
+      .given('a node with "name" and an array whose element is a string on first read and an object after', () => {
+        const node = new NodeImpl('_:a');
+
+        update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
+
+        return { changingArray: createChangingArray(['Johnny', {}]), node };
+      })
+
+      .when.oneOf<unknown>([
+        [
+          'the array is set via setter',
+          ({ changingArray, node }) => captureError(() => update(node, () => (node['name'] = changingArray.array)))
+        ],
+        [
+          'the array is assigned with other properties',
+          ({ changingArray, node }) =>
+            captureError(() =>
+              update(node, () =>
+                assign(node, { '@type': new Set(['Doctor']), hasPart: new Set(['_:child']), name: changingArray.array })
+              )
+            )
+        ]
+      ])
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should read the element once', ({ changingArray }) => expect(changingArray.readCount).toBe(1))
+      .and('should store the value of the first read', ({ node }) => expect(node['name']).toEqual(['Johnny']));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl assigned with a custom array whose element throws on second read',
+  bdd => {
+    bdd
+      .given('a node with "name"', () => {
+        const node = new NodeImpl('_:a');
+
+        update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
+
+        return node;
+      })
+
+      .when('assigned with other properties and an array whose element can only be read once', node => {
+        const { array } = createChangingArray(['Johnny']);
+
+        return captureError(() =>
+          update(node, () => assign(node, { '@type': new Set(['Doctor']), hasPart: new Set(['_:child']), name: array }))
+        );
+      })
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
+      .and('should change "@type"', node => expect(Array.from(node['@type'])).toEqual(['Doctor']))
+      .and('should change "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:child']))
+      .and('should change "name"', node => expect(node['name']).toEqual(['Johnny']));
+  },
+  facility
+);

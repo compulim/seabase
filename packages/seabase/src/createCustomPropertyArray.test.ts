@@ -604,7 +604,7 @@ scenario(
         [
           'elements are set with many holes in between',
           ({ exposed }) => {
-            // The `for` loop visits "x" before switching to Object.keys(), "y" and "z" are visited after switching.
+            // The `for` loop visits "x" before switching to Object.getOwnPropertyNames(), "y" and "z" are visited after switching.
             exposed[1_000] = 'x';
             exposed[3_000] = 'y';
             exposed[5_000] = 'z';
@@ -670,6 +670,74 @@ scenario(
 
       .then('should copy without holes and undefined', (_, { expected, values }) =>
         expectSameAsArray(createSubject(values).exposed, expected)
+      );
+  },
+  facility
+);
+
+scenario(
+  'createCustomPropertyArray() mutators returning the array',
+  bdd => {
+    bdd
+      .given('an array of "a", "b", "c"', () => createSubject())
+
+      .when.oneOf<Operation>([
+        ['copyWithin(0, 1)', (): Operation => array => array.copyWithin(0, 1)],
+        ['fill("x")', (): Operation => array => array.fill('x')],
+        ['reverse()', (): Operation => array => array.reverse()],
+        ['sort()', (): Operation => array => array.sort()]
+      ])
+
+      .then('should return the exposed array', ({ exposed }, operation) => expect(operation(exposed)).toBe(exposed))
+      .and('should validate elements pushed to the returned array', ({ exposed }, operation) => {
+        expect(() => (operation(exposed) as unknown[]).push({})).toThrow(
+          'Element of "name" must be a boolean, number, or string'
+        );
+        expect(exposed).not.toContainEqual({});
+      })
+      .and('should call onWrite() when writing to the returned array', (subject, operation) => {
+        const returned = operation(subject.exposed) as CustomPropertyValue[];
+
+        subject.writable = false;
+
+        expect(() => returned.push('d')).toThrow('Not writable');
+        expect(subject.exposed).toHaveLength(3);
+      });
+  },
+  facility
+);
+
+scenario(
+  'createCustomPropertyArray() with non-enumerable elements in sparse arrays',
+  bdd => {
+    bdd
+      .given('an array of "a", "b", "c"', () => createSubject())
+
+      .when.oneOf<{ exposed: CustomPropertyValue[]; expected: readonly CustomPropertyValue[] }>([
+        [
+          'initial values having a non-enumerable element after many holes',
+          () => {
+            const values: CustomPropertyValue[] = ['a'];
+
+            Object.defineProperty(values, 2_000, { configurable: true, value: 'x', writable: true });
+
+            return { exposed: createSubject(values).exposed, expected: ['a', 'x'] };
+          }
+        ],
+        [
+          'a non-enumerable element is defined after many holes',
+          ({ compact, exposed }) => {
+            Object.defineProperty(exposed, 2_000, { configurable: true, value: 'x', writable: true });
+
+            compact();
+
+            return { exposed, expected: ['a', 'b', 'c', 'x'] };
+          }
+        ]
+      ])
+
+      .then('should keep the non-enumerable element', (_, { exposed, expected }) =>
+        expect([...exposed]).toEqual(expected)
       );
   },
   facility

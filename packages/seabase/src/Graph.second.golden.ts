@@ -130,26 +130,86 @@ scenario(
   bdd => {
     bdd
       .given('a graph with a conversation', createConversationGraph)
-      .when('inserting a node with "@id" of an existing node', ({ controller }) => {
-        let insertError: unknown;
+      .when('inserting a node with "@id" of an existing node', ({ controller }) =>
+        captureError(() =>
+          controller.edit(({ insertNode }) =>
+            assert.throws(() => insertNode('_:message-1'), {
+              message: '"@id" of "_:message-1" is already used by another node'
+            })
+          )
+        )
+      )
+      .then('edit() should succeed because the error was caught', (_, editError) => assert.equal(editError, undefined));
+  },
+  NodeTest
+);
+
+scenario(
+  'insertNode() with "@id" used as an alias should work until edit() ends',
+  bdd => {
+    const withAlias = bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .and('a message with an alias', precondition => {
+        precondition.controller.edit(() => {
+          precondition.graph.queryByIdentifier('_:message-1')!.identifier = new Set(['_:this-is-identifier-not-at-id']);
+        });
+
+        return precondition;
+      });
+
+    withAlias
+      .when('a node is inserted with "@id" of the alias, and the alias is given up', ({ controller, graph }) => {
+        let queriedInsideEdit: Node | undefined;
+
+        controller.edit(({ insertNode }) => {
+          const node = insertNode('_:this-is-identifier-not-at-id');
+
+          node['@type'].add('Message');
+
+          queriedInsideEdit = graph.queryByIdentifier('_:this-is-identifier-not-at-id');
+
+          // Give way by renaming the alias.
+          graph.queryByIdentifier('_:message-1')!.identifier = new Set(['_:another-identifier']);
+        });
+
+        return { queriedInsideEdit };
+      })
+      .then('should query the inserted node inside edit()', (_, { queriedInsideEdit }) =>
+        assert.equal(queriedInsideEdit?.['@id'], '_:this-is-identifier-not-at-id')
+      )
+      .and('should query the inserted node after edit()', ({ graph }, { queriedInsideEdit }) =>
+        assert.equal(graph.queryByIdentifier('_:this-is-identifier-not-at-id'), queriedInsideEdit)
+      )
+      .and('should query the message by the new alias', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('_:another-identifier')!['@id'], '_:message-1')
+      );
+
+    withAlias
+      .when('a node is inserted with "@id" of the alias, but the alias is not given up', ({ controller }) => {
+        let runUntilHere = false;
 
         const editError = captureError(() =>
           controller.edit(({ insertNode }) => {
-            insertError = captureError(() => insertNode('_:message-1'));
+            insertNode('_:this-is-identifier-not-at-id')['@type'].add('Message');
+
+            runUntilHere = true;
           })
         );
 
-        return { editError, insertError };
+        return { editError, runUntilHere };
       })
-      .then('insertNode() should throw', (_, { insertError }) =>
+      .then('should not throw immediately', (_, { runUntilHere }) => assert.equal(runUntilHere, true))
+      .and('edit() should throw', (_, { editError }) =>
         assert.throws(
           () => {
-            throw insertError;
+            throw editError;
           },
-          { message: '"@id" of "_:message-1" is already used by another node' }
+          { message: '"@id" of "_:this-is-identifier-not-at-id" is already used as "identifier" by node "_:message-1"' }
         )
       )
-      .and('edit() should succeed', (_, { editError }) => assert.equal(editError, undefined));
+      .and('should query the message by the alias', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('_:this-is-identifier-not-at-id')!['@id'], '_:message-1')
+      );
   },
   NodeTest
 );
@@ -160,28 +220,29 @@ scenario(
     bdd
       .given('a graph with a conversation', createConversationGraph)
       .when('invalid values are written', ({ controller, graph }) => {
-        let assignError: unknown;
         let hasSomeValue: boolean | undefined;
-        let pushError: unknown;
         let someOtherValue: unknown;
 
         controller.edit(() => {
           const message2 = graph.queryByIdentifier('_:message-2')!;
 
-          assignError = captureError(() => (message2['someValue'] = function invalid() {}));
+          assert.throws(() => (message2['someValue'] = function invalid() {}), {
+            message: 'Value of "someValue" must be an array of boolean, number, or string'
+          });
+
           hasSomeValue = 'someValue' in message2;
 
           message2['someOtherValue'] = [];
           someOtherValue = message2['someOtherValue'];
 
-          pushError = captureError(() => (someOtherValue as unknown[]).push(function invalid() {}));
+          assert.throws(() => (someOtherValue as unknown[]).push(function invalid() {}), {
+            message: 'Element of "someOtherValue" must be a boolean, number, or string'
+          });
         });
 
-        return { assignError, hasSomeValue, pushError, someOtherValue };
+        return { hasSomeValue, someOtherValue };
       })
-      .then('assignment should throw', (_, { assignError }) => assert.ok(assignError instanceof Error))
-      .and('should not assign the value', (_, { hasSomeValue }) => assert.equal(hasSomeValue, false))
-      .and('push() should throw', (_, { pushError }) => assert.ok(pushError instanceof Error))
+      .then('should not assign the value', (_, { hasSomeValue }) => assert.equal(hasSomeValue, false))
       .and('should not push the value', (_, { someOtherValue }) =>
         assert.equal((someOtherValue as unknown[]).length, 0)
       )
@@ -291,29 +352,23 @@ scenario(
     bdd
       .given('a graph with a conversation', createConversationGraph)
       .when('identifier is set to "@id" of the node', ({ controller, graph }) => {
-        let assignError: unknown;
         let identifier: unknown;
 
         const editError = captureError(() =>
           controller.edit(() => {
             const message2 = graph.queryByIdentifier('_:message-2')!;
 
-            assignError = captureError(() => (message2.identifier = new Set(['_:message-2'])));
+            assert.throws(() => (message2.identifier = new Set(['_:message-2'])), {
+              message: 'Value of "@id" must not appear in the "identifier" property'
+            });
+
             identifier = message2.identifier;
           })
         );
 
-        return { assignError, editError, identifier };
+        return { editError, identifier };
       })
-      .then('assignment should throw', (_, { assignError }) =>
-        assert.throws(
-          () => {
-            throw assignError;
-          },
-          { message: 'Value of "@id" must not appear in the "identifier" property' }
-        )
-      )
-      .and('should not assign the value', (_, { identifier }) => assert.equal(identifier, undefined))
+      .then('should not assign the value', (_, { identifier }) => assert.equal(identifier, undefined))
       .and('edit() should succeed because the error was caught', (_, { editError }) =>
         assert.equal(editError, undefined)
       );
@@ -474,38 +529,62 @@ scenario(
 );
 
 scenario(
-  'arithmetic across nodes and edits',
+  'arithmetic: node value derived from another node, across edit()',
   bdd => {
     bdd
-      .given('a graph with 2 counters', () => {
+      .given('a graph with a person and a book', () => {
         const precondition = createGraph();
-        let counter1: Node | undefined;
-        let counter2: Node | undefined;
 
         precondition.controller.edit(({ insertNode }) => {
-          counter1 = insertNode('_:counter-1');
-          counter1['@type'].add('Counter');
-          counter1['value'] = [1];
+          const person = insertNode('_:person-1');
 
-          counter2 = insertNode('_:counter-2');
-          counter2['@type'].add('Counter');
-          counter2['value'] = [10];
+          person['@type'].add('Person');
+          person['gender'] = ['male'];
+          person['name'] = ['John Doe'];
+
+          const book = insertNode('_:book-1');
+
+          book['@type'].add('Book');
         });
 
-        return { ...precondition, counter1: counter1!, counter2: counter2! };
+        return precondition;
       })
-      .when('counters are summed across 2 edit()', ({ controller, counter1, counter2 }) => {
-        for (let index = 0; index < 2; index++) {
-          controller.edit(() => {
-            (counter1['value'] as number[])[0]! += (counter2['value'] as number[])[0]!;
-          });
-        }
-      })
-      .then('node carried outside edit() should be readable', ({ counter1 }) =>
-        assert.deepEqual(counter1['value'], [21])
+      .when('book name is derived from the person', ({ controller, graph }) =>
+        controller.edit(() => {
+          const person = graph.queryByIdentifier('_:person-1')!;
+          const book = graph.queryByIdentifier('_:book-1')!;
+
+          if ((person['gender'] as string[] | undefined)?.[0] === 'male') {
+            book['name'] = [`A book about Mr. ${(person['name'] as string[])[0]}`];
+          } else {
+            book['name'] = [`A book about Ms. ${(person['name'] as string[])[0]}`];
+          }
+        })
       )
-      .and('should be the same instance queried from the graph', ({ counter1, graph }) =>
-        assert.equal(graph.queryByIdentifier('_:counter-1'), counter1)
+      .then('book name should be derived', ({ graph }) =>
+        assert.deepEqual(graph.queryByIdentifier('_:book-1')!['name'], ['A book about Mr. John Doe'])
+      )
+      .when('person is modified in one edit(), and book name is derived in another edit()', ({ controller, graph }) => {
+        controller.edit(() => {
+          const person = graph.queryByIdentifier('_:person-1')!;
+
+          person['gender'] = ['female'];
+          person['name'] = ['Jane Doe'];
+        });
+
+        controller.edit(() => {
+          const person = graph.queryByIdentifier('_:person-1')!;
+          const book = graph.queryByIdentifier('_:book-1')!;
+
+          if ((person['gender'] as string[] | undefined)?.[0] === 'male') {
+            book['name'] = [`A book about Mr. ${(person['name'] as string[])[0]}`];
+          } else {
+            book['name'] = [`A book about Ms. ${(person['name'] as string[])[0]}`];
+          }
+        });
+      })
+      .then('book name should be derived from the modified person', ({ graph }) =>
+        assert.deepEqual(graph.queryByIdentifier('_:book-1')!['name'], ['A book about Ms. Jane Doe'])
       );
   },
   NodeTest
@@ -516,32 +595,16 @@ scenario(
   bdd => {
     bdd
       .given('a graph with a conversation', createConversationGraph)
-      .when('node is modified outside of edit()', ({ graph }) => {
-        const message1 = graph.queryByIdentifier('_:message-1')!;
-
-        return {
-          addError: captureError(() => message1['@type'].add('Thing')),
-          assignError: captureError(() => (message1['name'] = ['John Doe']))
-        };
-      })
-      .then('assignment should throw', (_, { assignError }) =>
-        assert.throws(
-          () => {
-            throw assignError;
-          },
-          { message: 'Node can only be modified inside edit()' }
-        )
+      .when('node is queried outside of edit()', ({ graph }) => graph.queryByIdentifier('_:message-1')!)
+      .then('assignment should throw', (_, message1) =>
+        assert.throws(() => (message1['name'] = ['John Doe']), { message: 'Node can only be modified inside edit()' })
       )
-      .and('add() should throw', (_, { addError }) =>
-        assert.throws(
-          () => {
-            throw addError;
-          },
-          { message: 'Node can only be modified inside edit()' }
-        )
+      .and('add() should throw', (_, message1) =>
+        assert.throws(() => message1['@type'].add('Thing'), { message: 'Node can only be modified inside edit()' })
       )
-      .and('should not modify the node', ({ graph }) => {
-        const message1 = graph.queryByIdentifier('_:message-1')!;
+      .and('should not modify the node', (_, message1) => {
+        assert.throws(() => (message1['name'] = ['John Doe']));
+        assert.throws(() => message1['@type'].add('Thing'));
 
         assert.deepEqual(Array.from(message1['@type']), ['Message']);
         assert.equal('name' in message1, false);
@@ -551,7 +614,7 @@ scenario(
 );
 
 scenario(
-  'deleted node should throw on property access',
+  'cross edit() border: node queried before edit(), carried inside edit() and modified',
   bdd => {
     bdd
       .given('a graph with a conversation', createConversationGraph)
@@ -559,37 +622,122 @@ scenario(
         ...precondition,
         message1: precondition.graph.queryByIdentifier('_:message-1')!
       }))
-      .when('the node is deleted', ({ controller, message1 }) => {
-        let accessErrorInsideEdit: unknown;
-
-        controller.edit(({ deleteNode }) => {
-          deleteNode('_:message-1');
-
-          accessErrorInsideEdit = captureError(() => message1['@type']);
-        });
-
-        return { accessErrorInsideEdit };
-      })
-      .then('should throw on access inside edit()', (_, { accessErrorInsideEdit }) =>
-        assert.throws(
-          () => {
-            throw accessErrorInsideEdit;
-          },
-          { message: 'Node "_:message-1" has been deleted' }
-        )
+      .when('the node is modified inside edit()', ({ controller, message1 }) =>
+        controller.edit(() => {
+          message1['name'] = ['Hello'];
+        })
       )
-      .and('should throw on access after edit()', ({ message1 }) =>
-        assert.throws(() => message1['@id'], { message: 'Node "_:message-1" has been deleted' })
+      .then('should return affected identifiers', (_, affected) =>
+        assert.deepEqual(Array.from(affected), ['_:message-1'])
       )
-      .and('should throw on "in" operator', ({ message1 }) =>
-        assert.throws(() => 'name' in message1, { message: 'Node "_:message-1" has been deleted' })
+      .and('the node should be modified', ({ message1 }) => assert.deepEqual(message1['name'], ['Hello']))
+      .and('graph should return the same instance', ({ graph, message1 }) =>
+        assert.equal(graph.queryByIdentifier('_:message-1'), message1)
       );
   },
   NodeTest
 );
 
 scenario(
-  'deleted and reinserted node should be a new instance',
+  'cross edit() border: node queried during edit(), carried outside edit() for property getter',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .when('the node is queried and modified inside edit()', ({ controller, graph }) => {
+        let message1: Node | undefined;
+
+        controller.edit(() => {
+          message1 = graph.queryByIdentifier('_:message-1')!;
+          message1['name'] = ['Hello'];
+        });
+
+        return message1!;
+      })
+      .then('the node should be readable outside edit()', (_, message1) => {
+        assert.equal(message1['@id'], '_:message-1');
+        assert.deepEqual(Array.from(message1['@type']), ['Message']);
+        assert.deepEqual(Array.from(message1.isPartOf!), ['_:conversation']);
+        assert.deepEqual(message1['name'], ['Hello']);
+      })
+      .and('the node should not be writable outside edit()', (_, message1) =>
+        assert.throws(() => (message1['name'] = ['World']), { message: 'Node can only be modified inside edit()' })
+      )
+      .and('graph should return the same instance', ({ graph }, message1) =>
+        assert.equal(graph.queryByIdentifier('_:message-1'), message1)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'cross edit() border: node carried across 2 edit()',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .when('the node is inserted in an edit() and modified in another edit()', ({ controller }) => {
+        let message3: Node | undefined;
+
+        controller.edit(({ insertNode }) => {
+          message3 = insertNode('_:message-3');
+          message3['@type'].add('Message');
+          message3['name'] = ['First'];
+        });
+
+        controller.edit(() => {
+          message3!['name'] = [...(message3!['name'] as string[]), 'Second'];
+          message3!.isPartOf = new Set(['_:conversation']);
+        });
+
+        return message3!;
+      })
+      .then('the node should have changes from both edit()', (_, message3) =>
+        assert.deepEqual(message3['name'], ['First', 'Second'])
+      )
+      .and('the node should be auto-inversed', ({ graph }) =>
+        assert.deepEqual(Array.from(graph.queryByIdentifier('_:conversation')!.hasPart!).sort(), [
+          '_:message-1',
+          '_:message-2',
+          '_:message-3'
+        ])
+      )
+      .and('graph should return the same instance', ({ graph }, message3) =>
+        assert.equal(graph.queryByIdentifier('_:message-3'), message3)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'cross edit() border: node queried before edit(), deleted inside edit(), should throw on any property access',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .and('a node queried before edit()', precondition => ({
+        ...precondition,
+        message1: precondition.graph.queryByIdentifier('_:message-1')!
+      }))
+      .when('the node is deleted', ({ controller, message1 }) =>
+        controller.edit(({ deleteNode }) => {
+          deleteNode('_:message-1');
+
+          assert.throws(() => message1['@type'], { message: 'Node "_:message-1" has been deleted' });
+        })
+      )
+      .then('should throw on getter', ({ message1 }) =>
+        assert.throws(() => message1['@id'], { message: 'Node "_:message-1" has been deleted' })
+      )
+      .and('should throw on "in" operator', ({ message1 }) =>
+        assert.throws(() => 'name' in message1, { message: 'Node "_:message-1" has been deleted' })
+      )
+      .and('should throw on Object.keys()', ({ message1 }) =>
+        assert.throws(() => Object.keys(message1), { message: 'Node "_:message-1" has been deleted' })
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'cross edit() border: node queried before edit(), deleted and reinserted in same edit()',
   bdd => {
     bdd
       .given('a graph with a conversation', createConversationGraph)
@@ -607,16 +755,16 @@ scenario(
           reinserted['@type'].add('Message');
         });
 
-        return { reinserted };
+        return reinserted!;
       })
-      .then('original node should throw on access', ({ message1 }) =>
+      .then('original node should throw on any property access', ({ message1 }) =>
         assert.throws(() => message1['@type'], { message: 'Node "_:message-1" has been deleted' })
       )
-      .and('graph should return the reinserted node', ({ graph }, { reinserted }) =>
+      .and('graph should return the reinserted node', ({ graph }, reinserted) =>
         assert.equal(graph.queryByIdentifier('_:message-1'), reinserted)
       )
-      .and('reinserted node should not be part of the conversation', ({ graph }) => {
-        assert.equal(graph.queryByIdentifier('_:message-1')!.isPartOf, undefined);
+      .and('reinserted node should not be part of the conversation', ({ graph }, reinserted) => {
+        assert.equal(reinserted.isPartOf, undefined);
         assert.deepEqual(Array.from(graph.queryByIdentifier('_:conversation')!.hasPart!), ['_:message-2']);
       });
   },
@@ -624,7 +772,7 @@ scenario(
 );
 
 scenario(
-  'deleted node should be revived when edit() failed',
+  'cross edit() border: node queried before edit(), deleted and reinserted in different edit()',
   bdd => {
     bdd
       .given('a graph with a conversation', createConversationGraph)
@@ -632,6 +780,71 @@ scenario(
         ...precondition,
         message1: precondition.graph.queryByIdentifier('_:message-1')!
       }))
+      .when('the node is deleted in an edit() and reinserted in another edit()', ({ controller }) => {
+        let reinserted: Node | undefined;
+
+        controller.edit(({ deleteNode }) => {
+          deleteNode('_:message-1');
+        });
+
+        controller.edit(({ insertNode }) => {
+          reinserted = insertNode('_:message-1');
+          reinserted['@type'].add('Message');
+        });
+
+        return reinserted!;
+      })
+      .then('original node should throw on any property access', ({ message1 }) =>
+        assert.throws(() => message1['@type'], { message: 'Node "_:message-1" has been deleted' })
+      )
+      .and('graph should return the reinserted node', ({ graph }, reinserted) =>
+        assert.equal(graph.queryByIdentifier('_:message-1'), reinserted)
+      )
+      .and('reinserted node should not be the original node', ({ message1 }, reinserted) =>
+        assert.notEqual(reinserted, message1)
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'cross edit() border: node queried before edit(), deleted in a failed edit(), should be revived',
+  bdd => {
+    const queried = bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .and('a node queried before edit()', precondition => ({
+        ...precondition,
+        message1: precondition.graph.queryByIdentifier('_:message-1')!
+      }));
+
+    queried
+      .when('the node is deleted in a failing edit()', ({ controller }) =>
+        captureError(() =>
+          controller.edit(({ deleteNode, insertNode }) => {
+            deleteNode('_:message-1');
+
+            // "@type" is empty, edit() should fail.
+            insertNode('_:message-3');
+          })
+        )
+      )
+      .then('edit() should throw', (_, editError) =>
+        assert.throws(
+          () => {
+            throw editError;
+          },
+          { message: '"@type" must contain at least 1 value' }
+        )
+      )
+      .and('original node should be revived with all properties restored', ({ message1 }) => {
+        assert.deepEqual(Array.from(message1['@type']), ['Message']);
+        assert.deepEqual(Array.from(message1.isPartOf!), ['_:conversation']);
+      })
+      .and('graph should return the original node', ({ graph, message1 }) =>
+        assert.equal(graph.queryByIdentifier('_:message-1'), message1)
+      );
+
+    queried
       .when('the node is deleted and reinserted in a failing edit()', ({ controller }) =>
         captureError(() =>
           controller.edit(({ deleteNode, insertNode }) => {
@@ -650,7 +863,7 @@ scenario(
           { message: '"@type" must contain at least 1 value' }
         )
       )
-      .and('original node should be revived', ({ message1 }) => {
+      .and('original node should be revived with all properties restored', ({ message1 }) => {
         assert.deepEqual(Array.from(message1['@type']), ['Message']);
         assert.deepEqual(Array.from(message1.isPartOf!), ['_:conversation']);
       })
@@ -672,22 +885,17 @@ scenario(
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
-      .when('insertNode() is called after edit()', ({ controller }) => {
+      .when('insertNode() is leaked outside of edit()', ({ controller }) => {
         let leakedInsertNode: ((atId: `_:${string}`) => Node) | undefined;
 
         controller.edit(({ insertNode }) => {
           leakedInsertNode = insertNode;
         });
 
-        return captureError(() => leakedInsertNode!('_:message-1'));
+        return leakedInsertNode!;
       })
-      .then('should throw', (_, error) =>
-        assert.throws(
-          () => {
-            throw error;
-          },
-          { message: 'Transaction has already ended' }
-        )
+      .then('calling insertNode() should throw', (_, leakedInsertNode) =>
+        assert.throws(() => leakedInsertNode('_:message-1'), { message: 'Transaction has already ended' })
       );
   },
   NodeTest

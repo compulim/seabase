@@ -290,8 +290,8 @@ const scenarios: readonly Scenario[] = [
       }
   },
   {
-    // Expected O(n): restoring a deleted key rebuilds the undoable map of nodes to preserve insertion order.
-    name: 'Delete a child and roll back (expected O(n))',
+    // Nodes are kept in an undoable unordered map, restoring a deleted node does not rebuild the map.
+    name: 'Delete a child and roll back',
     setup:
       ({ controller }) =>
       () => {

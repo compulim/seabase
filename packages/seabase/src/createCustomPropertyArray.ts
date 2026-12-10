@@ -23,8 +23,29 @@ type CustomPropertyArrayState = {
 
 type Mutator = (this: unknown, ...args: unknown[]) => unknown;
 
-/** Reads the state of the exposed array, only available when read directly from the exposed array (not inherited). */
+/**
+ * Looks up the state of the exposed array, only when read directly from the exposed array (not inherited).
+ *
+ * The lookup always returns `undefined`, the state is passed via `stateFromLookup` instead. Proxies wrapping the exposed
+ * array can intercept the lookup and its return value, but never the state, so the internal array is never leaked.
+ */
 const STATE = Symbol('state');
+
+/** Set by the lookup of `STATE`, read and cleared by the mutator right after the lookup. */
+let stateFromLookup: CustomPropertyArrayState | undefined;
+
+/** Looks up the state of the exposed array, returns `undefined` if `target` is not an exposed array. */
+function lookupState(target: unknown): CustomPropertyArrayState | undefined {
+  stateFromLookup = undefined;
+
+  try {
+    (target as { readonly [STATE]?: unknown } | null | undefined)?.[STATE];
+
+    return stateFromLookup;
+  } finally {
+    stateFromLookup = undefined;
+  }
+}
 
 /** Validates the element, `undefined` is allowed but flags the array, returns `true` if it may become a hole. */
 function checkElement(key: string, value: unknown): boolean {
@@ -59,7 +80,7 @@ function toDenseValues(values: readonly (CustomPropertyValue | undefined)[]): Cu
  */
 function createMutator(native: Mutator, start: number, end: number): Mutator {
   const mutator = function (this: unknown, ...args: unknown[]): unknown {
-    const state = (this as { readonly [STATE]?: CustomPropertyArrayState | undefined } | null | undefined)?.[STATE];
+    const state = lookupState(this);
 
     if (!state) {
       // Not called on an exposed array, e.g. `Array.prototype.push.call(other, ...)`, behaves natively.
@@ -173,7 +194,9 @@ function createCustomPropertyArray(
     },
     get(target, property, receiver) {
       if (property === STATE) {
-        return receiver === exposed ? state : undefined;
+        receiver === exposed && (stateFromLookup = state);
+
+        return undefined;
       }
 
       return MUTATORS.get(property) ?? Reflect.get(target, property, receiver);

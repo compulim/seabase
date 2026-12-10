@@ -604,7 +604,7 @@ scenario(
         [
           'elements are set with many holes in between',
           ({ exposed }) => {
-            // The `for` loop visits "x" before switching to Object.getOwnPropertyNames(), "y" and "z" are visited after switching.
+            // The `for` loop visits "x" before switching to property names, "y" and "z" are visited after switching.
             exposed[1_000] = 'x';
             exposed[3_000] = 'y';
             exposed[5_000] = 'z';
@@ -739,6 +739,51 @@ scenario(
       .then('should keep the non-enumerable element', (_, { exposed, expected }) =>
         expect([...exposed]).toEqual(expected)
       );
+  },
+  facility
+);
+
+scenario(
+  'createCustomPropertyArray() wrapped by a proxy intercepting symbol lookups',
+  bdd => {
+    bdd
+      .given('an array of "a", "b", "c" wrapped by a proxy capturing values of symbol keys', () => {
+        const subject = createSubject();
+        const captured: [symbol, unknown][] = [];
+        const wrapper = new Proxy(subject.exposed, {
+          get(target, key) {
+            const value = Reflect.get(target, key, target);
+
+            typeof key === 'symbol' && captured.push([key, value]);
+
+            return value;
+          }
+        });
+
+        return { captured, subject, wrapper };
+      })
+
+      .when('reverse() is called on the wrapper', ({ wrapper }) => wrapper.reverse())
+
+      .then('should return the wrapper', ({ wrapper }, result) => expect(result).toBe(wrapper))
+      .and('should reverse the array', ({ subject }) => expect([...subject.exposed]).toEqual(['c', 'b', 'a']))
+      .and('should look up symbols', ({ captured }) => expect(captured).not.toHaveLength(0))
+      .and('should not leak the internal array', ({ captured, subject }) => {
+        for (const [, value] of captured) {
+          expect(value).not.toBe(subject.array);
+          expect(value).not.toEqual(expect.objectContaining({ array: subject.array }));
+        }
+      })
+      .and('should validate elements pushed to the wrapper', ({ subject, wrapper }) => {
+        expect(() => wrapper.push({} as string)).toThrow('Element of "name" must be a boolean, number, or string');
+        expect([...subject.exposed]).toEqual(['c', 'b', 'a']);
+      })
+      .and('should call onWrite() when writing to the wrapper', ({ subject, wrapper }) => {
+        subject.writable = false;
+
+        expect(() => wrapper.push('d')).toThrow('Not writable');
+        expect([...subject.exposed]).toEqual(['c', 'b', 'a']);
+      });
   },
   facility
 );

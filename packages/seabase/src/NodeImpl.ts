@@ -637,7 +637,9 @@ class NodeImpl implements Node {
   #setCustomProperty(key: string, value: unknown): void {
     this.#assertUpdating();
 
-    if (typeof value !== 'undefined') {
+    if (typeof value === 'undefined') {
+      this.#setCustomPropertyWithoutValidation(key, undefined);
+    } else {
       assertCustomPropertyKey(key);
 
       if (value === this.#customProperties?.get(key)?.exposed) {
@@ -646,8 +648,6 @@ class NodeImpl implements Node {
 
       // Elements are read once, the copy is written.
       this.#setCustomPropertyWithoutValidation(key, toCustomPropertyValues(key, value));
-    } else {
-      this.#setCustomPropertyWithoutValidation(key, undefined);
     }
   }
 

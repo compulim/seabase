@@ -530,7 +530,7 @@ class NodeImpl implements Node {
       }
 
       for (const key of Array.from(customProperties.keys())) {
-        keys.has(key) || this.#writeCustomProperty(key, undefined);
+        keys.has(key) || this.#setCustomPropertyWithoutValidation(key, undefined);
       }
     }
 
@@ -538,7 +538,7 @@ class NodeImpl implements Node {
       for (const [key, value] of customEntries) {
         typeof value === 'undefined' ||
           value === this.#customProperties?.get(key)?.exposed ||
-          this.#writeCustomProperty(key, value as readonly (CustomPropertyValue | undefined)[]);
+          this.#setCustomPropertyWithoutValidation(key, value as readonly (CustomPropertyValue | undefined)[]);
       }
     }
   }
@@ -646,7 +646,7 @@ class NodeImpl implements Node {
       assertCustomPropertyValue(key, value);
     }
 
-    this.#writeCustomProperty(key, value);
+    this.#setCustomPropertyWithoutValidation(key, value);
   }
 
   /**
@@ -654,7 +654,10 @@ class NodeImpl implements Node {
    *
    * Holes and `undefined` are not copied.
    */
-  #writeCustomProperty(key: string, value: readonly (CustomPropertyValue | undefined)[] | undefined): void {
+  #setCustomPropertyWithoutValidation(
+    key: string,
+    value: readonly (CustomPropertyValue | undefined)[] | undefined
+  ): void {
     if (typeof value === 'undefined') {
       // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
       this.#customProperties?.delete(key) && (this.#modifiedCustomKeys ??= new Set()).add(key);

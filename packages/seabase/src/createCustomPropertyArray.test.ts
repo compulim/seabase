@@ -644,38 +644,6 @@ scenario(
 );
 
 scenario(
-  'createCustomPropertyArray() with initial values having holes or undefined',
-  bdd => {
-    bdd
-      .given('initial values', () => {})
-
-      .when.oneOf<{ expected: readonly unknown[]; values: readonly CustomPropertyValue[] }>([
-        [
-          'having holes and undefined',
-          // eslint-disable-next-line no-sparse-arrays
-          () => ({ expected: ['a', 'b'], values: ['a', , undefined, 'b'] as unknown as CustomPropertyValue[] })
-        ],
-        [
-          'having a huge length',
-          () => {
-            const values: CustomPropertyValue[] = ['a'];
-
-            values[4_000_000_000] = 'b';
-
-            return { expected: ['a', 'b'], values };
-          }
-        ],
-        ['having only undefined', () => ({ expected: [], values: [undefined] as unknown as CustomPropertyValue[] })]
-      ])
-
-      .then('should copy without holes and undefined', (_, { expected, values }) =>
-        expectSameAsArray(createSubject(values).exposed, expected)
-      );
-  },
-  facility
-);
-
-scenario(
   'createCustomPropertyArray() mutators returning the array',
   bdd => {
     bdd
@@ -715,16 +683,6 @@ scenario(
 
       .when.oneOf<{ exposed: CustomPropertyValue[]; expected: readonly CustomPropertyValue[] }>([
         [
-          'initial values having a non-enumerable element after many holes',
-          () => {
-            const values: CustomPropertyValue[] = ['a'];
-
-            Object.defineProperty(values, 2_000, { configurable: true, value: 'x', writable: true });
-
-            return { exposed: createSubject(values).exposed, expected: ['a', 'x'] };
-          }
-        ],
-        [
           'a non-enumerable element is defined after many holes',
           ({ compact, exposed }) => {
             Object.defineProperty(exposed, 2_000, { configurable: true, value: 'x', writable: true });
@@ -744,36 +702,20 @@ scenario(
 );
 
 scenario(
-  'createCustomPropertyArray() wrapped by a proxy intercepting symbol lookups',
+  'createCustomPropertyArray() wrapped by a proxy',
   bdd => {
     bdd
-      .given('an array of "a", "b", "c" wrapped by a proxy capturing values of symbol keys', () => {
+      .given('an array of "a", "b", "c" wrapped by a proxy', () => {
         const subject = createSubject();
-        const captured: [symbol, unknown][] = [];
-        const wrapper = new Proxy(subject.exposed, {
-          get(target, key) {
-            const value = Reflect.get(target, key, target);
+        const wrapper = new Proxy(subject.exposed, { get: (target, key) => Reflect.get(target, key, target) });
 
-            typeof key === 'symbol' && captured.push([key, value]);
-
-            return value;
-          }
-        });
-
-        return { captured, subject, wrapper };
+        return { subject, wrapper };
       })
 
       .when('reverse() is called on the wrapper', ({ wrapper }) => wrapper.reverse())
 
       .then('should return the wrapper', ({ wrapper }, result) => expect(result).toBe(wrapper))
       .and('should reverse the array', ({ subject }) => expect([...subject.exposed]).toEqual(['c', 'b', 'a']))
-      .and('should look up symbols', ({ captured }) => expect(captured).not.toHaveLength(0))
-      .and('should not leak the internal array', ({ captured, subject }) => {
-        for (const [, value] of captured) {
-          expect(value).not.toBe(subject.array);
-          expect(value).not.toEqual(expect.objectContaining({ array: subject.array }));
-        }
-      })
       .and('should validate elements pushed to the wrapper', ({ subject, wrapper }) => {
         expect(() => wrapper.push({} as string)).toThrow('Element of "name" must be a boolean, number, or string');
         expect([...subject.exposed]).toEqual(['c', 'b', 'a']);

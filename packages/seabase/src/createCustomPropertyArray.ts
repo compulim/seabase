@@ -23,29 +23,8 @@ type CustomPropertyArrayState = {
 
 type Mutator = (this: unknown, ...args: unknown[]) => unknown;
 
-/**
- * Looks up the state of the exposed array, only when read directly from the exposed array (not inherited).
- *
- * The lookup always returns `undefined`, the state is passed via `stateFromLookup` instead. Proxies wrapping the exposed
- * array can intercept the lookup and its return value, but never the state, so the internal array is never leaked.
- */
+/** Reads the state of the exposed array, only available when read directly from the exposed array (not inherited). */
 const STATE = Symbol('state');
-
-/** Set by the lookup of `STATE`, read and cleared by the mutator right after the lookup. */
-let stateFromLookup: CustomPropertyArrayState | undefined;
-
-/** Looks up the state of the exposed array, returns `undefined` if `target` is not an exposed array. */
-function lookupState(target: unknown): CustomPropertyArrayState | undefined {
-  stateFromLookup = undefined;
-
-  try {
-    (target as { readonly [STATE]?: unknown } | null | undefined)?.[STATE];
-
-    return stateFromLookup;
-  } finally {
-    stateFromLookup = undefined;
-  }
-}
 
 /** Validates the element, `undefined` is allowed but flags the array, returns `true` if it may become a hole. */
 function checkElement(key: string, value: unknown): boolean {
@@ -56,17 +35,6 @@ function checkElement(key: string, value: unknown): boolean {
   assertCustomPropertyElement(key, value);
 
   return false;
-}
-
-/** Copies elements into a new array, holes and `undefined` are skipped. */
-function toDenseValues(values: readonly (CustomPropertyValue | undefined)[]): CustomPropertyValue[] {
-  const denseValues: CustomPropertyValue[] = [];
-
-  forEachArrayElement(values, value => {
-    typeof value === 'undefined' || denseValues.push(value);
-  });
-
-  return denseValues;
 }
 
 /**
@@ -80,7 +48,7 @@ function toDenseValues(values: readonly (CustomPropertyValue | undefined)[]): Cu
  */
 function createMutator(native: Mutator, start: number, end: number): Mutator {
   const mutator = function (this: unknown, ...args: unknown[]): unknown {
-    const state = lookupState(this);
+    const state = (this as { readonly [STATE]?: CustomPropertyArrayState | undefined } | null | undefined)?.[STATE];
 
     if (!state) {
       // Not called on an exposed array, e.g. `Array.prototype.push.call(other, ...)`, behaves natively.
@@ -145,14 +113,14 @@ const MUTATORS: ReadonlyMap<PropertyKey, Mutator> = new Map([
  * Holes and `undefined` are allowed temporarily, e.g. `delete array[0]`, `array[10] = 'x'`, or `array.length = 10`.
  * Writes which may add them flag the array, `compact()` removes them from flagged arrays and shifts the indices.
  *
- * Initial values are copied without holes and `undefined`.
+ * Initial values must be validated and without holes or `undefined`, e.g. copied by `toCustomPropertyValues()`.
  */
 function createCustomPropertyArray(
   key: string,
-  values: readonly (CustomPropertyValue | undefined)[],
+  values: readonly CustomPropertyValue[],
   onWrite: () => void
 ): CustomPropertyArray {
-  const array = createUndoableArray<CustomPropertyValue>(toDenseValues(values));
+  const array = createUndoableArray<CustomPropertyValue>(values);
   const state: CustomPropertyArrayState = { array, key, mayHaveHoles: false, onWrite };
 
   // 2 layers of traps: this proxy validates, the undoable array saves changes, then they are applied to the array.
@@ -194,9 +162,7 @@ function createCustomPropertyArray(
     },
     get(target, property, receiver) {
       if (property === STATE) {
-        receiver === exposed && (stateFromLookup = state);
-
-        return undefined;
+        return receiver === exposed ? state : undefined;
       }
 
       return MUTATORS.get(property) ?? Reflect.get(target, property, receiver);

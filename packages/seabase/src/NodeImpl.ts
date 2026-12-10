@@ -623,7 +623,7 @@ class NodeImpl implements Node {
     this.#replaceSet(partSet, key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF, value);
   }
 
-  #createCustomProperty(key: string, values: readonly (CustomPropertyValue | undefined)[]): CustomPropertyArray {
+  #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomPropertyArray {
     const customPropertyArray = createCustomPropertyArray(key, values, () => {
       this.#assertUpdating();
 
@@ -656,10 +656,7 @@ class NodeImpl implements Node {
    *
    * Values must be validated and copied by `toCustomPropertyValues()`, caller-owned arrays should not be passed.
    */
-  #setCustomPropertyWithoutValidation(
-    key: string,
-    value: readonly (CustomPropertyValue | undefined)[] | undefined
-  ): void {
+  #setCustomPropertyWithoutValidation(key: string, value: readonly CustomPropertyValue[] | undefined): void {
     if (typeof value === 'undefined') {
       // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
       this.#customProperties?.delete(key) && (this.#modifiedCustomKeys ??= new Set()).add(key);

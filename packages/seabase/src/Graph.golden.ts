@@ -4,9 +4,12 @@ import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import * as NodeTest from 'node:test';
 import { Graph, type GraphController } from './Graph.ts';
-import { type Node } from './schema/Node.ts';
+import { type Node } from './Node.ts';
 
-type Person = Node & { name?: [string, ...string[]] | undefined };
+type Person = Node & {
+  alternateName?: [string, ...string[]] | undefined;
+  name?: [string, ...string[]] | undefined;
+};
 
 function createGraph(): { readonly graph: Graph; readonly controller: GraphController } {
   let controller: GraphController | undefined;
@@ -242,7 +245,7 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:1']),
             isPartOf: new Set(['_:parent']),
-            temporal: new Date()
+            temporal: new Date().toISOString()
           }));
 
           transaction.upsert('_:child-2', () => ({
@@ -250,7 +253,7 @@ scenario(
             '@type': new Set(['Message']),
             identifier: new Set(['urn:com-example:child:2']),
             isPartOf: new Set(['_:parent']),
-            temporal: new Date()
+            temporal: new Date().toISOString()
           }));
         });
 
@@ -613,6 +616,7 @@ scenario(
               assert(node);
               assertPerson(node);
 
+              // @ts-expect-error "@id" is read-only.
               node['@id'] = '_:person-2'; // Conflict;
               node.name = ['Peter Doe'];
 
@@ -662,6 +666,7 @@ scenario(
               assert(node);
               assertPerson(node);
 
+              // @ts-expect-error "@id" is read-only.
               node['@id'] = 'urn:com-example:person:1'; // Conflict: @id should not be changed.
               node.identifier!.clear();
               node.identifier!.add('_:person-1');
@@ -950,7 +955,7 @@ scenario(
 );
 
 scenario(
-  'upsert catching error should still rollback',
+  'upsert catching error should commit earlier upsert',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
@@ -1002,14 +1007,16 @@ scenario(
         return { innerError, outerError: undefined };
       })
       .then('upsert should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
-      .and('commit should throw', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true))
-      .and('should roll back', precondition => {
+      .and('commit should not throw as the error is caught', (_, outcome) =>
+        assert.equal(outcome.outerError, undefined)
+      )
+      .and('should commit earlier upsert', precondition => {
         const node = precondition.graph.queryByIdentifier('_:person-1');
 
         assert(node);
         assertPerson(node);
 
-        assert.deepEqual(node.name, ['John Doe']);
+        assert.deepEqual(node.name, ['Peter Doe']);
       });
   },
   NodeTest
@@ -1082,6 +1089,8 @@ scenario(
               });
             } catch (error) {
               innerError = error;
+
+              throw error; // Uncaught errors roll back the transaction.
             }
           });
         } catch (error) {
@@ -1106,7 +1115,7 @@ scenario(
 );
 
 scenario(
-  'failing upsert should stop subsequent edits',
+  'failing upsert should not stop subsequent edits',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
@@ -1122,8 +1131,10 @@ scenario(
         return precondition;
       })
       .when('upsert twice with first failing', precondition => {
-        let secondUpsert = NodeTest.mock.fn(() => {
-          throw new Error('should not call');
+        let secondUpsert = NodeTest.mock.fn((node: Node | undefined) => {
+          assert(node);
+
+          return node;
         });
 
         let innerError1: any;
@@ -1157,17 +1168,9 @@ scenario(
         return { innerError1, innerError2, outerError, secondUpsert };
       })
       .then('should throw on first upsert()', (_, outcome) => assert.equal(outcome.innerError1 instanceof Error, true))
-      .and('should throw on second upsert() saying further operations are blocked', (_, outcome) => {
-        assert.equal(outcome.innerError2 instanceof Error, true);
-        assert.equal(
-          (outcome.innerError2 as Error).message,
-          'upsert() and delete() cannot be called after a failed upsert() or delete()'
-        );
-      })
-      .and('second updater should never been called', (_, outcome) =>
-        assert.equal(outcome.secondUpsert.mock.callCount(), 0)
-      )
-      .and('should throw on commit', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true));
+      .and('should not throw on second upsert()', (_, outcome) => assert.equal(outcome.innerError2, undefined))
+      .and('second updater should be called', (_, outcome) => assert.equal(outcome.secondUpsert.mock.callCount(), 1))
+      .and('should not throw on commit', (_, outcome) => assert.equal(outcome.outerError, undefined));
   },
   NodeTest
 );
@@ -1214,165 +1217,528 @@ scenario(
   NodeTest
 );
 
-// Note: Today, '@type' and custom property can be edited at anytime, inside/outside of `upsert()`.
-//       But `NodeIdentifierSet` use a different paradigm and cannot be edited outside of `upsert()`.
+scenario(
+  'editing custom property outside of edit should succeed but fail immediately',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
 
-// scenario(
-//   'editing part set outside of edit should succeed',
-//   bdd => {
-//     bdd
-//       .given('a graph and a controller', createGraph)
-//       .and('a node', precondition => {
-//         precondition.controller.edit(transaction => {
-//           transaction.upsert('_:person-2', () => ({
-//             '@id': '_:person-2',
-//             '@type': new Set(['Person']),
-//             name: ['John Doe Junior']
-//           }));
+        const node = precondition.graph.queryByIdentifier('_:person-1');
 
-//           transaction.upsert('_:person-1', () => ({
-//             '@id': '_:person-1',
-//             '@type': new Set(['Person']),
-//             hasPart: new Set(['_:person-2']),
-//             name: ['John Doe']
-//           }));
-//         });
+        assert(node);
+        assertPerson(node);
+        assert(node.name);
 
-//         return precondition;
-//       })
-//       .when('query the node and modify its part set', precondition => {
-//         const node = precondition.graph.queryByIdentifier('_:person-1');
+        return { ...precondition, node: node as typeof node & { name: [string, ...string[]] } };
+      })
+      .when.oneOf([
+        [
+          'inline edit the array',
+          ({ node }) => {
+            try {
+              node.name[0] = 'Peter Doe'; // Note: this should be UndoableArray.
+            } catch (error) {
+              return error;
+            }
 
-//         assert(node);
-//         assert(node.hasPart);
+            return undefined;
+          }
+        ],
+        [
+          'setting a new array',
+          ({ node }) => {
+            try {
+              node.name = ['Peter Doe']; // Note: this should be Undoable.
+            } catch (error) {
+              return error;
+            }
 
-//         node.hasPart.add('_:person-3');
+            return undefined;
+          }
+        ]
+      ])
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
+  },
+  NodeTest
+);
 
-//         return node;
-//       })
-//       .then('should dirty read', (_, outcome) => {
-//         assert(outcome.hasPart);
-//         assert.deepEqual(Array.from(outcome.hasPart), ['_:person-2', '_:person-3']);
-//       });
-//   },
-//   NodeTest
-// );
+scenario(
+  'replace a node with another instance while having original modified then rollback',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('two nodes', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
 
-// Note: This is one of the approach to "prevent node being edited outside of upsert()".
-//       After the property is being modified outside of upsert(), calling its `restore()` will return `true`.
-//       This approach always call `restore()` before `upsert()` and expect it to be `false`.
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            name: ['Mary Doe']
+          }));
+        });
 
-// scenario(
-//   'editing custom property outside of edit should succeed but fail on upsert()',
-//   bdd => {
-//     bdd
-//       .given('a graph and a controller', createGraph)
-//       .and('a node', precondition => {
-//         precondition.controller.edit(transaction => {
-//           transaction.upsert('_:person-1', () => ({
-//             '@id': '_:person-1',
-//             '@type': new Set(['Person']),
-//             name: ['John Doe']
-//           }));
-//         });
+        return precondition;
+      })
+      .when('upserting the first node with new spread clone while the second has conflict', precondition => {
+        try {
+          precondition.controller.edit(transaction => {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+              assert(node.name);
 
-//         return precondition;
-//       })
-//       .when('query the node and modify its custom property', precondition => {
-//         const node = precondition.graph.queryByIdentifier('_:person-1');
+              node.name[0] = 'Peter Doe'; // Modify name but not committing this instance.
 
-//         assert(node);
-//         assertPerson(node);
-//         assert(node.name);
+              return {
+                // Another copy.
+                '@id': '_:person-1',
+                '@type': new Set(['Person']),
+                name: ['David Doe']
+              };
+            });
 
-//         node.name[0] = 'Peter Doe';
+            transaction.upsert('_:person-2', node => {
+              assert(node);
 
-//         return node;
-//       })
-//       .then('should dirty read', (_, outcome) => {
-//         assert(outcome);
-//         assert.deepEqual(outcome.name, ['Peter Doe']);
-//       })
-//       .when('upsert() is called', precondition => {
-//         let innerError: any;
-//         let outerError: any;
+              node.identifier ??= new Set();
+              node.identifier.add('_:person-2'); // Conflict.
 
-//         const editCallback = NodeTest.mock.fn<Parameters<(typeof precondition)['controller']['edit']>[0]>(
-//           transaction => {
-//             try {
-//               transaction.upsert('_:person-2', upsertCallback); // The first throw start here.
-//             } catch (error) {
-//               innerError = error;
-//             }
-//           }
-//         );
+              return node;
+            });
+          });
+        } catch (error) {
+          return error;
+        }
 
-//         const upsertCallback = NodeTest.mock.fn(() => {
-//           throw new Error('should not call');
-//         });
+        return undefined;
+      })
+      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
+      .and('should roll back the first node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
 
-//         try {
-//           precondition.controller.edit(editCallback);
-//         } catch (error) {
-//           outerError = error; // Eventually thrown because upsert() failed in transactor.
-//         }
+        assert(node);
+        assertPerson(node);
 
-//         return { editCallback, innerError, outerError, upsertCallback };
-//       })
-//       .then('should call edit callback', (_, outcome) => assert.equal(outcome.editCallback.mock.callCount(), 1))
-//       .and('should not call upsert callback', (_, outcome) => assert.equal(outcome.upsertCallback.mock.callCount(), 0))
-//       .and('should throw on upsert()', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
-//       .and('should throw on edit()', (_, outcome) => assert.equal(outcome.outerError instanceof Error, true));
-//   },
-//   NodeTest
-// );
+        assert.deepEqual(node.name, ['John Doe']);
+      });
+  },
+  NodeTest
+);
 
-// Note: This is the second approach to "prevent node being edited outside of upsert()".
-//       When the property is being modified outside of upsert(), the setter should throw immediately.
+scenario(
+  'switching property of a node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node with two custom properties', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            alternateName: ['Johnny'],
+            name: ['John Doe']
+          }));
+        });
 
-// scenario(
-//   'editing custom property outside of edit should succeed but fail immediately',
-//   bdd => {
-//     bdd
-//       .given('a graph and a controller', createGraph)
-//       .and('a node', precondition => {
-//         precondition.controller.edit(transaction => {
-//           transaction.upsert('_:person-1', () => ({
-//             '@id': '_:person-1',
-//             '@type': new Set(['Person']),
-//             name: ['John Doe']
-//           }));
-//         });
+        return precondition;
+      })
+      .when('the properties are switched', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
 
-//         return precondition;
-//       })
-//       .when('query the node and modify its custom property', precondition => {
-//         let error1: any;
-//         let error2: any;
-//         const node = precondition.graph.queryByIdentifier('_:person-1');
+            const alternateName = node.alternateName;
+            const name = node.name;
 
-//         assert(node);
-//         assertPerson(node);
-//         assert(node.name);
+            node.alternateName = name;
+            node.name = alternateName;
 
-//         try {
-//           node.name[0] = 'Peter Doe'; // Note: this should be UndoableArray.
-//         } catch (error) {
-//           error1 = error;
-//         }
+            return node;
+          });
+        });
+      })
+      .then('should switch', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
 
-//         try {
-//           node.name = ['Peter Doe']; // Note: this should be Undoable.
-//         } catch (error) {
-//           error2 = error;
-//         }
+        assert(node);
+        assertPerson(node);
 
-//         return { error1, error2 };
-//       })
-//       .then('should throw on UndoableArray index setter', (_, outcome) =>
-//         assert.equal(outcome.error1 instanceof Error, true)
-//       )
-//       .and('should throw on Undoable setter', (_, outcome) => assert.equal(outcome.error2 instanceof Error, true));
-//   },
-//   NodeTest
-// );
+        assert.deepEqual(node.alternateName, ['John Doe']);
+        assert.deepEqual(node.name, ['Johnny']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'switching "hasPart" and "isPartOf" of a node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('3 nodes in a chain', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:a', () => ({ '@id': '_:a', '@type': new Set(['Thing']) }));
+          transaction.upsert('_:b', () => ({ '@id': '_:b', '@type': new Set(['Thing']), isPartOf: new Set(['_:a']) }));
+          transaction.upsert('_:c', () => ({ '@id': '_:c', '@type': new Set(['Thing']), isPartOf: new Set(['_:b']) }));
+        });
+
+        return precondition;
+      })
+      .when('the properties of the middle node are switched', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:b', node => {
+            assert(node);
+
+            const { hasPart, isPartOf } = node;
+
+            node.hasPart = isPartOf;
+            node.isPartOf = hasPart;
+
+            return node;
+          });
+        });
+      })
+      .then('should switch', ({ graph }) => {
+        const node = graph.queryByIdentifier('_:b');
+
+        assert.deepEqual(node?.hasPart, new Set(['_:a']));
+        assert.deepEqual(node?.isPartOf, new Set(['_:c']));
+      })
+      .and('should update inverse of other nodes', ({ graph }) => {
+        assert.deepEqual(graph.queryByIdentifier('_:a')?.hasPart, undefined);
+        assert.deepEqual(graph.queryByIdentifier('_:a')?.isPartOf, new Set(['_:b']));
+        assert.deepEqual(graph.queryByIdentifier('_:c')?.hasPart, new Set(['_:b']));
+        assert.deepEqual(graph.queryByIdentifier('_:c')?.isPartOf, undefined);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'conflict in upsert should not rollback earlier edits in same upsert',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('a node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('the node is edited', precondition => {
+        let innerError: any;
+        let innerName;
+
+        precondition.controller.edit(transaction => {
+          try {
+            transaction.upsert('_:person-1', node => {
+              assert(node);
+              assertPerson(node);
+              assert(node.name);
+
+              node.name[0] = 'David Doe';
+              node.identifier = new Set(['_:person-1']); // Throw.
+
+              return node;
+            });
+          } catch (error) {
+            innerError = error; // Should throw.
+          }
+
+          // Should dirty read.
+          const node = precondition.graph.queryByIdentifier('_:person-1');
+
+          assert(node);
+          assertPerson(node);
+          assert(node.name);
+
+          innerName = node.name[0]; // Should be "David Doe".
+
+          // Edit completed successfully (despite conflict), everything should commit.
+        });
+
+        return { innerError, innerName };
+      })
+      .then('upsert conflict should throw', (_, outcome) => assert.equal(outcome.innerError instanceof Error, true))
+      .and('should not roll back inside edit()', (_, outcome) => assert.equal(outcome.innerName, 'David Doe'))
+      .and('should not roll back outside edit()', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['David Doe']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  '3-step swapping "identifier" between 2 nodes',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('2 nodes are inserted', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:1']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            identifier: new Set(['urn:com-example:person:2']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('3-step swapping the "identifier"', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
+            assert(node.identifier);
+
+            node.identifier.clear();
+
+            return node;
+          });
+
+          transaction.upsert('_:person-2', node => {
+            assert(node);
+            assertPerson(node);
+            assert(node.identifier);
+
+            node.identifier.clear();
+            node.identifier.add('urn:com-example:person:1');
+
+            return node;
+          });
+
+          transaction.upsert('_:person-1', node => {
+            assert(node);
+            assertPerson(node);
+
+            node.identifier ??= new Set();
+            node.identifier.add('urn:com-example:person:2');
+
+            return node;
+          });
+        });
+      })
+      .then('first node should have identifier of the second node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assert(node.identifier);
+
+        assert.deepEqual(Array.from(node.identifier), ['urn:com-example:person:2']);
+      })
+      .and('second node should have identifier of the first node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-2');
+
+        assert(node);
+        assert(node.identifier);
+
+        assert.deepEqual(Array.from(node.identifier), ['urn:com-example:person:1']);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'referencing a non-existent node',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when.oneOf([
+        [
+          'a node is added with "hasPart" property pointing to a non-existing node',
+          precondition => {
+            let innerError: any;
+            let outerError: any;
+
+            try {
+              precondition.controller.edit(transaction => {
+                try {
+                  transaction.upsert('_:conversation', () => ({
+                    '@id': '_:conversation',
+                    '@type': new Set(['Conversation']),
+                    hasPart: new Set(['_:message-1'])
+                  }));
+                } catch (error) {
+                  innerError = error;
+                }
+              });
+            } catch (error) {
+              outerError = error;
+            }
+
+            return { innerError, outerError };
+          }
+        ],
+        [
+          'a node is added with "isPartOf" property pointing to a non-existing node',
+          precondition => {
+            let innerError: any;
+            let outerError: any;
+
+            try {
+              precondition.controller.edit(transaction => {
+                try {
+                  transaction.upsert('_:message-1', () => ({
+                    '@id': '_:message-1',
+                    '@type': new Set(['Message']),
+                    isPartOf: new Set(['_:conversation'])
+                  }));
+                } catch (error) {
+                  innerError = error;
+                }
+              });
+            } catch (error) {
+              outerError = error;
+            }
+
+            return { innerError, outerError };
+          }
+        ]
+      ])
+      .then('upsert() should not throw as the referenced node could be inserted later', (_, outcome) =>
+        assert.equal(outcome.innerError, undefined)
+      )
+      .and('edit() should throw as the referenced node is not inserted', (_, outcome) =>
+        assert.equal(outcome.outerError instanceof Error, true)
+      )
+      .and('should not insert the node', precondition => {
+        assert.equal(precondition.graph.queryByIdentifier('_:conversation'), undefined);
+        assert.equal(precondition.graph.queryByIdentifier('_:message-1'), undefined);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'deleting a referenced node in same transaction',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .when(
+        'a parent and child node is inserted and the child node is deleted at the end of the transaction',
+        precondition => {
+          let error: any;
+          let deleteReturnValue: boolean | undefined;
+
+          try {
+            precondition.controller.edit(transaction => {
+              transaction.upsert('_:message-1', () => ({
+                '@id': '_:message-1',
+                '@type': new Set(['Message'])
+              }));
+
+              transaction.upsert('_:conversation', () => ({
+                '@id': '_:conversation',
+                '@type': new Set(['Conversation']),
+                hasPart: new Set(['_:message-1'])
+              }));
+
+              // When child node is removed, the auto-inverse logic should remove it from "hasPart" property of the parent node.
+              deleteReturnValue = transaction.delete('_:message-1');
+            });
+          } catch (error) {
+            error = error;
+          }
+
+          return { deleteReturnValue, error };
+        }
+      )
+      .then('delete() should return true', (_, outcome) => assert.equal(outcome.deleteReturnValue, true))
+      .and('edit() should not throw', (_, outcome) => assert.equal(outcome.error, undefined))
+      .and('parent node should no longer reference the child node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:conversation');
+
+        assert(node);
+        assert.equal(node.hasPart, undefined);
+      });
+  },
+  NodeTest
+);
+
+scenario(
+  'upserting with spread-clone of another node should not link to its custom properties',
+  bdd => {
+    bdd
+      .given('a graph and a controller', createGraph)
+      .and('2 nodes', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => ({
+            '@id': '_:person-1',
+            '@type': new Set(['Person']),
+            name: ['John Doe']
+          }));
+
+          transaction.upsert('_:person-2', () => ({
+            '@id': '_:person-2',
+            '@type': new Set(['Person']),
+            name: ['Mary Doe']
+          }));
+        });
+
+        return precondition;
+      })
+      .when('upserting first node with second node then modify the second node', precondition => {
+        precondition.controller.edit(transaction => {
+          transaction.upsert('_:person-1', () => {
+            const secondNode = precondition.graph.queryByIdentifier('_:person-2');
+
+            assert(secondNode);
+
+            // Upsert should clone the custom property as the return value is a spread clone and not NodeImpl.
+            return { ...secondNode, '@id': '_:person-1' };
+          });
+
+          transaction.upsert('_:person-2', node => {
+            assert(node);
+            assertPerson(node);
+            assert(node.name);
+
+            node.name[0] = 'Jane Doe';
+
+            return node;
+          });
+        });
+      })
+      .then('first node custom property should not link to second node', precondition => {
+        const node = precondition.graph.queryByIdentifier('_:person-1');
+
+        assert(node);
+        assertPerson(node);
+
+        assert.deepEqual(node.name, ['Mary Doe']);
+      });
+  },
+  NodeTest
+);

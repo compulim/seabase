@@ -25,14 +25,13 @@ function createGraph(): { readonly controller: GraphController; readonly graph: 
 function createGraphWithPerson(): { readonly controller: GraphController; readonly graph: Graph } {
   const precondition = createGraph();
 
-  precondition.controller.edit(transaction =>
-    transaction.upsert('_:person', () => ({
-      '@id': '_:person',
-      '@type': new Set(['Person']),
-      identifier: new Set(['urn:com-example:person-1', 'urn:com-example:person-2']),
-      name: ['John Doe']
-    }))
-  );
+  precondition.controller.edit(({ insertNode }) => {
+    const person = insertNode('_:person');
+
+    person['@type'].add('Person');
+    person.identifier = new Set(['urn:com-example:person-1', 'urn:com-example:person-2']);
+    person['name'] = ['John Doe'];
+  });
 
   return precondition;
 }
@@ -47,24 +46,22 @@ function captureError(fn: () => void): unknown {
   return undefined;
 }
 
-function upsertAndCatch(
+/** Writes to the node inside `edit()`, errors thrown by the writer are caught, so `edit()` could still succeed. */
+function writeAndCatch(
   controller: GraphController,
-  updater: (node: Node) => Node,
+  graph: Graph,
+  writer: (node: Node) => void,
   identifier: NodeIdentifier = '_:person'
-): { readonly editError: unknown; readonly upsertError: unknown } {
-  let upsertError: unknown;
+): { readonly editError: unknown; readonly writeError: unknown } {
+  let writeError: unknown;
 
   const editError = captureError(() =>
-    controller.edit(transaction => {
-      try {
-        transaction.upsert(identifier, node => updater(node!));
-      } catch (error) {
-        upsertError = error;
-      }
+    controller.edit(() => {
+      writeError = captureError(() => writer(graph.queryByIdentifier(identifier)!));
     })
   );
 
-  return { editError, upsertError };
+  return { editError, writeError };
 }
 
 function sortedIdentifiers(identifiers: ReadonlySet<string>): string[] {
@@ -72,20 +69,19 @@ function sortedIdentifiers(identifiers: ReadonlySet<string>): string[] {
 }
 
 scenario(
-  'Graph.upsert() to insert a node',
+  'Graph.edit() to insert a node',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
 
-      .when('a node is upserted', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:person', () => ({
-            '@id': '_:person',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person']),
-            name: ['John Doe', 'Johnny']
-          }))
-        )
+      .when('a node is inserted', ({ controller }) =>
+        controller.edit(({ insertNode }) => {
+          const person = insertNode('_:person');
+
+          person['@type'].add('Person');
+          person.identifier = new Set(['urn:com-example:person']);
+          person['name'] = ['John Doe', 'Johnny'];
+        })
       )
 
       .then('should return @id and identifier as affected', (_, affected) =>
@@ -105,41 +101,50 @@ scenario(
 );
 
 scenario(
-  'Graph.upsert() to insert a node without identifier',
+  'Graph.edit() to insert a node without identifier',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
 
-      .when('a node without identifier is upserted', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:thing', () => ({ '@id': '_:thing', '@type': new Set(['Thing']) }))
-        )
+      .when('a node without identifier is inserted', ({ controller }) =>
+        controller.edit(({ insertNode }) => {
+          insertNode('_:thing')['@type'].add('Thing');
+        })
       )
 
       .then('should return @id as affected', (_, affected) => expect(sortedIdentifiers(affected)).toEqual(['_:thing']))
       .and('should be queryable by @id', ({ graph }) =>
         expect(graph.queryByIdentifier('_:thing')).toHaveProperty('@id', '_:thing')
+      )
+      .and('should not have identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:thing')).not.toHaveProperty('identifier')
       );
   },
   facility
 );
 
 scenario(
-  'Graph.upsert() to update a node',
+  'Graph.edit() to update a node',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
 
-      .when('the node is upserted with different properties and same identifier', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:person', () => ({
-            '@id': '_:person',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person-1', 'urn:com-example:person-2']),
-            name: ['Jane Doe']
-          }))
-        )
-      )
+      .when.oneOf([
+        [
+          'the node queried by @id is updated',
+          ({ controller, graph }) =>
+            controller.edit(() => {
+              graph.queryByIdentifier('_:person')!['name'] = ['Jane Doe'];
+            })
+        ],
+        [
+          'the node queried by identifier is updated',
+          ({ controller, graph }) =>
+            controller.edit(() => {
+              graph.queryByIdentifier('urn:com-example:person-1')!['name'] = ['Jane Doe'];
+            })
+        ]
+      ])
 
       .then('should return @id and identifier as affected', (_, affected) =>
         expect(sortedIdentifiers(affected)).toEqual([
@@ -148,7 +153,7 @@ scenario(
           'urn:com-example:person-2'
         ])
       )
-      .and('should replace the node', ({ graph }) =>
+      .and('should update the node', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['Jane Doe'])
       )
       .and('should be queryable by identifier', ({ graph }) =>
@@ -159,19 +164,18 @@ scenario(
 );
 
 scenario(
-  'Graph.upsert() to change identifier',
+  'Graph.edit() to change identifier',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
 
-      .when('the node is upserted with one identifier kept, one removed, and one added', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:person', () => ({
-            '@id': '_:person',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person-2', 'urn:com-example:person-3'])
-          }))
-        )
+      .when('one identifier is kept, one removed, and one added', ({ controller, graph }) =>
+        controller.edit(() => {
+          const { identifier } = graph.queryByIdentifier('_:person')!;
+
+          identifier!.delete('urn:com-example:person-1');
+          identifier!.add('urn:com-example:person-3');
+        })
       )
 
       .then('should return @id, kept, removed, and added identifiers as affected', (_, affected) =>
@@ -192,14 +196,13 @@ scenario(
         expect(graph.queryByIdentifier('urn:com-example:person-3')).toHaveProperty('@id', '_:person')
       )
 
-      .when('another node is upserted with the removed identifier', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:another', () => ({
-            '@id': '_:another',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person-1'])
-          }))
-        )
+      .when('another node is inserted with the removed identifier', ({ controller }) =>
+        controller.edit(({ insertNode }) => {
+          const another = insertNode('_:another');
+
+          another['@type'].add('Person');
+          another.identifier = new Set(['urn:com-example:person-1']);
+        })
       )
 
       .then('should be queryable by the reused identifier', ({ graph }) =>
@@ -210,16 +213,58 @@ scenario(
 );
 
 scenario(
-  'Graph.upsert() to remove all identifiers',
+  'Graph.edit() to replace identifier',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
 
-      .when('the node is upserted without identifier', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:person', () => ({ '@id': '_:person', '@type': new Set(['Person']) }))
-        )
+      .when('identifier is replaced with a new set', ({ controller, graph }) =>
+        controller.edit(() => {
+          graph.queryByIdentifier('_:person')!.identifier = new Set(['urn:com-example:person-3']);
+        })
       )
+
+      .then('should return both previous and next identifiers as affected', (_, affected) =>
+        expect(sortedIdentifiers(affected)).toEqual([
+          '_:person',
+          'urn:com-example:person-1',
+          'urn:com-example:person-2',
+          'urn:com-example:person-3'
+        ])
+      )
+      .and('should not be queryable by previous identifier', ({ graph }) => {
+        expect(graph.queryByIdentifier('urn:com-example:person-1')).toBeUndefined();
+        expect(graph.queryByIdentifier('urn:com-example:person-2')).toBeUndefined();
+      })
+      .and('should be queryable by next identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('urn:com-example:person-3')).toHaveProperty('@id', '_:person')
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() to remove all identifiers',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+
+      .when.oneOf([
+        [
+          'identifier is set to undefined',
+          ({ controller, graph }) =>
+            controller.edit(() => {
+              graph.queryByIdentifier('_:person')!.identifier = undefined;
+            })
+        ],
+        [
+          'identifier is cleared',
+          ({ controller, graph }) =>
+            controller.edit(() => {
+              graph.queryByIdentifier('_:person')!.identifier!.clear();
+            })
+        ]
+      ])
 
       .then('should return @id and removed identifiers as affected', (_, affected) =>
         expect(sortedIdentifiers(affected)).toEqual([
@@ -234,48 +279,70 @@ scenario(
       })
       .and('should be queryable by @id', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('@id', '_:person')
+      )
+      .and('should not have identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).not.toHaveProperty('identifier')
       );
   },
   facility
 );
 
 scenario(
-  'Graph.upsert() to insert a node without @type',
+  'Graph.edit() to insert a node without @type',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
 
-      .when('a node without @type is upserted', ({ controller }) =>
+      .when('a node with identifier but without @type is inserted', ({ controller }) =>
         captureError(() =>
-          controller.edit(transaction => transaction.upsert('_:thing', () => ({ '@id': '_:thing' }) as unknown as Node))
+          controller.edit(({ insertNode }) => {
+            insertNode('_:thing').identifier = new Set(['urn:com-example:thing']);
+          })
         )
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not add the node', ({ graph }) => expect(graph.queryByIdentifier('_:thing')).toBeUndefined());
+      .then('should throw when edit() ends', (_, error) =>
+        expect(error).toHaveProperty('message', '"@type" must contain at least 1 value')
+      )
+      .and('should not add the node', ({ graph }) => expect(graph.queryByIdentifier('_:thing')).toBeUndefined())
+      .and('should not claim its identifier', ({ graph }) =>
+        expect(graph.queryByIdentifier('urn:com-example:thing')).toBeUndefined()
+      );
   },
   facility
 );
 
 scenario(
-  'Graph.upsert() with identifier used by another node',
+  'Graph.edit() to insert a node with identifier used by another node',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
 
-      .when('another node is upserted with identifier already used by the existing node', ({ controller }) =>
-        captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('_:another', () => ({
-              '@id': '_:another',
-              '@type': new Set(['Person']),
-              identifier: new Set(['urn:com-example:person-1'])
-            }))
-          )
+      .when('another node is inserted with identifier already used by the existing node', ({ controller }) => {
+        let writeError: unknown;
+
+        const editError = captureError(() =>
+          controller.edit(({ insertNode }) => {
+            const another = insertNode('_:another');
+
+            another['@type'].add('Person');
+
+            writeError = captureError(() => {
+              another.identifier = new Set(['urn:com-example:person-1']);
+            });
+          })
+        );
+
+        return { editError, writeError };
+      })
+
+      .then('should not throw immediately', (_, { writeError }) => expect(writeError).toBeUndefined())
+      .and('should throw when edit() ends', (_, { editError }) =>
+        expect(editError).toHaveProperty(
+          'message',
+          '"identifier" of "urn:com-example:person-1" is already used by node "_:person"'
         )
       )
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
       .and('should not add the conflicting node', ({ graph }) =>
         expect(graph.queryByIdentifier('_:another')).toBeUndefined()
       )
@@ -287,49 +354,55 @@ scenario(
 );
 
 scenario(
-  'Graph.upsert() with identifier used as @id of another node',
+  'Graph.edit() to insert a node with identifier used as @id of another node',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
 
-      .when('another node is upserted with identifier same as @id of the existing node', ({ controller }) =>
+      .when('another node is inserted with identifier same as @id of the existing node', ({ controller }) =>
         captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('urn:com-example:another', () => ({
-              '@id': 'urn:com-example:another',
-              '@type': new Set(['Person']),
-              identifier: new Set(['_:person'])
-            }))
-          )
+          controller.edit(({ insertNode }) => {
+            const another = insertNode('urn:com-example:another');
+
+            another['@type'].add('Person');
+            another.identifier = new Set(['_:person']);
+          })
         )
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw when edit() ends', (_, error) =>
+        expect(error).toHaveProperty('message', '"identifier" of "_:person" is already used as "@id" by another node')
+      )
       .and('should not add the conflicting node', ({ graph }) =>
         expect(graph.queryByIdentifier('urn:com-example:another')).toBeUndefined()
+      )
+      .and('should keep the existing node', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('@id', '_:person')
       );
   },
   facility
 );
 
 scenario(
-  'Graph.upsert() with @id used as identifier of another node',
+  'Graph.edit() to insert a node with @id used as identifier of another node',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
 
-      .when('another node is upserted with @id same as identifier of the existing node', ({ controller }) =>
+      .when('another node is inserted with @id same as identifier of the existing node', ({ controller }) =>
         captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('urn:com-example:person-1', () => ({
-              '@id': 'urn:com-example:person-1',
-              '@type': new Set(['Person'])
-            }))
-          )
+          controller.edit(({ insertNode }) => {
+            insertNode('urn:com-example:person-1')['@type'].add('Person');
+          })
         )
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw when edit() ends', (_, error) =>
+        expect(error).toHaveProperty(
+          'message',
+          '"@id" of "urn:com-example:person-1" is already used as "identifier" by node "_:person"'
+        )
+      )
       .and('should keep identifier pointing to the existing node', ({ graph }) =>
         expect(graph.queryByIdentifier('urn:com-example:person-1')).toHaveProperty('@id', '_:person')
       );
@@ -338,31 +411,87 @@ scenario(
 );
 
 scenario(
-  'Graph.upsert() with invalid node',
+  'Graph.edit() to insert a node with @id of an existing node',
+  bdd => {
+    bdd
+      .given('a graph with a node', createGraphWithPerson)
+
+      .when.oneOf([
+        [
+          'the error is caught',
+          ({ controller }) => {
+            let insertError: unknown;
+
+            const editError = captureError(() =>
+              controller.edit(({ insertNode }) => {
+                insertError = captureError(() => insertNode('_:person'));
+              })
+            );
+
+            return { editError, insertError };
+          }
+        ],
+        [
+          'the error is not caught',
+          ({ controller }) => {
+            const editError = captureError(() =>
+              controller.edit(({ insertNode }) => {
+                insertNode('_:person');
+              })
+            );
+
+            return { editError, insertError: editError };
+          }
+        ]
+      ])
+
+      .then('insertNode() should throw immediately', (_, { insertError }) =>
+        expect(insertError).toHaveProperty('message', '"@id" of "_:person" is already used by another node')
+      )
+      .and('should keep the existing node', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() with invalid property value',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
 
-      .when('a node with an object as a property value is upserted', ({ controller }) =>
-        captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('_:person', () => ({
-              '@id': '_:person',
-              '@type': new Set(['Person']),
-              name: { givenName: 'John' }
-            }))
-          )
-        )
-      )
+      .when('a node is inserted with an object as a property value', ({ controller }) => {
+        let writeError: unknown;
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+        const editError = captureError(() =>
+          controller.edit(({ insertNode }) => {
+            const person = insertNode('_:person');
+
+            person['@type'].add('Person');
+
+            writeError = captureError(() => {
+              person['name'] = { givenName: 'John' };
+            });
+
+            throw writeError;
+          })
+        );
+
+        return { editError, writeError };
+      })
+
+      .then('should throw immediately', (_, { writeError }) =>
+        expect(writeError).toHaveProperty('message', 'Value of "name" must be an array of boolean, number, or string')
+      )
+      .and('edit() should throw the same error', (_, { editError, writeError }) => expect(editError).toBe(writeError))
       .and('should not add the node', ({ graph }) => expect(graph.queryByIdentifier('_:person')).toBeUndefined());
   },
   facility
 );
 
 scenario(
-  'Graph.delete() by @id',
+  'Graph.edit() to delete a node by @id',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
@@ -370,8 +499,8 @@ scenario(
       .when('the node is deleted by @id', ({ controller }) => {
         let result: boolean | undefined;
 
-        const affected = controller.edit(transaction => {
-          result = transaction.delete('_:person');
+        const affected = controller.edit(({ deleteNode }) => {
+          result = deleteNode('_:person');
         });
 
         return { affected, result };
@@ -391,14 +520,13 @@ scenario(
         expect(graph.queryByIdentifier('urn:com-example:person-2')).toBeUndefined();
       })
 
-      .when('another node is upserted with the identifier of the deleted node', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:another', () => ({
-            '@id': '_:another',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person-1'])
-          }))
-        )
+      .when('another node is inserted with the identifier of the deleted node', ({ controller }) =>
+        controller.edit(({ insertNode }) => {
+          const another = insertNode('_:another');
+
+          another['@type'].add('Person');
+          another.identifier = new Set(['urn:com-example:person-1']);
+        })
       )
 
       .then('should be queryable by the reused identifier', ({ graph }) =>
@@ -409,7 +537,7 @@ scenario(
 );
 
 scenario(
-  'Graph.delete() by identifier',
+  'Graph.edit() to delete a node by identifier',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
@@ -417,8 +545,8 @@ scenario(
       .when('the node is deleted by identifier', ({ controller }) => {
         let result: boolean | undefined;
 
-        const affected = controller.edit(transaction => {
-          result = transaction.delete('urn:com-example:person-2');
+        const affected = controller.edit(({ deleteNode }) => {
+          result = deleteNode('urn:com-example:person-2');
         });
 
         return { affected, result };
@@ -442,7 +570,7 @@ scenario(
 );
 
 scenario(
-  'Graph.delete() a non-existent node',
+  'Graph.edit() to delete a non-existent node',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
@@ -450,8 +578,8 @@ scenario(
       .when('a non-existent node is deleted', ({ controller }) => {
         let result: boolean | undefined;
 
-        const affected = controller.edit(transaction => {
-          result = transaction.delete('_:non-existent');
+        const affected = controller.edit(({ deleteNode }) => {
+          result = deleteNode('_:non-existent');
         });
 
         return { affected, result };
@@ -497,34 +625,35 @@ scenario(
     });
 
     failing
-      .when('a transaction inserts, updates, deletes, then upserts a conflicting node', ({ controller }) =>
+      .when('a transaction inserts, updates, deletes, then inserts a conflicting node', ({ controller, graph }) =>
         captureError(() =>
-          controller.edit(transaction => {
-            transaction.upsert('_:another', () => ({
-              '@id': '_:another',
-              '@type': new Set(['Person']),
-              identifier: new Set(['urn:com-example:another'])
-            }));
+          controller.edit(({ deleteNode, insertNode }) => {
+            const another = insertNode('_:another');
 
-            transaction.upsert('_:person', () => ({
-              '@id': '_:person',
-              '@type': new Set(['Person']),
-              identifier: new Set(['urn:com-example:person-3']),
-              name: ['Jane Doe']
-            }));
+            another['@type'].add('Person');
+            another.identifier = new Set(['urn:com-example:another']);
 
-            transaction.delete('_:another');
+            const person = graph.queryByIdentifier('_:person')!;
 
-            transaction.upsert('_:conflict', () => ({
-              '@id': '_:conflict',
-              '@type': new Set(['Person']),
-              identifier: new Set(['urn:com-example:person-3'])
-            }));
+            person.identifier = new Set(['urn:com-example:person-3']);
+            person['name'] = ['Jane Doe'];
+
+            deleteNode('_:another');
+
+            const conflict = insertNode('_:conflict');
+
+            conflict['@type'].add('Person');
+            conflict.identifier = new Set(['urn:com-example:person-3']);
           })
         )
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty(
+          'message',
+          '"identifier" of "urn:com-example:person-3" is already used by node "_:person"'
+        )
+      )
       .and('should rollback the update', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       )
@@ -545,8 +674,8 @@ scenario(
     failing
       .when('a transaction deletes a node, then the transactor throws', ({ controller }) =>
         captureError(() =>
-          controller.edit(transaction => {
-            transaction.delete('urn:com-example:person-1');
+          controller.edit(({ deleteNode }) => {
+            deleteNode('urn:com-example:person-1');
 
             throw new Error('Artificial error');
           })
@@ -562,7 +691,9 @@ scenario(
       .and('should not dispatch change event', ({ listener }) => expect(listener.mock.callCount()).toBe(0))
 
       .when('a subsequent transaction succeeds', ({ controller }) =>
-        controller.edit(transaction => transaction.delete('_:person'))
+        controller.edit(({ deleteNode }) => {
+          deleteNode('_:person');
+        })
       )
 
       .then('should return affected identifiers of that transaction only', (_, affected) =>
@@ -584,13 +715,15 @@ scenario(
       .given('a graph with a node', createGraphWithPerson)
       .and('the node is queried', precondition => ({
         ...precondition,
-        node: precondition.graph.queryByIdentifier('_:person')
+        node: precondition.graph.queryByIdentifier('_:person')!
       }))
 
-      .when('the node is updated and then the transactor throws', ({ controller }) =>
+      .when('the node is updated and then the transactor throws', ({ controller, node }) =>
         captureError(() =>
-          controller.edit(transaction => {
-            transaction.upsert('_:person', () => ({ '@id': '_:person', '@type': new Set(['Thing']), age: [42] }));
+          controller.edit(() => {
+            node['@type'] = new Set(['Thing']);
+            node['age'] = [42];
+            delete node['name'];
 
             throw new Error('Artificial error');
           })
@@ -601,7 +734,7 @@ scenario(
       .and('should restore properties of the previously queried node', ({ node }) => {
         expect(node).toHaveProperty('name', ['John Doe']);
         expect(node).not.toHaveProperty('age');
-        expect(Array.from(node?.['@type'] ?? [])).toEqual(['Person']);
+        expect(Array.from(node['@type'])).toEqual(['Person']);
       })
       .and('should return the same node object', ({ graph, node }) =>
         expect(graph.queryByIdentifier('_:person')).toBe(node)
@@ -611,182 +744,63 @@ scenario(
 );
 
 scenario(
-  'Graph.upsert() should not keep reference to the userland node',
+  'Graph.edit() should not keep reference to the userland value',
   bdd => {
     bdd
       .given('a graph and a controller', createGraph)
-      .and('a userland node', precondition => ({
+      .and('userland values', precondition => ({
         ...precondition,
-        userlandNode: { '@id': '_:person', '@type': new Set(['Person']), name: ['John Doe'] } as const
+        userlandName: ['John Doe'],
+        userlandType: new Set(['Person'])
       }))
 
-      .when('the userland node is upserted and then modified', ({ controller, userlandNode }) => {
-        controller.edit(transaction => transaction.upsert('_:person', () => userlandNode));
+      .when('the userland values are assigned and then modified', ({ controller, userlandName, userlandType }) => {
+        controller.edit(({ insertNode }) => {
+          const person = insertNode('_:person');
 
-        (userlandNode as { name: readonly string[] }).name = ['Jane Doe'];
+          person['@type'] = userlandType;
+          person['name'] = userlandName;
+        });
+
+        userlandName[0] = 'Jane Doe';
+        userlandType.add('Thing');
       })
 
-      .then('should not be affected by the modification', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.upsert() should pass undefined to updater when inserting',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-
-      .when('a node is upserted', ({ controller }) => {
-        const updater = mock.fn((_: Node | undefined): Node => ({
-          '@id': '_:person',
-          '@type': new Set(['Person'])
-        }));
-
-        controller.edit(transaction => transaction.upsert('_:person', updater));
-
-        return updater;
-      })
-
-      .then('should call updater once with undefined', (_, updater) => {
-        expect(updater.mock.callCount()).toBe(1);
-        expect(updater.mock.calls[0]?.arguments).toEqual([undefined]);
-      });
-  },
-  facility
-);
-
-scenario(
-  'Graph.upsert() should pass existing node to updater when updating by identifier',
-  bdd => {
-    bdd
-      .given('a graph with a node', createGraphWithPerson)
-
-      .when('the node is upserted by identifier', ({ controller }) => {
-        let existingNode: Node | undefined;
-
-        controller.edit(transaction =>
-          transaction.upsert('urn:com-example:person-1', node => {
-            existingNode = node;
-
-            return { ...node!, name: ['Jane Doe'] };
-          })
-        );
-
-        return existingNode;
-      })
-
-      .then('should pass the existing node', (_, existingNode) =>
-        expect(existingNode).toHaveProperty('@id', '_:person')
-      )
-      .and('should update the node', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['Jane Doe'])
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.upsert() should insert a node by its identifier',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-
-      .when('a node is upserted by identifier', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('urn:com-example:person-1', () => ({
-            '@id': '_:person',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person-1'])
-          }))
-        )
-      )
-
-      .then('should be queryable by @id', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('@id', '_:person')
-      )
-      .and('should be queryable by identifier', ({ graph }) =>
-        expect(graph.queryByIdentifier('urn:com-example:person-1')).toHaveProperty('@id', '_:person')
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.upsert() should not insert a node without the queried identifier',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-
-      .when('a node is upserted without the queried identifier', ({ controller }) =>
-        captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('_:something-else', () => ({ '@id': '_:person', '@type': new Set(['Person']) }))
-          )
-        )
-      )
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not insert the node', ({ graph }) => expect(graph.queryByIdentifier('_:person')).toBeUndefined());
-  },
-  facility
-);
-
-scenario(
-  'Graph.upsert() should not insert a node with @id of an existing node',
-  bdd => {
-    bdd
-      .given('a graph with a node', createGraphWithPerson)
-
-      .when('a node is upserted by a new identifier with @id of the existing node', ({ controller }) =>
-        captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('urn:com-example:person-3', () => ({
-              '@id': '_:person',
-              '@type': new Set(['Thing']),
-              identifier: new Set(['urn:com-example:person-3'])
-            }))
-          )
-        )
-      )
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should keep the existing node', ({ graph }) =>
+      .then('should not be affected by the modification of custom property', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       )
-      .and('should not add the new identifier', ({ graph }) =>
-        expect(graph.queryByIdentifier('urn:com-example:person-3')).toBeUndefined()
+      .and('should not be affected by the modification of @type', ({ graph }) =>
+        expect(Array.from(graph.queryByIdentifier('_:person')!['@type'])).toEqual(['Person'])
       );
   },
   facility
 );
 
 scenario(
-  'Graph.upsert() should not change @id of an existing node',
+  'Graph.edit() should not change @id of an existing node',
   bdd => {
     bdd
       .given('a graph with a node', createGraphWithPerson)
       .and('the node is queried', precondition => ({
         ...precondition,
-        node: precondition.graph.queryByIdentifier('_:person')
+        node: precondition.graph.queryByIdentifier('_:person')!
       }))
 
-      .when('the updater modifies the existing node in-place and changes its @id', ({ controller }) =>
+      .when('the node is modified and then its @id is changed', ({ controller, node }) =>
         captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('_:person', node => {
-              (node as unknown as { name: string[] }).name = ['Jane Doe'];
-
-              return { ...node!, '@id': '_:another-person' };
-            })
-          )
+          controller.edit(() => {
+            node['name'] = ['Jane Doe'];
+            (node as { '@id': string })['@id'] = '_:another-person';
+          })
         )
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should restore the in-place modification', ({ node }) => expect(node).toHaveProperty('name', ['John Doe']))
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', '"@id" of a node cannot be changed'))
+      .and('should restore the modification', ({ node }) => expect(node).toHaveProperty('name', ['John Doe']))
+      .and('should keep @id', ({ graph, node }) => {
+        expect(node).toHaveProperty('@id', '_:person');
+        expect(graph.queryByIdentifier('_:person')).toBe(node);
+      })
       .and('should not add a node with the new @id', ({ graph }) =>
         expect(graph.queryByIdentifier('_:another-person')).toBeUndefined()
       );
@@ -795,68 +809,7 @@ scenario(
 );
 
 scenario(
-  'Graph.upsert() with updater modifying identifier in-place',
-  bdd => {
-    bdd
-      .given('a graph with a node', createGraphWithPerson)
-
-      .when('the updater replaces identifier of the existing node in-place', ({ controller }) =>
-        controller.edit(transaction =>
-          transaction.upsert('_:person', node => {
-            node!.identifier = new Set(['urn:com-example:person-3']);
-
-            return node!;
-          })
-        )
-      )
-
-      .then('should return both previous and next identifiers as affected', (_, affectedNodeIdentifiers) =>
-        expect(Array.from(affectedNodeIdentifiers).sort()).toEqual([
-          '_:person',
-          'urn:com-example:person-1',
-          'urn:com-example:person-2',
-          'urn:com-example:person-3'
-        ])
-      )
-      .and('should not be queryable by previous identifier', ({ graph }) => {
-        expect(graph.queryByIdentifier('urn:com-example:person-1')).toBeUndefined();
-        expect(graph.queryByIdentifier('urn:com-example:person-2')).toBeUndefined();
-      })
-      .and('should be queryable by next identifier', ({ graph }) =>
-        expect(graph.queryByIdentifier('urn:com-example:person-3')).toHaveProperty('@id', '_:person')
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.upsert() with updater modifying @id in-place',
-  bdd => {
-    bdd
-      .given('a graph with a node', createGraphWithPerson)
-
-      .when('the updater changes @id of the existing node in-place', ({ controller }) =>
-        captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('_:person', node => {
-              (node as { '@id': string })['@id'] = '_:another-person';
-
-              return node!;
-            })
-          )
-        )
-      )
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should restore @id', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('@id', '_:person')
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.edit() with a caught post-upsert error',
+  'Graph.edit() with a temporal error',
   bdd => {
     bdd
       .given('a graph with a person', createGraphWithPerson)
@@ -864,58 +817,29 @@ scenario(
       .when.oneOf([
         [
           'the error is not fixed',
-          ({ controller }) => {
-            let upsertError: unknown;
-
-            const editError = captureError(() =>
-              controller.edit(transaction => {
-                try {
-                  transaction.upsert('_:person', node => {
-                    node!['@type'].clear();
-                    (node!['name'] as string[]).push('Johnny');
-
-                    return node!;
-                  });
-                } catch (error) {
-                  upsertError = error;
-                }
-              })
-            );
-
-            return { editError, fixed: false, upsertError };
-          }
+          ({ controller, graph }) => ({
+            fixed: false,
+            ...writeAndCatch(controller, graph, node => {
+              node['@type'].clear();
+              (node['name'] as string[]).push('Johnny');
+            })
+          })
         ],
         [
           'the error is fixed in the same transaction',
-          ({ controller }) => {
-            let upsertError: unknown;
-
-            const editError = captureError(() =>
-              controller.edit(transaction => {
-                try {
-                  transaction.upsert('_:person', node => {
-                    node!['@type'].clear();
-                    (node!['name'] as string[]).push('Johnny');
-
-                    return node!;
-                  });
-                } catch (error) {
-                  upsertError = error;
-                }
-
-                transaction.upsert('_:person', node => ({ ...node!, '@type': new Set(['Person']) }));
-              })
-            );
-
-            return { editError, fixed: true, upsertError };
-          }
+          ({ controller, graph }) => ({
+            fixed: true,
+            ...writeAndCatch(controller, graph, node => {
+              node['@type'].clear();
+              (node['name'] as string[]).push('Johnny');
+              node['@type'].add('Person');
+            })
+          })
         ]
       ])
 
-      .then('upsert() should throw', (_, { upsertError }) =>
-        expect(upsertError).toHaveProperty('message', '"@type" must contain at least 1 value')
-      )
-      .and('should keep changes of the failed upsert() only if fixed', ({ graph }, { fixed }) =>
+      .then('should not throw immediately', (_, { writeError }) => expect(writeError).toBeUndefined())
+      .and('should keep changes only if fixed', ({ graph }, { fixed }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty(
           'name',
           fixed ? ['John Doe', 'Johnny'] : ['John Doe']
@@ -939,35 +863,49 @@ scenario(
     bdd
       .given('a graph with a person', createGraphWithPerson)
 
-      .when('a custom property is modified in-place with invalid value and the error is caught', ({ controller }) => {
-        let upsertError: unknown;
+      .when(
+        'a custom property is modified in-place with invalid value and the error is caught',
+        ({ controller, graph }) => writeAndCatch(controller, graph, node => (node['name'] as unknown[]).push({}))
+      )
 
-        const editError = captureError(() =>
-          controller.edit(transaction => {
-            try {
-              transaction.upsert('_:person', node => {
-                (node!['name'] as unknown[]).push({});
-
-                return node!;
-              });
-            } catch (error) {
-              upsertError = error;
-            }
-
-            // Invalid value is rejected immediately, the node remains valid.
-            transaction.upsert('_:person', node => node!);
-          })
-        );
-
-        return { editError, upsertError };
-      })
-
-      .then('upsert() should throw', (_, { upsertError }) =>
-        expect(upsertError).toHaveProperty('message', 'Element of "name" must be a boolean, number, or string')
+      .then('should throw immediately', (_, { writeError }) =>
+        expect(writeError).toHaveProperty('message', 'Element of "name" must be a boolean, number, or string')
       )
       .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
       .and('should not push the invalid value', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
+      );
+  },
+  facility
+);
+
+scenario(
+  'Graph.edit() with a valid property followed by an invalid property',
+  bdd => {
+    bdd
+      .given('a graph with a person', createGraphWithPerson)
+
+      .when(
+        'a valid property is set, followed by an invalid property, and the error is caught',
+        ({ controller, graph }) =>
+          writeAndCatch(controller, graph, node => {
+            node['name'] = ['Johnny'];
+            node['nickname'] = [{}];
+          })
+      )
+
+      .then('should throw immediately', (_, { writeError }) =>
+        expect(writeError).toHaveProperty(
+          'message',
+          'Value of "nickname" must be an array of boolean, number, or string'
+        )
+      )
+      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .and('should apply the valid property', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['Johnny'])
+      )
+      .and('should not apply the invalid property', ({ graph }) =>
+        expect(graph.queryByIdentifier('_:person')).not.toHaveProperty('nickname')
       );
   },
   facility
@@ -980,26 +918,25 @@ scenario(
       .given('a graph with a person having "toString" and "constructor" custom properties', () => {
         const precondition = createGraphWithPerson();
 
-        precondition.controller.edit(transaction =>
-          transaction.upsert('_:person', node => ({ ...node!, constructor: ['a'], toString: ['b'] }))
-        );
+        precondition.controller.edit(() => {
+          // "constructor" and "toString" are typed as Object.prototype members.
+          const node = precondition.graph.queryByIdentifier('_:person') as unknown as Record<string, unknown>;
+
+          node['constructor'] = ['a'];
+          node['toString'] = ['b'];
+        });
 
         return precondition;
       })
 
-      .when('the custom properties are removed', ({ controller }) =>
+      .when('the custom properties are removed', ({ controller, graph }) =>
         captureError(() =>
-          controller.edit(transaction =>
-            transaction.upsert('_:person', node => {
-              // "constructor" and "toString" are typed as Object.prototype members.
-              const record = node as unknown as Record<string, unknown>;
+          controller.edit(() => {
+            const node = graph.queryByIdentifier('_:person') as unknown as Record<string, unknown>;
 
-              delete record['constructor'];
-              record['toString'] = [];
-
-              return node!;
-            })
-          )
+            delete node['constructor'];
+            node['toString'] = [];
+          })
         )
       )
 
@@ -1022,43 +959,20 @@ scenario(
 
       .when(
         'the identifier is claimed by another node before it is removed from the original node',
-        ({ controller }) => {
-          let upsertError: unknown;
+        ({ controller, graph }) =>
+          captureError(() =>
+            controller.edit(({ insertNode }) => {
+              const other = insertNode('_:other');
 
-          const editError = captureError(() =>
-            controller.edit(transaction => {
-              transaction.upsert('_:other', () => ({ '@id': '_:other', '@type': new Set(['Person']) }));
+              other['@type'].add('Person');
+              other.identifier = new Set(['urn:com-example:person-1']);
 
-              try {
-                transaction.upsert('_:other', node => {
-                  node!.identifier ??= new Set();
-                  node!.identifier.add('urn:com-example:person-1');
-
-                  return node!;
-                });
-              } catch (error) {
-                upsertError = error;
-              }
-
-              transaction.upsert('_:person', node => {
-                node!.identifier!.delete('urn:com-example:person-1');
-
-                return node!;
-              });
+              graph.queryByIdentifier('_:person')!.identifier!.delete('urn:com-example:person-1');
             })
-          );
-
-          return { editError, upsertError };
-        }
+          )
       )
 
-      .then('upsert() should throw', (_, { upsertError }) =>
-        expect(upsertError).toHaveProperty(
-          'message',
-          '"identifier" of "urn:com-example:person-1" is already used by node "_:person"'
-        )
-      )
-      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
+      .then('edit() should not throw', (_, error) => expect(error).toBeUndefined())
       .and('should query the identifier to the other node', ({ graph }) =>
         expect(graph.queryByIdentifier('urn:com-example:person-1')).toHaveProperty('@id', '_:other')
       )
@@ -1070,58 +984,70 @@ scenario(
 );
 
 scenario(
-  'Graph.edit() with a caught post-upsert error from the returned node',
+  'Graph.edit() with an error asserted when edit() ends',
   bdd => {
     bdd
       .given('a graph with a person and another node', () => {
         const precondition = createGraphWithPerson();
 
-        precondition.controller.edit(transaction =>
-          transaction.upsert('_:other', () => ({
-            '@id': '_:other',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:other'])
-          }))
-        );
+        precondition.controller.edit(({ insertNode }) => {
+          const other = insertNode('_:other');
+
+          other['@type'].add('Person');
+          other.identifier = new Set(['urn:com-example:other']);
+        });
 
         return { ...precondition, original: precondition.graph.queryByIdentifier('_:person') };
       })
 
       .when.oneOf([
         [
-          'the returned node has empty "@type"',
-          ({ controller }) => ({
+          'the node has empty "@type"',
+          ({ controller, graph }) => ({
             expectedMessage: '"@type" must contain at least 1 value',
-            ...upsertAndCatch(controller, node => ({ ...node, '@type': new Set(), name: ['Johnny'] }))
+            ...writeAndCatch(controller, graph, node => {
+              node['@type'] = new Set();
+              node['name'] = ['Johnny'];
+            })
           })
         ],
         [
-          'the returned node references itself as part',
-          ({ controller }) => ({
+          'the node references its own identifier as part',
+          ({ controller, graph }) => ({
             expectedMessage: '"isPartOf" property must not contains "@id" or "identifier" of this node',
-            ...upsertAndCatch(controller, node => ({ ...node, isPartOf: new Set(['_:person']), name: ['Johnny'] }))
+            ...writeAndCatch(controller, graph, node => {
+              node.isPartOf = new Set(['urn:com-example:person-1']);
+              node['name'] = ['Johnny'];
+            })
           })
         ],
         [
-          'the returned node has "identifier" used by another node',
-          ({ controller }) => ({
+          'the node has "identifier" used by another node',
+          ({ controller, graph }) => ({
             expectedMessage: '"identifier" of "urn:com-example:other" is already used by node "_:other"',
-            ...upsertAndCatch(controller, node => ({
-              ...node,
-              identifier: new Set(['urn:com-example:other']),
-              name: ['Johnny']
-            }))
+            ...writeAndCatch(controller, graph, node => {
+              node.identifier = new Set(['urn:com-example:other']);
+              node['name'] = ['Johnny'];
+            })
+          })
+        ],
+        [
+          'the node references a non-existent part',
+          ({ controller, graph }) => ({
+            expectedMessage: 'Node "_:non-existent" referenced by "isPartOf" of node "_:person" does not exist',
+            ...writeAndCatch(controller, graph, node => {
+              node.isPartOf = new Set(['_:non-existent']);
+              node['name'] = ['Johnny'];
+            })
           })
         ]
       ])
 
-      .then('upsert() should throw', (_, { expectedMessage, upsertError }) =>
-        expect(upsertError).toHaveProperty('message', expectedMessage)
+      .then('should not throw immediately', (_, { writeError }) => expect(writeError).toBeUndefined())
+      .and('edit() should throw', (_, { editError, expectedMessage }) =>
+        expect(editError).toHaveProperty('message', expectedMessage)
       )
-      .and('edit() should not throw as the returned node is not applied', (_, { editError }) =>
-        expect(editError).toBeUndefined()
-      )
-      .and('should not apply the returned node', ({ graph }) =>
+      .and('should restore the node', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
       )
       .and('should keep "@type"', ({ graph }) =>
@@ -1136,6 +1062,9 @@ scenario(
       .and('should not have "isPartOf"', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).not.toHaveProperty('isPartOf')
       )
+      .and('should keep identifier of the other node', ({ graph }) =>
+        expect(graph.queryByIdentifier('urn:com-example:other')).toHaveProperty('@id', '_:other')
+      )
       .and('should keep the same node object', ({ graph, original }) =>
         expect(graph.queryByIdentifier('_:person')).toBe(original)
       );
@@ -1144,233 +1073,52 @@ scenario(
 );
 
 scenario(
-  'Graph.edit() with a caught immediate error from the returned node',
+  'Graph.edit() with custom array having holes',
   bdd => {
     bdd
       .given('a graph with a person', createGraphWithPerson)
 
-      .when('the returned node has a valid property followed by an invalid property', ({ controller }) =>
-        upsertAndCatch(controller, node => ({ ...node, name: ['Johnny'], nickname: [{}] as unknown as string[] }))
-      )
-
-      .then('upsert() should throw', (_, { upsertError }) =>
-        expect(upsertError).toHaveProperty(
-          'message',
-          'Value of "nickname" must be an array of boolean, number, or string'
-        )
-      )
-      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
-      .and('should not apply the valid property', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
-      )
-      .and('should not apply the invalid property', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).not.toHaveProperty('nickname')
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.edit() with an updater modifying the node in-place and returning another node',
-  bdd => {
-    bdd
-      .given('a graph with a person', createGraphWithPerson)
-
-      .when.oneOf([
-        [
-          'the returned node is invalid',
-          ({ controller }) => ({
-            applied: false,
-            ...upsertAndCatch(controller, node => {
-              (node['name'] as string[]).push('Johnny');
-
-              return { ...node, '@type': new Set() };
-            })
-          })
-        ],
-        [
-          'the returned node is valid',
-          ({ controller }) => ({
-            applied: true,
-            ...upsertAndCatch(controller, node => {
-              (node['name'] as string[]).push('Johnny');
-
-              return { ...node, '@type': new Set(['Doctor']) };
-            })
-          })
-        ],
-        [
-          'the returned node fixes the in-place modification',
-          ({ controller }) => ({
-            applied: true,
-            ...upsertAndCatch(controller, node => {
-              (node['name'] as string[]).push('Johnny');
-              node['@type'].clear();
-
-              return { ...node, '@type': new Set(['Doctor']) };
-            })
-          })
-        ]
-      ])
-
-      .then('upsert() should throw only if the returned node is invalid', (_, { applied, upsertError }) =>
-        applied
-          ? expect(upsertError).toBeUndefined()
-          : expect(upsertError).toHaveProperty('message', '"@type" must contain at least 1 value')
-      )
-      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
-      .and('should keep the in-place modification', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe', 'Johnny'])
-      )
-      .and('should apply the returned node only if it is valid', ({ graph }, { applied }) =>
-        expect(Array.from(graph.queryByIdentifier('_:person')!['@type'])).toEqual(applied ? ['Doctor'] : ['Person'])
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.edit() returning a node after an in-place error of a caught upsert()',
-  bdd => {
-    bdd
-      .given('a graph with a person', createGraphWithPerson)
-
-      .when('the node is spread cloned after an in-place error is caught', ({ controller }) => {
-        const upsertErrors: unknown[] = [];
-
-        const editError = captureError(() =>
-          controller.edit(transaction => {
-            try {
-              transaction.upsert('_:person', node => {
-                (node!['name'] as unknown[]).push({});
-
-                return node!;
-              });
-            } catch (error) {
-              upsertErrors.push(error);
-            }
-
-            try {
-              transaction.upsert('_:person', node => ({ ...node!, nickname: ['Johnny'] }));
-            } catch (error) {
-              upsertErrors.push(error);
-            }
-          })
-        );
-
-        return { editError, upsertErrors };
-      })
-
-      .then('only the first upsert() should throw', (_, { upsertErrors }) =>
-        expect(upsertErrors.map(error => (error as Error).message)).toEqual([
-          'Element of "name" must be a boolean, number, or string'
-        ])
-      )
-      .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
-      .and('should not push the invalid value', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe'])
-      )
-      .and('should apply the returned node', ({ graph }) =>
-        expect(graph.queryByIdentifier('_:person')).toHaveProperty('nickname', ['Johnny'])
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.edit() with a caught failed insert',
-  bdd => {
-    bdd
-      .given('a graph with a person', createGraphWithPerson)
-
-      .when('a node with empty "@type" is inserted and the error is caught', ({ controller }) =>
-        upsertAndCatch(
-          controller,
-          () => ({ '@id': '_:other', '@type': new Set(), identifier: new Set(['urn:com-example:other']) }),
-          '_:other'
-        )
-      )
-
-      .then('upsert() should throw', (_, { upsertError }) =>
-        expect(upsertError).toHaveProperty('message', '"@type" must contain at least 1 value')
-      )
-      .and('edit() should not throw as the node is not inserted', (_, { editError }) =>
-        expect(editError).toBeUndefined()
-      )
-      .and('should not insert the node', ({ graph }) => expect(graph.queryByIdentifier('_:other')).toBeUndefined())
-      .and('should not claim its identifier', ({ graph }) =>
-        expect(graph.queryByIdentifier('urn:com-example:other')).toBeUndefined()
-      );
-  },
-  facility
-);
-
-scenario(
-  'Graph.upsert() with custom array having holes',
-  bdd => {
-    bdd
-      .given('a graph with a person', createGraphWithPerson)
-
-      .when.oneOf<{ editError: unknown; inUpdater?: unknown[] | undefined }>([
+      .when.oneOf<{ editError: unknown; insideEdit?: unknown[] | undefined }>([
         [
           'holes are added in-place',
-          ({ controller }) => {
-            let inUpdater: unknown[] | undefined;
+          ({ controller, graph }) => {
+            let insideEdit: unknown[] | undefined;
 
-            const result = upsertAndCatch(controller, node => {
+            const { editError } = writeAndCatch(controller, graph, node => {
               const name = node['name'] as string[];
 
               name[2] = 'Johnny';
               name.push(undefined as unknown as string, 'JD');
-              inUpdater = [...name];
-
-              return node;
+              insideEdit = [...name];
             });
 
-            return { ...result, inUpdater };
+            return { editError, insideEdit };
           }
         ],
         [
-          'the returned node has holes',
-          ({ controller }) =>
-            upsertAndCatch(controller, node => ({
-              ...node,
+          'an array with holes is assigned',
+          ({ controller, graph }) =>
+            writeAndCatch(controller, graph, node => {
               // eslint-disable-next-line no-sparse-arrays
-              name: ['John Doe', , 'Johnny', undefined, 'JD'] as string[]
-            }))
-        ],
-        [
-          'the returned node has holes added in-place',
-          ({ controller }) =>
-            upsertAndCatch(controller, node => {
-              const name = node['name'] as string[];
-
-              name[2] = 'Johnny';
-              name.push(undefined as unknown as string, 'JD');
-
-              return { ...node };
+              node['name'] = ['John Doe', , 'Johnny', undefined, 'JD'];
             })
         ]
       ])
 
       .then('should not throw', (_, { editError }) => expect(editError).toBeUndefined())
-      .and('should read holes as undefined in the updater', (_, { inUpdater }) => {
-        // Only in-place updater reads the array.
-        typeof inUpdater === 'undefined' ||
-          expect(inUpdater).toEqual(['John Doe', undefined, 'Johnny', undefined, 'JD']);
+      .and('should read holes as undefined inside edit()', (_, { insideEdit }) => {
+        // Only in-place modification reads the array.
+        typeof insideEdit === 'undefined' ||
+          expect(insideEdit).toEqual(['John Doe', undefined, 'Johnny', undefined, 'JD']);
       })
-      .and('should remove holes and undefined after upsert', ({ graph }) =>
+      .and('should remove holes and undefined after edit()', ({ graph }) =>
         expect(graph.queryByIdentifier('_:person')).toHaveProperty('name', ['John Doe', 'Johnny', 'JD'])
       )
 
-      .when('the transaction fails after adding holes', ({ controller }) =>
+      .when('the transaction fails after adding holes', ({ controller, graph }) =>
         captureError(() =>
-          controller.edit(transaction => {
-            transaction.upsert('_:person', node => {
-              delete (node!['name'] as string[])[0];
-
-              return node!;
-            });
+          controller.edit(() => {
+            delete (graph.queryByIdentifier('_:person')!['name'] as string[])[0];
 
             throw new Error('Artificial');
           })

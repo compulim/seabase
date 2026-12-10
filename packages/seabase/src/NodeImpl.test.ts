@@ -1,10 +1,10 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
-import { afterEach, beforeEach, describe, it } from 'node:test';
-import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
-import assertNotSelfReferenced from './assertion/postUpsert/assertNotSelfReferenced.ts';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
+import assertAtTypeNotEmpty from './assertion/postEdit/assertAtTypeNotEmpty.ts';
+import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReferenced.ts';
 import { type Node } from './Node.ts';
-import { addPart, assign, deletePart, NodeImpl, update, type NodeCommit } from './NodeImpl.ts';
+import { addPart, commit, deletePart, housekeep, isDeleted, markDeleted, NodeImpl, type LinkKey } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -19,21 +19,103 @@ function captureError(fn: () => void): unknown {
   return undefined;
 }
 
+/** Creates a mock owner, like the graph, the node is only writable when unlocked. */
+function createOwner() {
+  const owner = {
+    beforeWrite: mock.fn((_node: NodeImpl): void => {
+      if (owner.locked) {
+        throw new Error('Node is not writable');
+      }
+    }),
+    locked: true,
+    onAdd: mock.fn((_node: NodeImpl, _key: LinkKey, _value: NodeIdentifier): void => {}),
+    onDelete: mock.fn((_node: NodeImpl, _key: LinkKey, _value: NodeIdentifier): void => {})
+  };
+
+  return owner;
+}
+
+type MockOwner = ReturnType<typeof createOwner>;
+
+const owners = new WeakMap<NodeImpl, MockOwner>();
+
+/** Creates a node with a locked mock owner. */
+function createNode(atId: NodeIdentifier = '_:a'): NodeImpl {
+  const owner = createOwner();
+  const node = new NodeImpl(atId, owner);
+
+  owners.set(node, owner);
+
+  return node;
+}
+
+function ownerOf(node: NodeImpl): MockOwner {
+  const owner = owners.get(node);
+
+  if (!owner) {
+    throw new Error('Node was not created by createNode()');
+  }
+
+  return owner;
+}
+
+/** Unlocks the node and runs the editor, then housekeeps the node like the graph does when the transactor returns. */
+function edit(node: NodeImpl, fn: () => void): void {
+  const owner = ownerOf(node);
+
+  owner.locked = false;
+
+  try {
+    fn();
+  } finally {
+    owner.locked = true;
+  }
+
+  housekeep(node);
+}
+
+/** Creates a node, edits it, then checkpoints it, calls to the owner are reset. */
+function createCheckpointedNode(fn: (node: NodeImpl) => void, atId?: NodeIdentifier): NodeImpl {
+  const node = createNode(atId);
+  const { beforeWrite, onAdd, onDelete } = ownerOf(node);
+
+  edit(node, () => fn(node));
+  commit(node, 'checkpoint');
+
+  beforeWrite.mock.resetCalls();
+  onAdd.mock.resetCalls();
+  onDelete.mock.resetCalls();
+
+  return node;
+}
+
+/** Returns "key" and "value" of every call to `onAdd()` or `onDelete()` of the owner, then resets the calls. */
+function takeLinkChanges(node: NodeImpl): {
+  readonly added: readonly (readonly [LinkKey, NodeIdentifier])[];
+  readonly deleted: readonly (readonly [LinkKey, NodeIdentifier])[];
+} {
+  const { onAdd, onDelete } = ownerOf(node);
+
+  const added = onAdd.mock.calls.map(({ arguments: [, key, value] }) => [key, value] as const);
+  const deleted = onDelete.mock.calls.map(({ arguments: [, key, value] }) => [key, value] as const);
+
+  onAdd.mock.resetCalls();
+  onDelete.mock.resetCalls();
+
+  return { added, deleted };
+}
+
 scenario(
   'NodeImpl is an expando object',
   bdd => {
     bdd
-      .given('a node with properties', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
+      .given('a node with properties', () =>
+        createCheckpointedNode(node => {
           node['@type'] = new Set(['Person']);
           node.identifier = new Set<NodeIdentifier>(['https://example.com/a']);
           node['name'] = ['John Doe'];
-        });
-
-        return node;
-      })
+        })
+      )
 
       .when('it is read', () => {})
 
@@ -47,69 +129,143 @@ scenario(
       })
       .and('should spread own keys', node =>
         expect(Object.keys({ ...node })).toEqual(['@id', '@type', 'identifier', 'name'])
+      )
+      .and('should not be deleted', node => expect(isDeleted(node)).toBe(false));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl constructed with invalid "@id"',
+  bdd => {
+    bdd
+      .given('an owner', () => createOwner())
+
+      .when('constructed with an invalid "@id"', owner =>
+        captureError(() => new NodeImpl('invalid' as NodeIdentifier, owner))
+      )
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', '"@id" must be a node identifier'));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl modified when the owner rejects writes',
+  bdd => {
+    bdd
+      .given('a node locked by the owner', () =>
+        createCheckpointedNode(node => {
+          node['@type'] = new Set(['Thing']);
+          node.hasPart = new Set<NodeIdentifier>(['_:b']);
+          node['name'] = ['John Doe'];
+          node.temporal = '1970-01-01T00:00:00.000Z';
+        })
+      )
+
+      .when.oneOf<unknown>([
+        ['"@type" is set', node => captureError(() => (node['@type'] = new Set(['Person'])))],
+        ['"@type" is mutated', node => captureError(() => node['@type'].add('Person'))],
+        ['"hasPart" is set', node => captureError(() => (node.hasPart = new Set<NodeIdentifier>(['_:c'])))],
+        ['"hasPart" is mutated', node => captureError(() => node.hasPart?.add('_:c'))],
+        ['"hasPart" is cleared', node => captureError(() => node.hasPart?.clear())],
+        ['"hasPart" is removed', node => captureError(() => delete node.hasPart)],
+        ['"temporal" is set', node => captureError(() => (node.temporal = undefined))],
+        ['custom property is set', node => captureError(() => (node['name'] = ['Mary']))],
+        ['custom property is removed', node => captureError(() => delete node['name'])],
+        ['custom array is mutated', node => captureError(() => (node['name'] as string[]).push('Mary'))]
+      ])
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Node is not writable'))
+      .and('should not change', node => {
+        expect(Array.from(node['@type'])).toEqual(['Thing']);
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
+        expect(node['name']).toEqual(['John Doe']);
+        expect(node.temporal).toBe('1970-01-01T00:00:00.000Z');
+      })
+      .and('should not notify the owner', node => expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] }));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl calls beforeWrite() of the owner',
+  bdd => {
+    bdd
+      .given('a node with "hasPart" and custom property', () =>
+        createCheckpointedNode(node => {
+          node['@type'] = new Set(['Thing']);
+          node.hasPart = new Set<NodeIdentifier>(['_:b']);
+          node['name'] = ['John Doe'];
+        })
+      )
+
+      .when('every kind of write is made', node => {
+        edit(node, () => {
+          node['@type'] = new Set(['Person']);
+          node['@type'].add('Employee');
+          node.hasPart?.add('_:c');
+          node.hasPart?.delete('_:c');
+          node.identifier = new Set<NodeIdentifier>(['urn:a']);
+          node.temporal = '1970-01-01T00:00:00.000Z';
+          node['name'] = ['Mary'];
+          (node['name'] as string[]).push('Doe');
+          delete node['name'];
+        });
+      })
+
+      .then('should call beforeWrite() before every write', node =>
+        expect(ownerOf(node).beforeWrite.mock.callCount()).toBe(9)
+      )
+      .and('should pass the node to beforeWrite()', node =>
+        expect(ownerOf(node).beforeWrite.mock.calls.every(({ arguments: [target] }) => target === node)).toBe(true)
       );
   },
   facility
 );
 
 scenario(
-  'NodeImpl modified outside of update()',
+  'NodeImpl validation',
   bdd => {
     bdd
-      .given('a node', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
-          node['@type'] = new Set(['Thing']);
-          node['name'] = ['John Doe'];
-        });
-
-        return node;
-      })
-
-      .when('a property is set', node => captureError(() => (node['@type'] = new Set(['Person']))))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not change', node => expect(Array.from(node['@type'])).toEqual(['Thing']))
-
-      .when('"@type" is mutated', node => captureError(() => node['@type'].add('Person')))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not change', node => expect(Array.from(node['@type'])).toEqual(['Thing']))
-
-      .when('custom array is mutated', node => captureError(() => (node['name'] as string[]).push('Mary')))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not change', node => expect(Array.from(node['name'] as string[])).toEqual(['John Doe']));
-  },
-  facility
-);
-
-scenario(
-  'NodeImpl validation in update()',
-  bdd => {
-    bdd
-      .given('a node', () => new NodeImpl('_:a'))
+      .given('a node', () => createNode())
 
       .when('"@id" is changed', node =>
         // @ts-expect-error "@id" of a node is read-only.
-        captureError(() => update(node, () => ((node as Node)['@id'] = '_:b')))
+        captureError(() => edit(node, () => ((node as Node)['@id'] = '_:b')))
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', '"@id" of a node cannot be changed'))
       .and('should not change "@id"', node => expect(node['@id']).toBe('_:a'))
 
-      .when('"@type" is emptied', node => captureError(() => update(node, () => node['@type'].clear())))
+      .when('"@type" is set to a non-Set', node => captureError(() => edit(node, () => (node['@type'] = ['Person']))))
 
-      .then('update() should not throw', (_, error) => expect(error).toBeUndefined())
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .and('should not change "@type"', node => expect(node['@type'].size).toBe(0))
+
+      .when('"@type" is emptied', node =>
+        captureError(() =>
+          edit(node, () => {
+            node['@type'].add('Person');
+            node['@type'].clear();
+          })
+        )
+      )
+
+      .then('should not throw', (_, error) => expect(error).toBeUndefined())
       .and('should be emptied', node => expect(node['@type'].size).toBe(0))
-      .and('post-upsert assertion should throw', node => expect(() => assertAtTypeNotEmpty(node)).toThrow())
+      .and('post-edit assertion should throw', node => expect(() => assertAtTypeNotEmpty(node)).toThrow())
 
-      .when('update() is nested', node => captureError(() => update(node, () => update(node, () => {}))))
+      .when('a property is defined', node =>
+        captureError(() => edit(node, () => Object.defineProperty(node, 'name', { value: ['John Doe'] })))
+      )
 
-      .then('should throw', (_, error) =>
-        expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining('update()') }))
-      );
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
+      .and('should not define', node => expect('name' in node).toBe(false))
+
+      .when('extensions are prevented', node => captureError(() => Object.preventExtensions(node)))
+
+      .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError));
   },
   facility
 );
@@ -118,50 +274,42 @@ scenario(
   'NodeImpl with custom array having holes',
   bdd => {
     bdd
-      .given('a node with a custom property', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
+      .given('a node with a custom property', () =>
+        createCheckpointedNode(node => {
           node['@type'] = new Set(['Person']);
           node['name'] = ['John Doe'];
-        }).commit('checkpoint');
-
-        return node;
-      })
+        })
+      )
 
       .when('holes and undefined are added', node => {
-        let valuesInUpdater: unknown[] | undefined;
+        let valuesInEditor: unknown[] | undefined;
 
-        const { commit } = update(node, () => {
+        edit(node, () => {
           const name = node['name'] as string[];
 
           name[3] = 'Mary';
           name.push(undefined as unknown as string, 'Alice');
 
-          valuesInUpdater = [...name];
+          valuesInEditor = [...name];
         });
 
-        return { commit, valuesInUpdater };
+        return valuesInEditor;
       })
 
-      .then('should read holes as undefined in the updater', (_, { valuesInUpdater }) =>
-        expect(valuesInUpdater).toEqual(['John Doe', undefined, undefined, 'Mary', undefined, 'Alice'])
+      .then('should read holes as undefined in the editor', (_, valuesInEditor) =>
+        expect(valuesInEditor).toEqual(['John Doe', undefined, undefined, 'Mary', undefined, 'Alice'])
       )
-      .and('should remove holes and undefined after update', node =>
+      .and('should remove holes and undefined after housekeep', node =>
         expect(node['name']).toEqual(['John Doe', 'Mary', 'Alice'])
       )
 
-      .when('restored', (node, { commit }) => {
-        commit('restore');
-
-        return node;
-      })
+      .when('restored', node => commit(node, 'restore'))
 
       .then('should restore the custom property', node => expect(node['name']).toEqual(['John Doe']))
 
-      .when('the updater throws after adding holes', node =>
+      .when('the editor throws after adding holes', node =>
         captureError(() =>
-          update(node, () => {
+          edit(node, () => {
             delete (node['name'] as string[])[0];
             (node['name'] as string[]).push('Mary');
 
@@ -171,14 +319,25 @@ scenario(
       )
 
       .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial'))
-      .and('should remove holes after update', node => expect(node['name']).toEqual(['Mary']))
+      .and('should keep holes without housekeep', node => {
+        expect(node['name']).toHaveLength(2);
+        expect(0 in (node['name'] as string[])).toBe(false);
+      })
+
+      .when('housekept', node => housekeep(node))
+
+      .then('should remove holes', node => expect(node['name']).toEqual(['Mary']))
+
+      .when('restored', node => commit(node, 'restore'))
+
+      .then('should restore to the last checkpoint', node => expect(node['name']).toEqual(['John Doe']))
 
       .when('an invalid element is pushed', node =>
-        captureError(() => update(node, () => (node['name'] as unknown[]).push({})))
+        captureError(() => edit(node, () => (node['name'] as unknown[]).push({})))
       )
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
-      .and('should not change the custom property', node => expect(node['name']).toEqual(['Mary']));
+      .and('should not change the custom property', node => expect(node['name']).toEqual(['John Doe']));
   },
   facility
 );
@@ -187,27 +346,23 @@ scenario(
   'NodeImpl with custom array having only holes or undefined',
   bdd => {
     bdd
-      .given('a node with a custom property', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
+      .given('a node with a custom property', () =>
+        createCheckpointedNode(node => {
           node['@type'] = new Set(['Person']);
           node['name'] = ['John Doe'];
-        });
-
-        return node;
-      })
+        })
+      )
 
       .when.oneOf([
-        ['the only element is deleted', node => update(node, () => delete (node['name'] as string[])[0])],
+        ['the only element is deleted', node => edit(node, () => delete (node['name'] as string[])[0])],
         [
           'the only element is set to undefined',
-          node => update(node, () => ((node['name'] as string[])[0] = undefined as unknown as string))
+          node => edit(node, () => ((node['name'] as string[])[0] = undefined as unknown as string))
         ],
         [
           'assigned with an array of holes and undefined',
           // eslint-disable-next-line no-sparse-arrays
-          node => update(node, () => (node['name'] = [, undefined] as unknown as string[]))
+          node => edit(node, () => (node['name'] = [, undefined] as unknown as string[]))
         ]
       ])
 
@@ -223,13 +378,13 @@ scenario(
   'NodeImpl assigned with custom array having holes',
   bdd => {
     bdd
-      .given('a node', () => new NodeImpl('_:a'))
+      .given('a node', () => createNode())
 
       .when('a plain array with holes and undefined is assigned', node => {
         // eslint-disable-next-line no-sparse-arrays
         const values = ['a', , undefined, 'b'] as unknown as string[];
 
-        update(node, () => {
+        edit(node, () => {
           node['@type'] = new Set(['Person']);
           node['name'] = values;
         });
@@ -238,6 +393,7 @@ scenario(
       })
 
       .then('should copy without holes and undefined', node => expect(node['name']).toEqual(['a', 'b']))
+      .and('should not be the assigned array', (node, values) => expect(node['name']).not.toBe(values))
       // eslint-disable-next-line no-sparse-arrays
       .and('should not modify the assigned array', (_, values) => expect(values).toEqual(['a', , undefined, 'b']));
   },
@@ -248,21 +404,17 @@ scenario(
   'NodeImpl with detached custom array having holes',
   bdd => {
     bdd
-      .given('a node with a custom property', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
+      .given('a node with a custom property', () =>
+        createCheckpointedNode(node => {
           node['@type'] = new Set(['Person']);
           node['name'] = ['John', 'Doe'];
-        });
-
-        return node;
-      })
+        })
+      )
 
       .when('a hole is added and the array is replaced', node => {
         let detached: string[] | undefined;
 
-        update(node, () => {
+        edit(node, () => {
           detached = node['name'] as string[];
 
           delete detached[0];
@@ -277,7 +429,13 @@ scenario(
         expect(0 in detached).toBe(false);
         expect(detached[1]).toBe('Doe');
       })
-      .and('should attach the new array', node => expect(node['name']).toEqual(['Mary']));
+      .and('should attach the new array', node => expect(node['name']).toEqual(['Mary']))
+      .and('should restore the detached array', (node, detached) => {
+        commit(node, 'restore');
+
+        expect(node['name']).toBe(detached);
+        expect(node['name']).toEqual(['John', 'Doe']);
+      });
   },
   facility
 );
@@ -286,20 +444,16 @@ scenario(
   'NodeImpl setter is atomic',
   bdd => {
     bdd
-      .given('a node with "hasPart"', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
+      .given('a node with "hasPart"', () =>
+        createCheckpointedNode(node => {
           node.hasPart = new Set<NodeIdentifier>(['_:b']);
-        });
-
-        return node;
-      })
+        })
+      )
 
       .when('"hasPart" is set to invalid values and the error is caught', node => {
         let error: unknown;
 
-        update(node, () => {
+        edit(node, () => {
           error = captureError(() => (node.hasPart = new Set(['_:c', 'invalid'] as NodeIdentifier[])));
         });
 
@@ -308,12 +462,20 @@ scenario(
 
       .then('setter should throw', (_, error) => expect(error).toBeInstanceOf(Error))
       .and('should not change "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
+      .and('should not notify the owner', node => expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] }))
 
       .when('"hasPart" references itself', node =>
-        captureError(() => update(node, () => (node.hasPart = new Set<NodeIdentifier>(['_:a']))))
+        captureError(() => edit(node, () => (node.hasPart = new Set<NodeIdentifier>(['_:c', '_:a']))))
       )
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error));
+      .then('should throw', (_, error) =>
+        expect(error).toHaveProperty(
+          'message',
+          '"hasPart" property must not contains "@id" or "identifier" of this node'
+        )
+      )
+      .and('should not change "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
+      .and('should not notify the owner', node => expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] }));
   },
   facility
 );
@@ -322,27 +484,86 @@ scenario(
   'NodeImpl empty containers',
   bdd => {
     bdd
-      .given('a node with "hasPart" and custom property', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
+      .given('a node with "hasPart" and custom property', () =>
+        createCheckpointedNode(node => {
           node.hasPart = new Set<NodeIdentifier>(['_:b']);
           node['name'] = ['John Doe'];
-        });
-
-        return node;
-      })
-
-      .when('containers are emptied', node =>
-        update(node, () => {
-          node.hasPart?.clear();
-          (node['name'] as string[]).length = 0;
         })
       )
 
-      .then('should remove "hasPart"', node => expect(node.hasPart).toBeUndefined())
+      .when('containers are emptied', node => {
+        let hasPartInEditor: Set<NodeIdentifier> | undefined;
+
+        edit(node, () => {
+          node.hasPart?.clear();
+          (node['name'] as string[]).length = 0;
+
+          hasPartInEditor = node.hasPart;
+        });
+
+        return hasPartInEditor;
+      })
+
+      .then('should keep the empty "hasPart" before housekeep', (_, hasPartInEditor) =>
+        expect(hasPartInEditor?.size).toBe(0)
+      )
+      .and('should remove "hasPart"', node => expect(node.hasPart).toBeUndefined())
       .and('should remove custom property', node => expect('name' in node).toBe(false))
-      .and('should not be in own keys', node => expect(Object.keys(node)).toEqual(['@id', '@type']));
+      .and('should not be in own keys', node => expect(Object.keys(node)).toEqual(['@id', '@type']))
+
+      .when('the held empty "hasPart" is modified', (node, hasPartInEditor) => {
+        edit(node, () => hasPartInEditor?.add('_:c'));
+
+        return hasPartInEditor;
+      })
+
+      .then('should make "hasPart" present again', (node, hasPartInEditor) => {
+        expect(node.hasPart).toBe(hasPartInEditor);
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:c']);
+      });
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl optional set created lazily',
+  bdd => {
+    bdd
+      .given('a node', () => createNode())
+
+      .when('"hasPart" is created lazily', node => {
+        let hasPartInEditor: Set<NodeIdentifier> | undefined;
+
+        edit(node, () => {
+          node.hasPart ??= new Set();
+          hasPartInEditor = node.hasPart;
+          hasPartInEditor.add('_:b');
+        });
+
+        return hasPartInEditor;
+      })
+
+      .then('should attach a copy', (node, hasPartInEditor) => expect(node.hasPart).toBe(hasPartInEditor))
+      .and('should add', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
+      .and('should notify the owner', node =>
+        expect(takeLinkChanges(node)).toEqual({ added: [['hasPart', '_:b']], deleted: [] })
+      )
+
+      .when('"hasPart" is set to an empty set', node => {
+        takeLinkChanges(node);
+
+        edit(node, () => {
+          node.hasPart = new Set();
+        });
+      })
+
+      .then('should be absent after housekeep', node => {
+        expect(node.hasPart).toBeUndefined();
+        expect('hasPart' in node).toBe(false);
+      })
+      .and('should notify the owner', node =>
+        expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [['hasPart', '_:b']] })
+      );
   },
   facility
 );
@@ -351,22 +572,16 @@ scenario(
   'NodeImpl commit',
   bdd => {
     bdd
-      .given('a node checkpointed', () => {
-        const node = new NodeImpl('_:a');
-
-        const { commit } = update(node, () => {
+      .given('a node checkpointed', () =>
+        createCheckpointedNode(node => {
           node['@type'] = new Set(['Person']);
           node['name'] = ['John Doe'];
           node.temporal = '1970-01-01T00:00:00.000Z';
-        });
+        })
+      )
 
-        commit('checkpoint');
-
-        return { commit, node };
-      })
-
-      .when('the node is modified and restored', ({ commit, node }) => {
-        const result = update(node, () => {
+      .when('the node is modified and restored', node => {
+        edit(node, () => {
           node['@type'].add('Employee');
           (node['name'] as string[]).push('Johnny');
           node['title'] = ['Engineer'];
@@ -374,45 +589,51 @@ scenario(
           node.temporal = undefined;
         });
 
-        commit('restore');
-
-        return result.commit;
+        commit(node, 'restore');
       })
 
-      .then('should return the same commit', ({ commit }, nextCommit: NodeCommit) => expect(nextCommit).toBe(commit))
-      .and('should restore "@type"', ({ node }) => expect(Array.from(node['@type'])).toEqual(['Person']))
-      .and('should restore custom property', ({ node }) => {
+      .then('should restore "@type"', node => expect(Array.from(node['@type'])).toEqual(['Person']))
+      .and('should restore custom property', node => {
         expect(Array.from(node['name'] as string[])).toEqual(['John Doe']);
         expect('title' in node).toBe(false);
       })
-      .and('should restore "isPartOf"', ({ node }) => expect(node.isPartOf).toBeUndefined())
-      .and('should restore "temporal"', ({ node }) => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'));
+      .and('should restore "isPartOf"', node => expect(node.isPartOf).toBeUndefined())
+      .and('should restore "temporal"', node => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'))
+
+      .when('the node is modified and checkpointed', node => {
+        edit(node, () => {
+          node['@type'].add('Employee');
+          node.isPartOf = new Set<NodeIdentifier>(['_:b']);
+        });
+
+        commit(node, 'checkpoint');
+        commit(node, 'restore');
+      })
+
+      .then('should keep checkpointed values', node => {
+        expect(Array.from(node['@type'])).toEqual(['Person', 'Employee']);
+        expect(Array.from(node.isPartOf ?? [])).toEqual(['_:b']);
+      });
   },
   facility
 );
 
 scenario(
-  'NodeImpl failed update()',
+  'NodeImpl failed edit',
   bdd => {
     bdd
-      .given('a node checkpointed', () => {
-        const node = new NodeImpl('_:a');
-
-        const { commit } = update(node, () => {
+      .given('a node checkpointed', () =>
+        createCheckpointedNode(node => {
           node['@type'] = new Set(['Person']);
           node.hasPart = new Set<NodeIdentifier>(['_:b']);
           node['name'] = ['John Doe'];
           node.temporal = '1970-01-01T00:00:00.000Z';
-        });
+        })
+      )
 
-        commit('checkpoint');
-
-        return { commit, node };
-      })
-
-      .when('the updater throws', ({ node }) =>
+      .when('the editor throws', node =>
         captureError(() =>
-          update(node, () => {
+          edit(node, () => {
             node['@type'].add('Employee');
             node.hasPart = new Set<NodeIdentifier>(['_:c']);
             (node['name'] as string[])[0] = 'Mary Doe';
@@ -424,14 +645,14 @@ scenario(
       )
 
       .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Artificial error'))
-      .and('should keep changes made before the error', ({ node }) => {
+      .and('should keep changes made before the error', node => {
         expect(Array.from(node['@type'])).toEqual(['Person', 'Employee']);
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:c']);
         expect(Array.from(node['name'] as string[])).toEqual(['Mary Doe']);
         expect(node.temporal).toBeUndefined();
       })
-      .and('should restore to the last checkpoint', ({ commit, node }) => {
-        commit('restore');
+      .and('should restore to the last checkpoint', node => {
+        commit(node, 'restore');
 
         expect(Array.from(node['@type'])).toEqual(['Person']);
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
@@ -446,21 +667,15 @@ scenario(
   'NodeImpl switching custom properties',
   bdd => {
     bdd
-      .given('a node with two custom properties checkpointed', () => {
-        const node = new NodeImpl('_:a');
-
-        const { commit } = update(node, () => {
+      .given('a node with two custom properties checkpointed', () =>
+        createCheckpointedNode(node => {
           node['alternateName'] = ['Johnny'];
           node['name'] = ['John Doe'];
-        });
+        })
+      )
 
-        commit('checkpoint');
-
-        return { commit, node };
-      })
-
-      .when('the properties are switched', ({ node }) =>
-        update(node, () => {
+      .when('the properties are switched', node =>
+        edit(node, () => {
           const alternateName = node['alternateName'];
           const name = node['name'];
 
@@ -469,13 +684,13 @@ scenario(
         })
       )
 
-      .then('should switch', ({ node }) => {
+      .then('should switch', node => {
         expect(Array.from(node['alternateName'] as string[])).toEqual(['John Doe']);
         expect(Array.from(node['name'] as string[])).toEqual(['Johnny']);
       })
 
-      .when('the properties are switched and restored', ({ commit, node }) => {
-        update(node, () => {
+      .when('the properties are switched and restored', node => {
+        edit(node, () => {
           const alternateName = node['alternateName'];
           const name = node['name'];
 
@@ -483,10 +698,10 @@ scenario(
           node['name'] = alternateName;
         });
 
-        commit('restore');
+        commit(node, 'restore');
       })
 
-      .then('should restore', ({ node }) => {
+      .then('should restore', node => {
         expect(Array.from(node['alternateName'] as string[])).toEqual(['Johnny']);
         expect(Array.from(node['name'] as string[])).toEqual(['John Doe']);
       });
@@ -498,21 +713,15 @@ scenario(
   'NodeImpl switching set properties',
   bdd => {
     bdd
-      .given('a node with "hasPart" and "isPartOf" checkpointed', () => {
-        const node = new NodeImpl('_:a');
-
-        const { commit } = update(node, () => {
+      .given('a node with "hasPart" and "isPartOf" checkpointed', () =>
+        createCheckpointedNode(node => {
           node.hasPart = new Set<NodeIdentifier>(['_:b']);
           node.isPartOf = new Set<NodeIdentifier>(['_:c']);
-        });
+        })
+      )
 
-        commit('checkpoint');
-
-        return { commit, node };
-      })
-
-      .when('the properties are switched', ({ node }) =>
-        update(node, () => {
+      .when('the properties are switched', node =>
+        edit(node, () => {
           const { hasPart, isPartOf } = node;
 
           node.hasPart = isPartOf;
@@ -520,28 +729,35 @@ scenario(
         })
       )
 
-      .then('should switch', ({ node }) => {
+      .then('should switch', node => {
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:c']);
         expect(Array.from(node.isPartOf ?? [])).toEqual(['_:b']);
       })
-      .and('should report changes', (_, { changes }) => {
-        expect(changes.hasPart).toEqual({ added: new Set(['_:c']), removed: new Set(['_:b']) });
-        expect(changes.isPartOf).toEqual({ added: new Set(['_:b']), removed: new Set(['_:c']) });
-        expect(changes.identifier).toEqual({ added: new Set(), removed: new Set() });
-      })
+      .and('should notify the owner', node =>
+        expect(takeLinkChanges(node)).toEqual({
+          added: [
+            ['hasPart', '_:c'],
+            ['isPartOf', '_:b']
+          ],
+          deleted: [
+            ['hasPart', '_:b'],
+            ['isPartOf', '_:c']
+          ]
+        })
+      )
 
-      .when('the properties are switched and restored', ({ commit, node }) => {
-        update(node, () => {
+      .when('the properties are switched and restored', node => {
+        edit(node, () => {
           const { hasPart, isPartOf } = node;
 
           node.hasPart = isPartOf;
           node.isPartOf = hasPart;
         });
 
-        commit('restore');
+        commit(node, 'restore');
       })
 
-      .then('should restore', ({ node }) => {
+      .then('should restore', node => {
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
         expect(Array.from(node.isPartOf ?? [])).toEqual(['_:c']);
       });
@@ -550,17 +766,90 @@ scenario(
 );
 
 /** Creates a node with "identifier" of "urn:a:1" and "urn:a:2", checkpointed. */
-function createNodeWithIdentifier(): { readonly commit: NodeCommit; readonly node: NodeImpl } {
-  const node = new NodeImpl('_:a');
-
-  const { commit } = update(node, () => {
+function createNodeWithIdentifier(): NodeImpl {
+  return createCheckpointedNode(node => {
     node.identifier = new Set<NodeIdentifier>(['urn:a:1', 'urn:a:2']);
   });
-
-  commit('checkpoint');
-
-  return { commit, node };
 }
+
+scenario(
+  'NodeImpl notifying the owner on in-place changes of set properties',
+  bdd => {
+    bdd
+      .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
+
+      .when.oneOf([
+        [
+          '"hasPart", "identifier" and "isPartOf" are modified in-place',
+          node =>
+            edit(node, () => {
+              node.hasPart = new Set();
+              node.hasPart?.add('_:b');
+              node.identifier?.add('urn:a:3');
+              node.identifier?.add('urn:a:3');
+              node.identifier?.delete('urn:a:1');
+              node.identifier?.delete('urn:a:9');
+              node.isPartOf = new Set();
+              node.isPartOf?.add('_:c');
+              node.isPartOf?.clear();
+            })
+        ]
+      ])
+
+      .then('should notify the owner of every effective change', node =>
+        expect(takeLinkChanges(node)).toEqual({
+          added: [
+            ['hasPart', '_:b'],
+            ['identifier', 'urn:a:3'],
+            ['isPartOf', '_:c']
+          ],
+          deleted: [
+            ['identifier', 'urn:a:1'],
+            ['isPartOf', '_:c']
+          ]
+        })
+      )
+      .and('should pass the node to the owner', node => {
+        const { onAdd, onDelete } = ownerOf(node);
+
+        expect(onAdd.mock.calls.every(({ arguments: [target] }) => target === node)).toBe(true);
+        expect(onDelete.mock.calls.every(({ arguments: [target] }) => target === node)).toBe(true);
+      });
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl not notifying the owner on unchanged set properties',
+  bdd => {
+    bdd
+      .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
+
+      .when.oneOf([
+        [
+          '"identifier" is set to itself',
+          node =>
+            edit(node, () => {
+              const { identifier } = node;
+
+              node.identifier = identifier;
+            })
+        ],
+        ['absent "hasPart" is set to undefined', node => edit(node, () => (node.hasPart = undefined))],
+        ['absent "hasPart" is removed', node => edit(node, () => delete node.hasPart)],
+        [
+          '"identifier" is set to a set of same values',
+          node => edit(node, () => (node.identifier = new Set<NodeIdentifier>(['urn:a:2', 'urn:a:1'])))
+        ]
+      ])
+
+      .then('should not notify the owner', node => expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] }))
+      .and('should keep values', node =>
+        expect(Array.from(node.identifier ?? []).sort()).toEqual(['urn:a:1', 'urn:a:2'])
+      );
+  },
+  facility
+);
 
 scenario(
   'NodeImpl replacing set property while holding the original set',
@@ -568,23 +857,26 @@ scenario(
     bdd
       .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
 
-      .when('"identifier" is replaced', ({ node }) => {
+      .when('"identifier" is replaced', node => {
         let original: ReadonlySet<NodeIdentifier> | undefined;
 
-        const { changes } = update(node, () => {
+        edit(node, () => {
           original = node.identifier;
           node.identifier = new Set<NodeIdentifier>(['urn:a:2', 'urn:a:3']);
         });
 
-        return { changes, original };
+        return original;
       })
 
-      .then('should keep values of the original set', (_, { original }) =>
+      .then('should keep values of the original set', (_, original) =>
         expect(Array.from(original ?? [])).toEqual(['urn:a:1', 'urn:a:2'])
       )
-      .and('should replace', ({ node }) => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:2', 'urn:a:3']))
-      .and('should report changes against the original values', (_, { changes }) =>
-        expect(changes.identifier).toEqual({ added: new Set(['urn:a:3']), removed: new Set(['urn:a:1']) })
+      .and('should replace', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:2', 'urn:a:3']))
+      .and('should notify the owner of net changes against the original values', node =>
+        expect(takeLinkChanges(node)).toEqual({
+          added: [['identifier', 'urn:a:3']],
+          deleted: [['identifier', 'urn:a:1']]
+        })
       );
   },
   facility
@@ -596,24 +888,57 @@ scenario(
     bdd
       .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
 
-      .when('"identifier" is removed', ({ node }) => {
-        let original: ReadonlySet<NodeIdentifier> | undefined;
+      .when.oneOf<ReadonlySet<NodeIdentifier> | undefined>([
+        [
+          '"identifier" is set to undefined',
+          node => {
+            let original: ReadonlySet<NodeIdentifier> | undefined;
 
-        const { changes } = update(node, () => {
-          original = node.identifier;
-          node.identifier = undefined;
-        });
+            edit(node, () => {
+              original = node.identifier;
+              node.identifier = undefined;
+            });
 
-        return { changes, original };
-      })
+            return original;
+          }
+        ],
+        [
+          '"identifier" is deleted',
+          node => {
+            let original: ReadonlySet<NodeIdentifier> | undefined;
 
-      .then('should keep values of the original set', (_, { original }) =>
+            edit(node, () => {
+              original = node.identifier;
+              delete node.identifier;
+            });
+
+            return original;
+          }
+        ]
+      ])
+
+      .then('should keep values of the original set', (_, original) =>
         expect(Array.from(original ?? [])).toEqual(['urn:a:1', 'urn:a:2'])
       )
-      .and('should remove', ({ node }) => expect(node.identifier).toBeUndefined())
-      .and('should report changes', (_, { changes }) =>
-        expect(changes.identifier).toEqual({ added: new Set(), removed: new Set(['urn:a:1', 'urn:a:2']) })
-      );
+      .and('should remove', node => {
+        expect(node.identifier).toBeUndefined();
+        expect('identifier' in node).toBe(false);
+      })
+      .and('should notify the owner', node =>
+        expect(takeLinkChanges(node)).toEqual({
+          added: [],
+          deleted: [
+            ['identifier', 'urn:a:1'],
+            ['identifier', 'urn:a:2']
+          ]
+        })
+      )
+      .and('should be restorable', (node, original) => {
+        commit(node, 'restore');
+
+        expect(node.identifier).toBe(original);
+        expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:1', 'urn:a:2']);
+      });
   },
   facility
 );
@@ -624,24 +949,52 @@ scenario(
     bdd
       .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
 
-      .when('the original set is modified before and after it is replaced', ({ node }) =>
-        update(node, () => {
-          const original = node.identifier as Set<NodeIdentifier>;
+      .when('the original set is modified before and after it is replaced', node => {
+        const original = node.identifier as Set<NodeIdentifier>;
 
+        edit(node, () => {
           original.add('urn:a:4');
           node.identifier = new Set<NodeIdentifier>(['urn:a:3']);
           original.add('urn:a:5');
+        });
+
+        return original;
+      })
+
+      .then('should not affect the node', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:3']))
+      .and('should modify the detached set', (_, original) =>
+        expect(Array.from(original)).toEqual(['urn:a:1', 'urn:a:2', 'urn:a:4', 'urn:a:5'])
+      )
+      .and('should call beforeWrite() for writes to the detached set', node =>
+        expect(ownerOf(node).beforeWrite.mock.callCount()).toBe(3)
+      )
+      .and('should only notify the owner of changes made while attached', node =>
+        expect(takeLinkChanges(node)).toEqual({
+          added: [
+            ['identifier', 'urn:a:4'],
+            ['identifier', 'urn:a:3']
+          ],
+          deleted: [
+            ['identifier', 'urn:a:1'],
+            ['identifier', 'urn:a:2'],
+            ['identifier', 'urn:a:4']
+          ]
         })
       )
-
-      .then('should not affect the node', ({ node }) => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:3']))
-      .and('should report changes against the values before update', (_, { changes }) =>
-        expect(changes.identifier).toEqual({ added: new Set(['urn:a:3']), removed: new Set(['urn:a:1', 'urn:a:2']) })
+      .and('should reject writes to the detached set when the owner rejects writes', (_, original) =>
+        expect(() => original.add('urn:a:6')).toThrow('Node is not writable')
       )
 
-      .when('restored', ({ commit }) => commit('restore'))
+      .when('restored', (node, original) => {
+        commit(node, 'restore');
 
-      .then('should restore', ({ node }) => expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:1', 'urn:a:2']));
+        return original;
+      })
+
+      .then('should restore', (node, original) => {
+        expect(node.identifier).toBe(original);
+        expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:1', 'urn:a:2']);
+      });
   },
   facility
 );
@@ -652,32 +1005,42 @@ scenario(
     bdd
       .given('a node with "identifier" checkpointed', createNodeWithIdentifier)
 
-      .when('replaced, modified in-place, and replaced again', ({ node }) =>
-        update(node, () => {
+      .when('replaced, modified in-place, and replaced again', node =>
+        edit(node, () => {
           node.identifier = new Set<NodeIdentifier>(['urn:a:3']);
           (node.identifier as Set<NodeIdentifier>).add('urn:a:4');
           node.identifier = new Set<NodeIdentifier>([...(node.identifier ?? []), 'urn:a:1']);
         })
       )
 
-      .then('should replace', ({ node }) =>
+      .then('should replace', node =>
         expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:3', 'urn:a:4', 'urn:a:1'])
       )
-      .and('should report net changes', (_, { changes }) =>
-        expect(changes.identifier).toEqual({ added: new Set(['urn:a:3', 'urn:a:4']), removed: new Set(['urn:a:2']) })
+      .and('should notify the owner of every change', node =>
+        expect(takeLinkChanges(node)).toEqual({
+          added: [
+            ['identifier', 'urn:a:3'],
+            ['identifier', 'urn:a:4'],
+            ['identifier', 'urn:a:1']
+          ],
+          deleted: [
+            ['identifier', 'urn:a:1'],
+            ['identifier', 'urn:a:2']
+          ]
+        })
       )
 
-      .when('checkpointed, then replaced and restored', ({ commit, node }) => {
-        commit('checkpoint');
+      .when('checkpointed, then replaced and restored', node => {
+        commit(node, 'checkpoint');
 
-        update(node, () => {
+        edit(node, () => {
           node.identifier = new Set<NodeIdentifier>(['urn:a:9']);
         });
 
-        commit('restore');
+        commit(node, 'restore');
       })
 
-      .then('should restore to the last checkpoint', ({ node }) =>
+      .then('should restore to the last checkpoint', node =>
         expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:3', 'urn:a:4', 'urn:a:1'])
       );
   },
@@ -688,19 +1051,15 @@ scenario(
   'NodeImpl "temporal" must be an ISO timestamp',
   bdd => {
     bdd
-      .given('a node with "temporal"', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => {
+      .given('a node with "temporal"', () =>
+        createCheckpointedNode(node => {
           node.temporal = '1970-01-01T00:00:00.000Z';
-        });
-
-        return node;
-      })
+        })
+      )
 
       .when('"temporal" is set to a Date', node =>
         captureError(() =>
-          update(node, () => {
+          edit(node, () => {
             // @ts-expect-error "temporal" of a node must be a string.
             (node as Node).temporal = new Date(1);
           })
@@ -713,7 +1072,7 @@ scenario(
       .and('should not change', node => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'))
 
       .when('"temporal" is set to a date without time', node =>
-        captureError(() => update(node, () => (node.temporal = '1970-01-02')))
+        captureError(() => edit(node, () => (node.temporal = '1970-01-02')))
       )
 
       .then('should throw', (_, error) =>
@@ -722,12 +1081,12 @@ scenario(
       .and('should not change', node => expect(node.temporal).toBe('1970-01-01T00:00:00.000Z'))
 
       .when('"temporal" is set to an ISO timestamp with offset', node =>
-        update(node, () => (node.temporal = '1970-01-02T08:00:00+08:00'))
+        edit(node, () => (node.temporal = '1970-01-02T08:00:00+08:00'))
       )
 
       .then('should change', node => expect(node.temporal).toBe('1970-01-02T08:00:00+08:00'))
 
-      .when('"temporal" is set to undefined', node => update(node, () => (node.temporal = undefined)))
+      .when('"temporal" is set to undefined', node => edit(node, () => (node.temporal = undefined)))
 
       .then('should remove', node => expect('temporal' in node).toBe(false));
   },
@@ -738,17 +1097,47 @@ scenario(
   'NodeImpl parts modified by friends',
   bdd => {
     bdd
-      .given('a node', () => new NodeImpl('_:a'))
+      .given('a node locked by the owner', () => createNode())
 
-      .when('addPart() is called outside of update()', node => addPart(node, 'hasPart', '_:b'))
+      .when('addPart() is called', node => addPart(node, 'hasPart', '_:b'))
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should add to "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
+      .and('should not call the owner', node => {
+        expect(ownerOf(node).beforeWrite.mock.callCount()).toBe(0);
+        expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] });
+      })
 
-      .when('deletePart() is called outside of update()', node => deletePart(node, 'hasPart', '_:b'))
+      .when('addPart() is called with an existing identifier', node => addPart(node, 'hasPart', '_:b'))
+
+      .then('should return false', (_, result) => expect(result).toBe(false))
+
+      .when('deletePart() is called', node => deletePart(node, 'hasPart', '_:b'))
 
       .then('should return true', (_, result) => expect(result).toBe(true))
-      .and('should remove "hasPart"', node => expect(node.hasPart).toBeUndefined());
+      .and('should keep empty "hasPart" before housekeep', node => expect(node.hasPart?.size).toBe(0))
+      .and('should remove "hasPart" after housekeep', node => {
+        housekeep(node);
+
+        expect(node.hasPart).toBeUndefined();
+      })
+      .and('should not call the owner', node => {
+        expect(ownerOf(node).beforeWrite.mock.callCount()).toBe(0);
+        expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] });
+      })
+
+      .when('deletePart() is called with a missing identifier', node => deletePart(node, 'isPartOf', '_:b'))
+
+      .then('should return false', (_, result) => expect(result).toBe(false))
+
+      .when('addPart() is called and restored', node => {
+        addPart(node, 'isPartOf', '_:c');
+        commit(node, 'checkpoint');
+        addPart(node, 'isPartOf', '_:d');
+        commit(node, 'restore');
+      })
+
+      .then('should restore to the last checkpoint', node => expect(Array.from(node.isPartOf ?? [])).toEqual(['_:c']));
   },
   facility
 );
@@ -757,7 +1146,7 @@ scenario(
   'NodeImpl "@context"',
   bdd => {
     bdd
-      .given('a node', () => new NodeImpl('_:a'))
+      .given('a node', () => createNode())
 
       .when('"@context" is read', node => node['@context'])
 
@@ -766,7 +1155,7 @@ scenario(
 
       .when('"@context" is set', node =>
         captureError(() =>
-          update(node, () => {
+          edit(node, () => {
             // @ts-expect-error "@context" is read-only.
             node['@context'] = 'https://schema.org';
           })
@@ -777,64 +1166,54 @@ scenario(
         expect(error).toHaveProperty('message', 'Property "@context" is not supported')
       )
 
-      .when('assigned with "@context" of undefined', node =>
-        update(node, () => assign(node, { '@context': undefined, '@id': '_:a', '@type': new Set(['Person']) }))
-      )
-
-      .then('should assign', node => expect(Array.from(node['@type'])).toEqual(['Person']));
-  },
-  facility
-);
-
-/** Updates the node and runs post-upsert assertions, on failure, restores the node like the graph does and returns the error. */
-function tryUpdate(node: NodeImpl, fn: () => void): unknown {
-  const { commit } = update(node, () => {});
-
-  commit('checkpoint');
-
-  const error = captureError(() => {
-    update(node, fn);
-    assertNotSelfReferenced(node);
-  });
-
-  commit(error ? 'restore' : 'checkpoint');
-
-  return error;
-}
-
-scenario(
-  'NodeImpl with "@id" in "identifier"',
-  bdd => {
-    bdd
-      .given('a node', () => new NodeImpl('_:person'))
-
-      .when('assigned with its "@id" in "identifier"', node =>
-        tryUpdate(node, () =>
-          assign(node, {
-            '@id': '_:person',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person', '_:person'])
-          })
-        )
-      )
-
-      .then('should throw', (_, error) =>
-        expect(error).toHaveProperty('message', 'Value of "@id" must not appear in the "identifier" property')
-      )
-      .and('should not change', node => expect(node.identifier).toBeUndefined())
-
-      .when('assigned with "identifier" different from "@id"', node =>
-        tryUpdate(node, () =>
-          assign(node, {
-            '@id': '_:person',
-            '@type': new Set(['Person']),
-            identifier: new Set(['urn:com-example:person'])
+      .when('"@context" is set to undefined', node =>
+        captureError(() =>
+          edit(node, () => {
+            // @ts-expect-error "@context" is read-only.
+            node['@context'] = undefined;
           })
         )
       )
 
       .then('should not throw', (_, error) => expect(error).toBeUndefined())
-      .and('should assign', node => expect(Array.from(node.identifier ?? [])).toEqual(['urn:com-example:person']));
+      .and('should not be an own property', node => expect('@context' in node).toBe(false));
+  },
+  facility
+);
+
+scenario(
+  'NodeImpl with "@id" in "identifier"',
+  bdd => {
+    bdd
+      .given('a node', () => createNode('_:person'))
+
+      .when.oneOf([
+        [
+          '"identifier" is set with its "@id"',
+          node =>
+            captureError(() =>
+              edit(node, () => (node.identifier = new Set<NodeIdentifier>(['urn:com-example:person', '_:person'])))
+            )
+        ],
+        [
+          'its "@id" is added to "identifier"',
+          node =>
+            captureError(() =>
+              edit(node, () => {
+                node.identifier = new Set();
+                node.identifier?.add('_:person');
+              })
+            )
+        ]
+      ])
+
+      .then('should throw immediately', (_, error) =>
+        expect(error).toHaveProperty('message', 'Value of "@id" must not appear in the "identifier" property')
+      )
+      .and('should not add', node => expect(Array.from(node.identifier ?? [])).toEqual([]))
+      .and('should not notify the owner of its "@id"', node =>
+        expect(takeLinkChanges(node).added).not.toContainEqual(['identifier', '_:person'])
+      );
   },
   facility
 );
@@ -843,51 +1222,65 @@ for (const key of ['hasPart', 'isPartOf'] as const) {
   scenario(
     `NodeImpl with "${key}"`,
     bdd => {
-      const init: Node = {
-        '@id': '_:person',
-        '@type': new Set(['Person']),
-        identifier: new Set(['urn:com-example:person'])
-      };
-
       bdd
-        .given('a node with "identifier"', () => {
-          const node = new NodeImpl('_:person');
+        .given('a node with "identifier"', () =>
+          createCheckpointedNode(node => {
+            node['@type'] = new Set(['Person']);
+            node.identifier = new Set<NodeIdentifier>(['urn:com-example:person']);
+          }, '_:person')
+        )
 
-          tryUpdate(node, () => assign(node, init));
+        .when(`"${key}" is set to contain its "@id"`, node =>
+          captureError(() => edit(node, () => (node[key] = new Set<NodeIdentifier>(['_:other', '_:person']))))
+        )
 
-          return node;
+        .then('should throw immediately', (_, error) =>
+          expect(error).toHaveProperty(
+            'message',
+            `"${key}" property must not contains "@id" or "identifier" of this node`
+          )
+        )
+        .and(`should not change "${key}"`, node => expect(node[key]).toBeUndefined())
+
+        .when(`its "@id" is added to "${key}"`, node =>
+          captureError(() =>
+            edit(node, () => {
+              node[key] = new Set();
+              node[key]?.add('_:person');
+            })
+          )
+        )
+
+        .then('should throw immediately', (_, error) =>
+          expect(error).toHaveProperty(
+            'message',
+            `"${key}" property must not contains "@id" or "identifier" of this node`
+          )
+        )
+        .and(`should not add to "${key}"`, node => expect(Array.from(node[key] ?? [])).toEqual([]))
+
+        .when(`"${key}" is set to contain its "identifier"`, node =>
+          captureError(() => edit(node, () => (node[key] = new Set<NodeIdentifier>(['urn:com-example:person']))))
+        )
+
+        .then('should not throw immediately', (_, error) => expect(error).toBeUndefined())
+        .and('post-edit assertion should throw', node =>
+          expect(() => assertNotSelfReferenced(node)).toThrow(
+            `"${key}" property must not contains "@id" or "identifier" of this node`
+          )
+        )
+
+        .when(`"${key}" is set to contain other nodes only`, node => {
+          commit(node, 'restore');
+
+          return captureError(() =>
+            edit(node, () => (node[key] = new Set<NodeIdentifier>(['_:other', 'urn:com-example:other'])))
+          );
         })
 
-        .when(`assigned with "${key}" containing its "@id"`, node =>
-          tryUpdate(node, () => assign(node, { ...init, [key]: new Set(['_:other', '_:person']) }))
-        )
-
-        .then('should throw', (_, error) =>
-          expect(error).toHaveProperty(
-            'message',
-            `"${key}" property must not contains "@id" or "identifier" of this node`
-          )
-        )
-        .and(`should not change "${key}"`, node => expect(node[key]).toBeUndefined())
-
-        .when(`assigned with "${key}" containing its "identifier"`, node =>
-          tryUpdate(node, () => assign(node, { ...init, [key]: new Set(['urn:com-example:person']) }))
-        )
-
-        .then('should throw', (_, error) =>
-          expect(error).toHaveProperty(
-            'message',
-            `"${key}" property must not contains "@id" or "identifier" of this node`
-          )
-        )
-        .and(`should not change "${key}"`, node => expect(node[key]).toBeUndefined())
-
-        .when(`assigned with "${key}" containing other nodes only`, node =>
-          tryUpdate(node, () => assign(node, { ...init, [key]: new Set(['_:other', 'urn:com-example:other']) }))
-        )
-
         .then('should not throw', (_, error) => expect(error).toBeUndefined())
-        .and(`should assign "${key}"`, node =>
+        .and('post-edit assertion should not throw', node => expect(() => assertNotSelfReferenced(node)).not.toThrow())
+        .and(`should set "${key}"`, node =>
           expect(Array.from(node[key] ?? [])).toEqual(['_:other', 'urn:com-example:other'])
         );
     },
@@ -896,145 +1289,115 @@ for (const key of ['hasPart', 'isPartOf'] as const) {
 }
 
 scenario(
-  'NodeImpl assigned when new',
+  'NodeImpl copies set values',
   bdd => {
     bdd
-      .given('a new node and an init object', () => ({
-        init: {
-          '@id': '_:a',
-          '@type': new Set(['Person']),
-          hasPart: new Set(['_:child']),
-          identifier: new Set(['urn:com-example:a']),
-          isPartOf: undefined,
-          name: ['John Doe']
-        },
-        node: new NodeImpl('_:a')
+      .given('a new node and sets', () => ({
+        atType: new Set(['Person']),
+        hasPart: new Set<NodeIdentifier>(['_:child']),
+        node: createNode()
       }))
 
-      .when('assign() is called inside update()', ({ init, node }) => update(node, () => assign(node, init)))
-
-      .then('should copy "@type"', ({ init, node }) => {
-        expect(Array.from(node['@type'])).toEqual(['Person']);
-        expect(node['@type']).not.toBe(init['@type']);
-      })
-      .and('should copy "hasPart"', ({ init, node }) => {
-        expect(Array.from(node.hasPart ?? [])).toEqual(['_:child']);
-        expect(node.hasPart).not.toBe(init.hasPart);
-      })
-      .and('should copy "identifier"', ({ node }) =>
-        expect(Array.from(node.identifier ?? [])).toEqual(['urn:com-example:a'])
+      .when('the sets are assigned', ({ atType, hasPart, node }) =>
+        edit(node, () => {
+          node['@type'] = atType;
+          node.hasPart = hasPart;
+        })
       )
-      .and('should not have "isPartOf"', ({ node }) => expect(Object.hasOwn(node, 'isPartOf')).toBe(false))
-      .and('should copy custom property', ({ node }) => expect(node['name']).toEqual(['John Doe']))
-      .and('should return changes', (_, { changes }) => {
-        expect(Array.from(changes.hasPart.added)).toEqual(['_:child']);
-        expect(Array.from(changes.identifier.added)).toEqual(['urn:com-example:a']);
-        expect(changes.isPartOf.added.size).toBe(0);
-      })
-      .and('should be restorable to empty', ({ node }, { commit }) => {
-        commit('restore');
 
-        expect(node['@type'].size).toBe(0);
-        expect(node.hasPart).toBeUndefined();
-        expect(node.identifier).toBeUndefined();
+      .then('should copy "@type"', ({ atType, node }) => {
+        expect(Array.from(node['@type'])).toEqual(['Person']);
+        expect(node['@type']).not.toBe(atType);
+      })
+      .and('should copy "hasPart"', ({ hasPart, node }) => {
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:child']);
+        expect(node.hasPart).not.toBe(hasPart);
+      })
+      .and('should not be affected by the assigned set', ({ hasPart, node }) => {
+        hasPart.add('_:other');
+
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:child']);
       });
   },
   facility
 );
 
 scenario(
-  'NodeImpl assigned with invalid value',
+  'NodeImpl deleted',
   bdd => {
     bdd
-      .given('a new node', () => new NodeImpl('_:a'))
+      .given('a node checkpointed and its containers', () => {
+        const node = createCheckpointedNode(node => {
+          node['@type'] = new Set(['Person']);
+          node.hasPart = new Set<NodeIdentifier>(['_:b']);
+          node['name'] = ['John Doe'];
+        });
 
-      .when('assigned with "hasPart" containing its "@id"', node =>
-        captureError(() => update(node, () => assign(node, { '@type': new Set(['Thing']), hasPart: new Set(['_:a']) })))
-      )
+        return { hasPart: node.hasPart as Set<NodeIdentifier>, name: node['name'] as string[], node };
+      })
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not have "hasPart"', node => expect(node.hasPart).toBeUndefined())
-      .and('should not have "@type" assigned before the invalid value', node => expect(node['@type'].size).toBe(0));
+      .when('marked as deleted', ({ node }) => markDeleted(node))
+
+      .then('should be deleted', ({ node }) => expect(isDeleted(node)).toBe(true))
+      .and('should throw on property access', ({ node }) => {
+        expect(() => node['@id']).toThrow('Node "_:a" has been deleted');
+        expect(() => node['@type']).toThrow('Node "_:a" has been deleted');
+        expect(() => node['name']).toThrow('Node "_:a" has been deleted');
+        expect(() => 'name' in node).toThrow('Node "_:a" has been deleted');
+        expect(() => Object.keys(node)).toThrow('Node "_:a" has been deleted');
+        expect(() => Object.getOwnPropertyDescriptor(node, 'name')).toThrow('Node "_:a" has been deleted');
+      })
+      .and('should throw on write', ({ node }) => {
+        ownerOf(node).locked = false;
+
+        expect(() => (node['name'] = ['Mary'])).toThrow('Node "_:a" has been deleted');
+        expect(() => delete node['name']).toThrow('Node "_:a" has been deleted');
+      })
+      .and('should throw on write to containers held by userland', ({ hasPart, name, node }) => {
+        ownerOf(node).locked = false;
+
+        expect(() => hasPart.add('_:c')).toThrow('Node "_:a" has been deleted');
+        expect(() => name.push('Mary')).toThrow('Node "_:a" has been deleted');
+      })
+
+      .when('restored', ({ node }) => commit(node, 'restore'))
+
+      .then('should revive', ({ node }) => expect(isDeleted(node)).toBe(false))
+      .and('should restore properties', ({ node }) => {
+        expect(Array.from(node['@type'])).toEqual(['Person']);
+        expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
+        expect(node['name']).toEqual(['John Doe']);
+      })
+
+      .when('marked as deleted and checkpointed', ({ node }) => {
+        markDeleted(node);
+        commit(node, 'checkpoint');
+        commit(node, 'restore');
+      })
+
+      .then('should stay deleted after restore', ({ node }) => expect(isDeleted(node)).toBe(true));
   },
   facility
 );
 
 scenario(
-  'NodeImpl assigned in one shot',
+  'NodeImpl never checkpointed',
   bdd => {
     bdd
-      .given('a node with "name"', () => {
-        const node = new NodeImpl('_:a');
-        const { commit } = update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
+      .given('a new node', () => createNode())
 
-        commit('checkpoint');
+      .when('modified and restored', node => {
+        edit(node, () => {
+          node['@type'] = new Set(['Person']);
+          node.hasPart = new Set<NodeIdentifier>(['_:child']);
+          node['name'] = ['John Doe'];
+        });
 
-        return node;
+        commit(node, 'restore');
       })
 
-      .when.oneOf([
-        [
-          'assigned with a valid value followed by an invalid value',
-          node =>
-            captureError(() =>
-              update(node, () =>
-                assign(node, {
-                  '@type': new Set(['Doctor']),
-                  hasPart: new Set(['_:child']),
-                  name: ['Johnny'],
-                  nickname: [{}]
-                })
-              )
-            )
-        ],
-        [
-          'assigned with valid values and beforeWrite() throws',
-          node =>
-            captureError(() =>
-              update(node, () =>
-                assign(node, { '@type': new Set(['Doctor']), hasPart: new Set(['_:child']), name: ['Johnny'] }, () => {
-                  throw new Error('Artificial error');
-                })
-              )
-            )
-        ]
-      ])
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not change "@type"', node => expect(Array.from(node['@type'])).toEqual(['Person']))
-      .and('should not change "hasPart"', node => expect(node.hasPart).toBeUndefined())
-      .and('should not change "name"', node => expect(node['name']).toEqual(['John Doe']));
-  },
-  facility
-);
-
-scenario(
-  'NodeImpl assigned with beforeWrite()',
-  bdd => {
-    bdd
-      .given('a node with "name"', () => {
-        const node = new NodeImpl('_:a');
-        const { commit } = update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
-
-        commit('checkpoint');
-
-        return node;
-      })
-
-      .when('assigned with valid values', node => {
-        const nameInBeforeWrite: unknown[] = [];
-
-        update(node, () =>
-          assign(node, { '@type': new Set(['Person']), name: ['Johnny'] }, () => nameInBeforeWrite.push(node['name']))
-        );
-
-        return nameInBeforeWrite;
-      })
-
-      .then('should call beforeWrite() before writing', (_, nameInBeforeWrite) =>
-        expect(nameInBeforeWrite).toEqual([['John Doe']])
-      )
-      .and('should write', node => expect(node['name']).toEqual(['Johnny']));
+      .then('should be marked as deleted', node => expect(isDeleted(node)).toBe(true))
+      .and('should throw on property access', node => expect(() => node['@type']).toThrow('has been deleted'));
   },
   facility
 );
@@ -1067,61 +1430,35 @@ scenario(
   'NodeImpl reads each element of the assigned custom array once',
   bdd => {
     bdd
-      .given('a node with "name" and an array whose element is a string on first read and an object after', () => {
-        const node = new NodeImpl('_:a');
+      .given('a node with "name"', () =>
+        createCheckpointedNode(node => {
+          node['@type'] = new Set(['Person']);
+          node['name'] = ['John Doe'];
+        })
+      )
 
-        update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
-
-        return { changingArray: createChangingArray(['Johnny', {}]), node };
-      })
-
-      .when.oneOf<unknown>([
+      .when.oneOf<{ changingArray: ReturnType<typeof createChangingArray>; error: unknown }>([
         [
-          'the array is set via setter',
-          ({ changingArray, node }) => captureError(() => update(node, () => (node['name'] = changingArray.array)))
+          'set to an array whose element is a string on first read and an object after',
+          node => {
+            const changingArray = createChangingArray(['Johnny', {}]);
+
+            return { changingArray, error: captureError(() => edit(node, () => (node['name'] = changingArray.array))) };
+          }
         ],
         [
-          'the array is assigned with other properties',
-          ({ changingArray, node }) =>
-            captureError(() =>
-              update(node, () =>
-                assign(node, { '@type': new Set(['Doctor']), hasPart: new Set(['_:child']), name: changingArray.array })
-              )
-            )
+          'set to an array whose element can only be read once',
+          node => {
+            const changingArray = createChangingArray(['Johnny']);
+
+            return { changingArray, error: captureError(() => edit(node, () => (node['name'] = changingArray.array))) };
+          }
         ]
       ])
 
-      .then('should not throw', (_, error) => expect(error).toBeUndefined())
-      .and('should read the element once', ({ changingArray }) => expect(changingArray.readCount).toBe(1))
-      .and('should store the value of the first read', ({ node }) => expect(node['name']).toEqual(['Johnny']));
-  },
-  facility
-);
-
-scenario(
-  'NodeImpl assigned with a custom array whose element throws on second read',
-  bdd => {
-    bdd
-      .given('a node with "name"', () => {
-        const node = new NodeImpl('_:a');
-
-        update(node, () => assign(node, { '@type': new Set(['Person']), name: ['John Doe'] }));
-
-        return node;
-      })
-
-      .when('assigned with other properties and an array whose element can only be read once', node => {
-        const { array } = createChangingArray(['Johnny']);
-
-        return captureError(() =>
-          update(node, () => assign(node, { '@type': new Set(['Doctor']), hasPart: new Set(['_:child']), name: array }))
-        );
-      })
-
-      .then('should not throw', (_, error) => expect(error).toBeUndefined())
-      .and('should change "@type"', node => expect(Array.from(node['@type'])).toEqual(['Doctor']))
-      .and('should change "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:child']))
-      .and('should change "name"', node => expect(node['name']).toEqual(['Johnny']));
+      .then('should not throw', (_, { error }) => expect(error).toBeUndefined())
+      .and('should read the element once', (_, { changingArray }) => expect(changingArray.readCount).toBe(1))
+      .and('should store the value of the first read', node => expect(node['name']).toEqual(['Johnny']));
   },
   facility
 );

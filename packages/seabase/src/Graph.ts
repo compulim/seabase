@@ -1,24 +1,22 @@
 import { createUndoableMap, Symbol as UndoableSymbol } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import assertAtIdNotUsed from './assertion/immediate/assertAtIdNotUsed.ts';
-import assertAtIdUnchanged from './assertion/immediate/assertAtIdUnchanged.ts';
-import assertInsertedIdentifier from './assertion/immediate/assertInsertedIdentifier.ts';
-import assertNodeObject from './assertion/immediate/assertNodeObject.ts';
+import assertAliasesUnique from './assertion/postEdit/assertAliasesUnique.ts';
+import assertAtIdNotAliased from './assertion/postEdit/assertAtIdNotAliased.ts';
+import assertAtTypeNotEmpty from './assertion/postEdit/assertAtTypeNotEmpty.ts';
+import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReferenced.ts';
 import assertPartExists from './assertion/postEdit/assertPartExists.ts';
-import assertAliasesUnique from './assertion/postUpsert/assertAliasesUnique.ts';
-import assertAtIdNotAliased from './assertion/postUpsert/assertAtIdNotAliased.ts';
-import assertAtTypeNotEmpty from './assertion/postUpsert/assertAtTypeNotEmpty.ts';
-import assertNotSelfReferenced from './assertion/postUpsert/assertNotSelfReferenced.ts';
-import { type JournaledSetChanges } from './JournaledSet.ts';
 import { type Node } from './Node.ts';
 import {
   addPart,
-  assign,
+  commit,
   deletePart,
+  housekeep,
+  isDeleted,
+  markDeleted,
   NodeImpl,
-  update,
-  type NodeCommit,
-  type NodeUpdateResult,
+  type LinkKey,
+  type NodeOwner,
   type PartKey
 } from './NodeImpl.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
@@ -26,12 +24,35 @@ import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifi
 import allIdenitifers from './schema/private/allIdentifiers.ts';
 
 type GraphTransaction = {
-  delete(identifier: NodeIdentifier): boolean;
-  upsert(identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void;
+  /**
+   * Deletes the node with either "@id" or "identifier" matching the passing argument, effective immediately.
+   *
+   * Parts referencing the node are removed from other nodes (auto-inverse). Any property access on the deleted node
+   * instance will throw, unless the `edit()` failed.
+   *
+   * @returns `true` if the node is deleted, otherwise, `false` if not found.
+   */
+  deleteNode(identifier: NodeIdentifier): boolean;
+  /**
+   * Inserts a new node with the "@id", effective immediately, throws if "@id" is already used by another node.
+   *
+   * The node is empty, "@type" must be filled before `edit()` ends.
+   */
+  insertNode(atId: NodeIdentifier): Node;
 };
 
 type GraphController = {
-  edit(transactor: (transaction: GraphTransaction) => void): Set<NodeIdentifier>;
+  /**
+   * Edits the graph. Inside the transactor, all nodes of the graph are writable, regardless where they are queried.
+   *
+   * - Invalid values are thrown immediately when written (fail-fast), nothing is written
+   * - When the transactor returns, nodes are housekept (e.g. sparse arrays compacted) and the whole graph is asserted
+   * - If the transactor throws or assertions fail, the whole graph is restored to the last known good state
+   * - Node instances could be carried across `edit()`, nodes are locked outside of `edit()`
+   *
+   * @returns "@id" and "identifier" of nodes affected by the edit, including removed ones.
+   */
+  edit(transactor: (transaction: GraphTransaction) => void): ReadonlySet<NodeIdentifier>;
 };
 
 type GraphUnderlyingSource = {
@@ -39,8 +60,6 @@ type GraphUnderlyingSource = {
 };
 
 type GraphEntry = {
-  /** Saves or discards changes made to the node, obtained when the node is inserted. */
-  readonly commit: NodeCommit;
   readonly node: NodeImpl;
   // Pre-sorted child IDs. Do insertion sort when a new child is being owned and sort by its "temporal" property.
   // TODO: Consider using a jump list for quick searching. If jump list is desirable, then build an OM for that.
@@ -55,44 +74,24 @@ type PendingLink = {
 
 type TransactionState = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
-  /** Commit functions of nodes modified during this transaction, they will be checkpointed on success or restored on failure. */
-  readonly nodesToCommit: Set<NodeCommit>;
+  /**
+   * Nodes modified during this transaction, including nodes modified by auto-inverse and deleted nodes.
+   *
+   * They are housekept and asserted when the transactor returns, then checkpointed on success or restored on failure.
+   */
+  readonly dirtyNodes: Set<NodeImpl>;
   /**
    * Auto-inverse of these parts are linked when the referenced node is inserted, keyed by "@id" of the referenced node.
-   * Parts still referencing a non-existent node when the transaction is committed fail the transaction.
+   * Parts still referencing a non-existent node when the transaction ends fail the transaction.
    *
    * Links of the same referenced node are keyed by JSON of `[key, ownerAtId]`, so a part referenced multiple times is linked once.
    */
   readonly pendingLinks: Map<NodeIdentifier, Map<string, PendingLink>>;
-  /** Nodes modified by `upsert()` during this transaction, assertions are re-run on them when the transaction is committed. */
-  readonly touchedNodes: Set<NodeImpl>;
 };
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
 const INVERSE_PART_KEY = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
-
-/** Composes net changes of 2 consecutive sessions into net changes of both. */
-function composeChanges<T>(first: JournaledSetChanges<T>, second: JournaledSetChanges<T>): JournaledSetChanges<T> {
-  if (!second.added.size && !second.removed.size) {
-    return first;
-  } else if (!first.added.size && !first.removed.size) {
-    return second;
-  }
-
-  const added = new Set(first.added);
-  const removed = new Set(first.removed);
-
-  for (const value of second.removed) {
-    added.delete(value) || removed.add(value);
-  }
-
-  for (const value of second.added) {
-    removed.delete(value) || added.add(value);
-  }
-
-  return { added, removed };
-}
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
@@ -116,95 +115,103 @@ class Graph extends EventTarget {
   constructor(graphSource: GraphUnderlyingSource) {
     super();
 
-    graphSource.start({
-      edit: transactor => {
-        if (this.#editing) {
-          throw new Error('edit() cannot be called inside another edit()');
-        }
+    // Nodes call the owner on every write and on changes to "hasPart", "identifier", and "isPartOf".
+    this.#nodeOwner = {
+      beforeWrite: node => {
+        this.#assertEditing().dirtyNodes.add(node);
+      },
+      onAdd: (node, key, value) => this.#onLinkChange(node, key, value, true),
+      onDelete: (node, key, value) => this.#onLinkChange(node, key, value, false)
+    };
 
-        const state: TransactionState = {
-          affectedNodeIdentifiers: new Set(),
-          nodesToCommit: new Set(),
-          pendingLinks: new Map(),
-          touchedNodes: new Set()
-        };
-
-        // Errors thrown by upsert() and delete() do not revert changes, userland could catch and fix them in the same transaction.
-        // When the transactor returns, post-upsert assertions are re-run, the graph must be consistent after a successful edit().
-        // If anything throws, the whole graph is restored, userland cannot stop it, they need to rerun the whole edit().
-        let updating = false;
-
-        const assertCallable = (): void => {
-          if (updating) {
-            throw new Error('upsert() and delete() cannot be called inside an updater');
-          }
-        };
-
-        this.#editing = true;
-
-        try {
-          transactor({
-            delete: identifier => {
-              assertCallable();
-
-              return this.#delete(state, identifier);
-            },
-            upsert: (identifier, updater) => {
-              assertCallable();
-
-              this.#upsert(state, identifier, node => {
-                updating = true;
-
-                try {
-                  return updater(node);
-                } finally {
-                  updating = false;
-                }
-              });
-            }
-          });
-
-          this.#assertTransaction(state);
-        } catch (error) {
-          // Uncaught errors and assertion errors roll back the whole transaction.
-          for (const commit of state.nodesToCommit) {
-            commit('restore');
-          }
-
-          this.#identifierAliasMap[UndoableSymbol.restore]();
-          this.#state[UndoableSymbol.restore]();
-
-          throw error;
-        } finally {
-          this.#editing = false;
-        }
-
-        // Transactor returned and assertions passed, checkpoint all affected nodes and data structure.
-        for (const commit of state.nodesToCommit) {
-          commit('checkpoint');
-        }
-
-        this.#identifierAliasMap[UndoableSymbol.checkpoint]();
-        this.#state[UndoableSymbol.checkpoint]();
-
-        const { affectedNodeIdentifiers } = state;
-
-        // Affected node identifiers include identifiers that are being obsoleted in the latest checkpoint, we cannot simply derive it from `nodesToCommit`.
-        this.dispatchEvent(new GraphChangeEvent('change', { affectedNodeIdentifiers }));
-
-        return Object.freeze(affectedNodeIdentifiers);
-      }
-    });
+    graphSource.start({ edit: transactor => this.#edit(transactor) });
   }
 
   /** Maps "identifier" (alias) to "@id". */
   #identifierAliasMap = createUndoableMap<NodeIdentifier, NodeIdentifier>();
+  #nodeOwner: NodeOwner;
   /** Maps "@id" to graph entry. */
   #state = createUndoableMap<NodeIdentifier, GraphEntry>();
+  /** State of the current `edit()`, `undefined` if not editing. */
+  #transaction: TransactionState | undefined;
 
-  #editing = false;
+  #assertEditing(): TransactionState {
+    const transaction = this.#transaction;
 
-  #delete(state: TransactionState, identifier: NodeIdentifier): boolean {
+    if (!transaction) {
+      throw new Error('Node can only be modified inside edit()');
+    }
+
+    return transaction;
+  }
+
+  #edit(transactor: (transaction: GraphTransaction) => void): ReadonlySet<NodeIdentifier> {
+    if (this.#transaction) {
+      throw new Error('edit() cannot be called inside another edit()');
+    }
+
+    const state: TransactionState = {
+      affectedNodeIdentifiers: new Set(),
+      dirtyNodes: new Set(),
+      pendingLinks: new Map()
+    };
+
+    // The transaction object could be leaked out of the transactor, it must not work after the transactor returned.
+    const assertActive = (): void => {
+      if (this.#transaction !== state) {
+        throw new Error('Transaction has already ended');
+      }
+    };
+
+    this.#transaction = state;
+
+    // Errors thrown by setters, insertNode() and deleteNode() do not revert changes, userland could catch and fix them.
+    // When the transactor returns, the whole graph is asserted, it must be consistent after a successful edit().
+    // If anything throws, the whole graph is restored, userland cannot stop it, they need to rerun the whole edit().
+    try {
+      transactor({
+        deleteNode: identifier => {
+          assertActive();
+
+          return this.#deleteNode(state, identifier);
+        },
+        insertNode: atId => {
+          assertActive();
+
+          return this.#insertNode(state, atId);
+        }
+      });
+
+      this.#endTransaction(state);
+    } catch (error) {
+      for (const node of state.dirtyNodes) {
+        commit(node, 'restore');
+      }
+
+      this.#identifierAliasMap[UndoableSymbol.restore]();
+      this.#state[UndoableSymbol.restore]();
+
+      throw error;
+    } finally {
+      this.#transaction = undefined;
+    }
+
+    // Transactor returned and assertions passed, checkpoint all affected nodes and data structure.
+    for (const node of state.dirtyNodes) {
+      commit(node, 'checkpoint');
+    }
+
+    this.#identifierAliasMap[UndoableSymbol.checkpoint]();
+    this.#state[UndoableSymbol.checkpoint]();
+
+    const { affectedNodeIdentifiers } = state;
+
+    this.dispatchEvent(new GraphChangeEvent('change', { affectedNodeIdentifiers }));
+
+    return Object.freeze(affectedNodeIdentifiers);
+  }
+
+  #deleteNode(state: TransactionState, identifier: NodeIdentifier): boolean {
     identifier = parse(nodeIdentifierSchema, identifier);
 
     const entry = this.#queryEntryByIdentifier(identifier);
@@ -216,17 +223,16 @@ class Graph extends EventTarget {
     const { node } = entry;
     const atId = node['@id'];
 
-    state.affectedNodeIdentifiers.add(atId);
+    this.#markAffected(state, node);
 
     if (node.identifier) {
       for (const alias of node.identifier) {
-        state.affectedNodeIdentifiers.add(alias);
         this.#releaseAlias(atId, alias);
       }
     }
 
     // Auto-inverse: parents no longer have this node as a child, and children no longer have this node as a parent.
-    // The deleted node itself is not modified, it is restored with the state on rollback.
+    // The deleted node itself is not modified, it is restored as-is on rollback.
     for (const partKey of PART_KEYS) {
       const partIds = node[partKey];
 
@@ -239,166 +245,64 @@ class Graph extends EventTarget {
 
     this.#state.delete(atId);
 
+    // Deletion is restored on rollback.
+    state.dirtyNodes.add(node);
+    markDeleted(node);
+
     return true;
   }
 
-  #upsert(state: TransactionState, identifier: NodeIdentifier, updater: (node: Node | undefined) => Node): void {
-    identifier = parse(nodeIdentifierSchema, identifier);
+  #insertNode(state: TransactionState, atId: NodeIdentifier): Node {
+    atId = parse(nodeIdentifierSchema, atId);
 
-    const { affectedNodeIdentifiers, nodesToCommit } = state;
-    const entry = this.#queryEntryByIdentifier(identifier);
-    let node: NodeImpl;
-    let changes: NodeUpdateResult['changes'];
-    // Returned node is checked before it is applied, it is not applied if it would fail post-upsert assertions.
-    let checked = false;
-    // Errors thrown by the updater are rethrown after changes made before the error are applied to the graph.
-    let updaterError: { error: unknown } | undefined;
+    // "@id" is permanent, using a "@id" of another node is never temporal, fail fast.
+    assertAtIdNotUsed(atId, this.#state);
 
-    if (entry) {
-      node = entry.node;
+    const node = new NodeImpl(atId, this.#nodeOwner);
 
-      const atId = node['@id'];
-      let nextNode: Node | undefined;
+    // New node is restored as deleted on rollback.
+    state.dirtyNodes.add(node);
+    this.#state.set(atId, { node });
+    this.#resolvePendingLinks(state, atId);
 
-      // Updater may modify the existing node in-place, it must be restored if the transaction is rolled back.
-      nodesToCommit.add(entry.commit);
+    return node;
+  }
 
-      // In-place changes are never reverted, changes made before the error are applied to the graph and asserted.
-      changes = update(node, () => {
-        try {
-          const returnedNode = updater(node);
+  /** Called by node when an identifier is added to or removed from its "hasPart", "identifier", or "isPartOf". */
+  #onLinkChange(node: NodeImpl, key: LinkKey, value: NodeIdentifier, added: boolean): void {
+    const state = this.#assertEditing();
+    const atId = node['@id'];
 
-          if (returnedNode !== node) {
-            assertNodeObject(returnedNode);
-            assertAtIdUnchanged(atId, returnedNode['@id']);
-
-            // Userland spread cloned the existing node we passed to them, we need to copy it wholly.
-            nextNode = returnedNode;
-          }
-        } catch (error) {
-          updaterError = { error };
-        }
-      }).changes;
-
-      if (nextNode) {
-        const inPlaceChanges = changes;
-        const returnedNode = nextNode;
-
-        // Returned node is applied in one shot, only if it passes all assertions, otherwise, only in-place changes are kept.
-        try {
-          const { changes: assignChanges } = update(node, () =>
-            assign(node, returnedNode, () => this.#assertNode(returnedNode))
-          );
-
-          changes = this.#composeNodeChanges(inPlaceChanges, assignChanges);
-          checked = true;
-        } catch (error) {
-          updaterError = { error };
-        }
-      }
+    if (key === 'identifier') {
+      state.affectedNodeIdentifiers.add(value);
+      added ? this.#claimAliases(atId, [value]) : this.#releaseAlias(atId, value);
     } else {
-      const init = updater(undefined);
-
-      assertNodeObject(init);
-      assertAtIdNotUsed(init['@id'], this.#state);
-
-      // Copy userland node into our node, so userland cannot modify it without upsert.
-      // The node is checked before it is added to the graph, if anything throws, the node is discarded.
-      node = new NodeImpl(init['@id']);
-
-      const result = update(node, () =>
-        assign(node, init, () => {
-          assertInsertedIdentifier(init, identifier);
-          this.#assertNode(init);
-        })
-      );
-
-      changes = result.changes;
-      checked = true;
-
-      // New node must be checkpointed on success, otherwise, its initial values would be restored on next failure.
-      nodesToCommit.add(result.commit);
-      this.#state.set(node['@id'], { commit: result.commit, node });
-      this.#resolvePendingLinks(state, node['@id']);
-    }
-
-    const atId = node['@id'];
-
-    state.touchedNodes.add(node);
-
-    // The affected node list includes itself (both @id and "identifier", including removed ones).
-    this.#markAffected(state, node);
-
-    for (const alias of changes.identifier.removed) {
-      affectedNodeIdentifiers.add(alias);
-      this.#releaseAlias(atId, alias);
-    }
-
-    this.#claimAliases(atId, node.identifier);
-
-    // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
-    for (const partId of changes.hasPart.removed) {
-      this.#unlinkPart(state, atId, 'hasPart', partId);
-    }
-
-    for (const partId of changes.isPartOf.removed) {
-      this.#unlinkPart(state, atId, 'isPartOf', partId);
-    }
-
-    for (const partId of changes.hasPart.added) {
-      this.#linkPart(state, atId, 'hasPart', partId);
-    }
-
-    for (const partId of changes.isPartOf.added) {
-      this.#linkPart(state, atId, 'isPartOf', partId);
-    }
-
-    // Assertion error wins over updater error (if any), as it describes what needs to be fixed before committing.
-    // Checked node passed the same assertions before it was applied.
-    checked || this.#assertNode(node);
-
-    if (updaterError) {
-      throw updaterError.error;
+      // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
+      added ? this.#linkPart(state, atId, key, value) : this.#unlinkPart(state, atId, key, value);
     }
   }
 
-  /**
-   * Post-upsert: throws if the node is invalid, or conflicts with other nodes of the graph.
-   *
-   * The node could be a userland node not applied yet, its aliases are not claimed yet.
-   *
-   * Custom properties are not asserted, they are validated when written.
-   */
-  #assertNode(node: Node): void {
-    const atId = node['@id'];
-    const aliasMap = this.#identifierAliasMap;
-
-    assertAtTypeNotEmpty(node);
-    assertNotSelfReferenced(node);
-
-    // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
-    assertAtIdNotAliased(atId, aliasMap);
-    node.identifier && assertAliasesUnique(atId, node.identifier, this.#state, aliasMap);
-  }
-
-  /** Post-edit: re-runs post-upsert assertions on nodes touched during the transaction, and asserts all parts exist. */
-  #assertTransaction(state: TransactionState): void {
+  /** When the transactor returns: housekeeps and asserts modified nodes, and asserts all parts exist. */
+  #endTransaction(state: TransactionState): void {
     const aliasMap = this.#identifierAliasMap;
     const nodes = this.#state;
 
-    for (const node of state.touchedNodes) {
-      const atId = node['@id'];
-
-      if (nodes.get(atId)?.node !== node) {
-        // The node is deleted.
+    for (const node of state.dirtyNodes) {
+      if (isDeleted(node)) {
         continue;
       }
 
+      housekeep(node);
+
+      const atId = node['@id'];
+
       // Aliases could be released by conflicting nodes later in the transaction, claim them before asserting.
       this.#claimAliases(atId, node.identifier);
+      this.#markAffected(state, node);
+    }
 
-      // Immediate assertions are not re-run, every write is either validated when written, or by post-upsert assertions.
-      this.#assertNode(node);
+    for (const node of state.dirtyNodes) {
+      isDeleted(node) || this.#assertNode(node);
     }
 
     // References to existing nodes are always linked, only pending links could reference non-existent nodes.
@@ -410,16 +314,22 @@ class Graph extends EventTarget {
     }
   }
 
-  /** Composes net changes of the in-place update and the update applying the returned node. */
-  #composeNodeChanges(
-    first: NodeUpdateResult['changes'],
-    second: NodeUpdateResult['changes']
-  ): NodeUpdateResult['changes'] {
-    return {
-      hasPart: composeChanges(first.hasPart, second.hasPart),
-      identifier: composeChanges(first.identifier, second.identifier),
-      isPartOf: composeChanges(first.isPartOf, second.isPartOf)
-    };
+  /**
+   * Post-edit: throws if the node is invalid, or conflicts with other nodes of the graph.
+   *
+   * Immediate (fail-fast) assertions are not re-run, every write is validated when written. Custom properties are not
+   * asserted.
+   */
+  #assertNode(node: NodeImpl): void {
+    const atId = node['@id'];
+    const aliasMap = this.#identifierAliasMap;
+
+    assertAtTypeNotEmpty(node);
+    assertNotSelfReferenced(node);
+
+    // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
+    assertAtIdNotAliased(atId, aliasMap);
+    node.identifier && assertAliasesUnique(atId, node.identifier, this.#state, aliasMap);
   }
 
   /** Maps aliases to the node, unless they are already used by other nodes, conflicts are thrown by assertions. */
@@ -440,23 +350,17 @@ class Graph extends EventTarget {
 
   /** "@id" was added to the part set of the owner node, add owner "@id" to the inverse part set of the referenced node. */
   #linkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
-    if (partId === ownerAtId) {
-      // Self-reference is invalid and will be thrown by assertions, do not link it.
-      return;
-    }
-
-    const partEntry = this.#queryEntryByAtId(partId);
+    const partEntry = this.#state.get(partId);
 
     if (!partEntry) {
-      // Node could be inserted later in the same transaction, link it when inserted, otherwise, it fails when committed.
+      // Node could be inserted later in the same transaction, link it when inserted, otherwise, it fails when the transaction ends.
       const pendingLinks = state.pendingLinks.get(partId) ?? new Map<string, PendingLink>();
       const pendingLinkKey = JSON.stringify([key, ownerAtId]);
 
       pendingLinks.size || state.pendingLinks.set(partId, pendingLinks);
       pendingLinks.has(pendingLinkKey) || pendingLinks.set(pendingLinkKey, { key, ownerAtId });
     } else if (addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
-      state.nodesToCommit.add(partEntry.commit);
-      this.#markAffected(state, partEntry.node);
+      state.dirtyNodes.add(partEntry.node);
     }
   }
 
@@ -475,11 +379,10 @@ class Graph extends EventTarget {
 
   /** "@id" was removed from the part set of the owner node, remove owner "@id" from the inverse part set of the referenced node. */
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
-    const partEntry = this.#queryEntryByAtId(partId);
+    const partEntry = this.#state.get(partId);
 
     if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
-      state.nodesToCommit.add(partEntry.commit);
-      this.#markAffected(state, partEntry.node);
+      state.dirtyNodes.add(partEntry.node);
     }
   }
 
@@ -492,12 +395,8 @@ class Graph extends EventTarget {
     }
   }
 
-  #queryEntryByAtId(atId: NodeIdentifier): GraphEntry | undefined {
-    return this.#state.get(atId);
-  }
-
   #queryEntryByIdentifier(identifier: NodeIdentifier): GraphEntry | undefined {
-    const entry = this.#queryEntryByAtId(identifier);
+    const entry = this.#state.get(identifier);
 
     if (entry) {
       return entry;
@@ -505,11 +404,13 @@ class Graph extends EventTarget {
 
     const atId = this.#identifierAliasMap.get(identifier);
 
-    return atId && this.#queryEntryByAtId(atId);
+    return atId && this.#state.get(atId);
   }
 
   /**
    * Query the node with either "@id" or "identifier" (alias) matching the passing argument.
+   *
+   * Inside `edit()`, changes made so far are visible (dirty read), and the node is writable.
    *
    * @param identifier
    * @returns The node with either "@id" or "identifier" matching the passing argument, otherwise, `undefined` if not found.
@@ -529,7 +430,7 @@ class Graph extends EventTarget {
    */
   getSortedPartIdentifiers(identifier: NodeIdentifier, init: GetSortedPartsInit): IterableIterator<NodeIdentifier> {
     identifier = parse(nodeIdentifierSchema, identifier);
-    init = parse(getSortedPartsInitSchema, init);
+    parse(getSortedPartsInitSchema, init);
 
     // TODO: Handle descending order, cheaply.
     return this.#queryEntryByIdentifier(identifier)?.sortedPartIds?.values() ?? EMPTY_ITERATOR;

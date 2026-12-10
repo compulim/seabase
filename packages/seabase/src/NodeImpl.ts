@@ -9,6 +9,7 @@ import assertAtTypeValue from './assertion/immediate/assertAtTypeValue.ts';
 import assertCustomPropertyKey from './assertion/immediate/assertCustomPropertyKey.ts';
 import assertIdentifierValue from './assertion/immediate/assertIdentifierValue.ts';
 import assertNodeIdentifierElement from './assertion/immediate/assertNodeIdentifierElement.ts';
+import assertNotAtId from './assertion/immediate/assertNotAtId.ts';
 import assertPartValue from './assertion/immediate/assertPartValue.ts';
 import assertTemporalValue from './assertion/immediate/assertTemporalValue.ts';
 import assertTypeElement from './assertion/immediate/assertTypeElement.ts';
@@ -22,10 +23,9 @@ import {
   checkpoint as checkpointSet,
   create as createSet,
   delete as deleteFromSet,
-  journal as journalSet,
   restore as restoreSet,
   type JournaledSet,
-  type JournaledSetChanges
+  type JournaledSetHooks
 } from './JournaledSet.ts';
 import { type Node } from './Node.ts';
 import { EMPTY_SET } from './noOp.ts';
@@ -33,57 +33,74 @@ import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifi
 import { toCustomPropertyValues } from './toCustomPropertyValues.ts';
 
 /** Saves (`"checkpoint"`) or discards (`"restore"`) all changes made to the node since the last checkpoint or restore. */
-type NodeCommit = (mode: 'checkpoint' | 'restore') => void;
+type NodeCommitMode = 'checkpoint' | 'restore';
+
+/** Set-valued properties of identifiers, changes are notified to the owner, e.g. to maintain aliases and auto-inverse parts. */
+type LinkKey = 'hasPart' | 'identifier' | 'isPartOf';
 
 type PartKey = 'hasPart' | 'isPartOf';
 
-type NodeUpdateResult = {
-  /** Changes made during the update, used by the graph to maintain aliases and auto-inverse parts. */
-  readonly changes: {
-    /** Net changes made to the set during the update. */
-    readonly hasPart: JournaledSetChanges<NodeIdentifier>;
-    readonly identifier: JournaledSetChanges<NodeIdentifier>;
-    readonly isPartOf: JournaledSetChanges<NodeIdentifier>;
-  };
-  /** Stable per node, the same function is returned on every update. */
-  readonly commit: NodeCommit;
+/** Owner of the node (i.e. the graph), it decides when the node is writable and reacts to changes. */
+type NodeOwner = {
+  /** Called before every write to the node or its containers, throws if the node is not writable. */
+  beforeWrite(node: NodeImpl): void;
+  /** Called after an identifier is added to "hasPart", "identifier", or "isPartOf" of the node, not called by friends. */
+  onAdd(node: NodeImpl, key: LinkKey, value: NodeIdentifier): void;
+  /** Called after an identifier is removed from "hasPart", "identifier", or "isPartOf" of the node, not called by friends. */
+  onDelete(node: NodeImpl, key: LinkKey, value: NodeIdentifier): void;
+};
+
+type SetPropertyInit<T> = {
+  readonly assertValue: (value: unknown) => void;
+  readonly beforeWrite: () => void;
+  readonly onAdd?: ((value: T) => void) | undefined;
+  readonly onDelete?: ((value: T) => void) | undefined;
 };
 
 const PRESENCE_HAS_PART = 1;
 const PRESENCE_IDENTIFIER = 2;
 const PRESENCE_IS_PART_OF = 4;
 
-const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
+const PRESENCE_BITS = Object.freeze({
+  hasPart: PRESENCE_HAS_PART,
+  identifier: PRESENCE_IDENTIFIER,
+  isPartOf: PRESENCE_IS_PART_OF
+} as const);
 
-const NO_SET_CHANGES: JournaledSetChanges<never> = Object.freeze({ added: EMPTY_SET, removed: EMPTY_SET });
+const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
 
 /**
  * Set-valued property of a node, e.g. "@type", "hasPart", "identifier", and "isPartOf".
  *
  * Assigning the property replaces the set with a new one, so the set previously held by userland keeps its values,
- * e.g. switching values between 2 properties.
+ * e.g. switching values between 2 properties. Writes to detached sets are allowed but do not affect the node.
+ *
+ * It is also the hooks of all of its sets, changes are only notified if the set is attached to the node.
  */
-class SetProperty<T> {
-  constructor(assertValue: (value: unknown) => void) {
-    this.#assertValue = assertValue;
-    this.current = this.#checkpointed = createSet<T>(undefined, assertValue);
+class SetProperty<T> implements JournaledSetHooks<T> {
+  constructor(init: SetPropertyInit<T>) {
+    this.#init = init;
+    this.current = this.#checkpointed = createSet<T>(undefined, this);
   }
 
   /** The set attached to the node. */
   current: JournaledSet<T>;
 
-  #assertValue: (value: unknown) => void;
-
+  #init: SetPropertyInit<T>;
   /** The set attached to the node at the last checkpoint or restore. */
   #checkpointed: JournaledSet<T>;
 
-  /** The set attached to the node when journaling started. */
-  #base: JournaledSet<T> | undefined;
-  /** Values of the base set when journaling started, only populated after the set is replaced. */
-  #baseValues: Set<T> | undefined;
-  #stopJournalingBase: (() => JournaledSetChanges<T>) | undefined;
-  /** Stops journaling of sets created during the journaling, reused across sessions to reduce memory pressure. */
-  #stopJournalingReplacements: (() => unknown)[] | undefined;
+  assertValue = (value: unknown): void => this.#init.assertValue(value);
+
+  beforeWrite = (): void => this.#init.beforeWrite();
+
+  onAdd = (set: JournaledSet<T>, value: T): void => {
+    set === this.current && this.#init.onAdd?.(value);
+  };
+
+  onDelete = (set: JournaledSet<T>, value: T): void => {
+    set === this.current && this.#init.onDelete?.(value);
+  };
 
   checkpoint(): void {
     checkpointSet(this.current);
@@ -91,36 +108,25 @@ class SetProperty<T> {
     this.#checkpointed = this.current;
   }
 
-  /** Replaces the attached set with a new set of the values, values must be validated. Must be called while journaling. */
-  replace(values: Iterable<T>): void {
-    const base = this.#base;
-
-    if (!base) {
-      throw new Error('Set can only be replaced while its changes are being journaled');
-    }
-
-    if (!this.#baseValues) {
-      // Rebuild values of the base set when journaling started, then resume journaling, so the detached set remain writable.
-      const { added, removed } = this.#stopJournalingBase?.() ?? NO_SET_CHANGES;
-      const baseValues = new Set(base);
-
-      for (const value of added) {
-        baseValues.delete(value);
-      }
-
-      for (const value of removed) {
-        baseValues.add(value);
-      }
-
-      this.#baseValues = baseValues;
-      this.#stopJournalingBase = journalSet(base);
-    }
-
-    const next = createSet<T>(values, this.#assertValue);
-
-    (this.#stopJournalingReplacements ??= []).push(journalSet(next));
+  /** Replaces the attached set with a new set of the values, values must be validated. Net changes are notified. */
+  replace(values: ReadonlySet<T>): void {
+    const previous = this.current;
+    const next = createSet<T>(values, this);
+    const { onAdd, onDelete } = this.#init;
 
     this.current = next;
+
+    if (onDelete) {
+      for (const value of previous) {
+        next.has(value) || onDelete(value);
+      }
+    }
+
+    if (onAdd) {
+      for (const value of next) {
+        previous.has(value) || onAdd(value);
+      }
+    }
   }
 
   restore(): void {
@@ -129,62 +135,6 @@ class SetProperty<T> {
     restoreSet(checkpointed);
 
     this.current = checkpointed;
-  }
-
-  /**
-   * Starts journaling changes, sets can only be modified or replaced by userland while journaling.
-   *
-   * Returns a function to stop journaling, which returns net changes between the set when journaling started and the current set.
-   */
-  journal(): () => JournaledSetChanges<T> {
-    if (this.#base) {
-      throw new Error('Changes are already being journaled');
-    }
-
-    this.#base = this.current;
-    this.#baseValues = undefined;
-    this.#stopJournalingBase = journalSet(this.current);
-
-    let stopped = false;
-
-    return () => {
-      if (stopped) {
-        throw new Error('Journaling has already been stopped');
-      }
-
-      stopped = true;
-
-      const baseChanges = this.#stopJournalingBase?.() ?? NO_SET_CHANGES;
-      const baseValues = this.#baseValues;
-      const stopJournalingReplacements = this.#stopJournalingReplacements;
-
-      this.#base = this.#baseValues = this.#stopJournalingBase = undefined;
-
-      if (stopJournalingReplacements?.length) {
-        for (const stopJournaling of stopJournalingReplacements) {
-          stopJournaling();
-        }
-
-        stopJournalingReplacements.length = 0;
-      }
-
-      if (!baseValues) {
-        return baseChanges;
-      }
-
-      let added: Set<T> | undefined;
-      let removed: Set<T> | undefined;
-
-      for (const value of this.current) {
-        baseValues.has(value) || (added ??= new Set()).add(value);
-      }
-
-      for (const value of baseValues) {
-        this.current.has(value) || (removed ??= new Set()).add(value);
-      }
-
-      return added || removed ? { added: added ?? EMPTY_SET, removed: removed ?? EMPTY_SET } : NO_SET_CHANGES;
-    };
   }
 }
 
@@ -200,29 +150,33 @@ function unwrap(node: NodeImpl): NodeImpl {
 }
 
 let _addPart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
-let _assign: (node: NodeImpl, init: object, beforeWrite: (() => void) | undefined) => void;
+let _commit: (node: NodeImpl, mode: NodeCommitMode) => void;
 let _deletePart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
-let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
+let _housekeep: (node: NodeImpl) => void;
+let _isDeleted: (node: NodeImpl) => boolean;
+let _markDeleted: (node: NodeImpl) => void;
 
 /**
  * Implementation of `Node`, a node of the graph. It is internal, userland only knows about the `Node` type.
  *
- * - Outside of `update()`, the node works like a frozen and sealed object, setters and containers throw on modifications
- * - Inside of `update()`, properties can be modified in-place via containers, or bulk-edited via setters
- * - All inputs are validated, values are copied into containers owned by the node
- * - Changes are saved or discarded via the commit function returned by `update()`
+ * - The owner (i.e. the graph) decides when the node is writable, e.g. any time inside `edit()`, otherwise, it works
+ *   like a frozen and sealed object, setters and containers throw on modifications
+ * - All inputs are validated immediately (fail-fast), values are copied into containers owned by the node
+ * - Changes to "hasPart", "identifier", and "isPartOf" are notified to the owner immediately
+ * - Changes are saved or discarded via `commit()`
+ * - Once deleted, any property access throws, until the deletion is discarded via `commit(node, "restore")`
  *
  * Standard properties:
  *
  * - `@id`, required, set at constructor, constant and not modifiable
- * - `@type`, required, works like `Set<string>`, no default value, must contain at least 1 value
+ * - `@type`, required, works like `Set<string>`, empty when created, must contain at least 1 value (checked by owner)
  * - `hasPart`/`isPartOf`, optional, works like `Set<NodeIdentifier>`, must not contain `@id` or `identifier` of this node
  * - `identifier`, optional, works like `Set<NodeIdentifier>`, must not contain `@id`
  * - `temporal`, optional, ISO timestamp string, e.g. `"2000-01-02T03:04:05.678Z"`
  *
  * Other properties are custom properties (node is expando), their values must be array of `boolean`, `number`, or `string`.
  *
- * Optional properties are absent (`undefined`) when they are empty, userland should create them lazily:
+ * Optional properties are absent (`undefined`) when they are empty after `housekeep()`, userland should create them lazily:
  *
  * ```ts
  * node.hasPart ??= new Set();
@@ -230,16 +184,24 @@ let _update: (node: NodeImpl, updater: () => void) => NodeUpdateResult;
  * ```
  */
 class NodeImpl implements Node {
-  constructor(id: NodeIdentifier) {
+  constructor(id: NodeIdentifier, owner: NodeOwner) {
     if (!is(nodeIdentifierSchema, id)) {
       throw new TypeError('"@id" must be a node identifier');
     }
 
     this.#atId = id;
+    this.#owner = owner;
+
+    const beforeWrite = () => this.#beforeWrite();
+
+    this.#atType = new SetProperty<string>({ assertValue: assertTypeElement, beforeWrite });
+    this.#hasPart = this.#createLinkProperty('hasPart', beforeWrite);
+    this.#identifier = this.#createLinkProperty('identifier', beforeWrite);
+    this.#isPartOf = this.#createLinkProperty('isPartOf', beforeWrite);
 
     // Private fields are installed on the instance, not the proxy, as V8 installs private fields on a proxy very slowly.
     // Traps forward to the instance, so getters/setters are called with the instance as `this`.
-    return new Proxy(this, proxyHandler);
+    return (this.#proxy = new Proxy(this, proxyHandler));
   }
 
   /**
@@ -251,28 +213,30 @@ class NodeImpl implements Node {
   [key: string]: unknown;
 
   #atId: NodeIdentifier;
-  #atType = new SetProperty<string>(assertTypeElement);
+  #atType: SetProperty<string>;
   /** Lazily created, as most nodes may not have custom properties. */
   #customProperties: UndoableMap<string, CustomPropertyArray> | undefined;
-  #hasPart = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
-  #identifier = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
-  #isPartOf = new SetProperty<NodeIdentifier>(assertNodeIdentifierElement);
-  /** Bits of optional sets which are present, a set could be present and empty during `update()`. */
+  #hasPart: SetProperty<NodeIdentifier>;
+  #identifier: SetProperty<NodeIdentifier>;
+  #isPartOf: SetProperty<NodeIdentifier>;
+  #owner: NodeOwner;
+  /** Bits of optional sets which are present, a set could be present and empty until `housekeep()`. */
   #presence = 0;
+  #proxy: NodeImpl;
   #temporal: string | undefined;
 
   #checkpointTemporal: string | undefined;
-  #commit: NodeCommit | undefined;
+  #deleted = false;
+  /** A new node is not checkpointed yet, discarding its changes means it was never created. */
+  #checkpointDeleted = true;
   /**
    * Arrays modified since the last checkpoint or restore, including those which are no longer attached.
    *
    * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
    */
   #dirtyArrays: Set<UndoableArray<CustomPropertyValue>> | undefined;
-
-  #isUpdating = false;
   /**
-   * Keys of custom properties modified since the last checkpoint or restore, empty ones are removed after `update()`.
+   * Keys of custom properties modified since the last checkpoint or restore, empty ones are removed by `housekeep()`.
    *
    * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
    */
@@ -282,32 +246,27 @@ class NodeImpl implements Node {
     _addPart = (node, key, identifier) => {
       node = unwrap(node);
 
-      if (!addToSet((key === 'hasPart' ? node.#hasPart : node.#isPartOf).current, identifier)) {
+      if (!addToSet(node.#getLinkProperty(key).current, identifier)) {
         return false;
       }
 
-      node.#presence |= key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF;
+      node.#presence |= PRESENCE_BITS[key];
 
       return true;
     };
 
-    _assign = (node, init, beforeWrite) => unwrap(node).#assign(init, beforeWrite);
+    _commit = (node, mode) => (mode === 'checkpoint' ? unwrap(node).#checkpoint() : unwrap(node).#restore());
 
-    _deletePart = (node, key, identifier) => {
-      node = unwrap(node);
+    // Presence is not changed, userland could be holding the set, it becomes absent on `housekeep()` if empty.
+    _deletePart = (node, key, identifier) => deleteFromSet(unwrap(node).#getLinkProperty(key).current, identifier);
 
-      const partSet = (key === 'hasPart' ? node.#hasPart : node.#isPartOf).current;
+    _housekeep = node => unwrap(node).#housekeep();
 
-      if (!deleteFromSet(partSet, identifier)) {
-        return false;
-      }
+    _isDeleted = node => unwrap(node).#deleted;
 
-      partSet.size || (node.#presence &= ~(key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF));
-
-      return true;
+    _markDeleted = node => {
+      unwrap(node).#deleted = true;
     };
-
-    _update = (node, updater) => unwrap(node).#update(updater);
 
     proxyHandler = {
       defineProperty() {
@@ -318,6 +277,7 @@ class NodeImpl implements Node {
           throw new TypeError('Cannot delete symbol property of a node');
         }
 
+        target.#assertNotDeleted();
         target.#delete(key);
 
         return true;
@@ -325,11 +285,15 @@ class NodeImpl implements Node {
       get(target, key) {
         if (key === TARGET) {
           return target;
-        } else if (typeof key === 'string' && !STANDARD_KEYS.has(key)) {
-          const customProperty = target.#customProperties?.get(key);
+        } else if (typeof key === 'string') {
+          target.#assertNotDeleted();
 
-          if (customProperty) {
-            return customProperty.exposed;
+          if (!STANDARD_KEYS.has(key)) {
+            const customProperty = target.#customProperties?.get(key);
+
+            if (customProperty) {
+              return customProperty.exposed;
+            }
           }
         }
 
@@ -337,18 +301,30 @@ class NodeImpl implements Node {
         return Reflect.get(target, key);
       },
       getOwnPropertyDescriptor(target, key) {
-        return typeof key === 'string' && target.#hasOwn(key)
+        if (typeof key !== 'string') {
+          return undefined;
+        }
+
+        target.#assertNotDeleted();
+
+        return target.#hasOwn(key)
           ? { configurable: true, enumerable: true, value: target.#get(key), writable: key !== '@id' }
           : undefined;
       },
       has(target, key) {
-        if (typeof key === 'string' && (STANDARD_KEYS.has(key) || target.#hasOwn(key))) {
-          return target.#hasOwn(key);
+        if (typeof key === 'string') {
+          target.#assertNotDeleted();
+
+          if (STANDARD_KEYS.has(key) || target.#hasOwn(key)) {
+            return target.#hasOwn(key);
+          }
         }
 
         return Reflect.has(target, key);
       },
       ownKeys(target) {
+        target.#assertNotDeleted();
+
         return target.#ownKeys();
       },
       preventExtensions() {
@@ -359,6 +335,7 @@ class NodeImpl implements Node {
           throw new TypeError('Cannot set symbol property on a node');
         }
 
+        target.#assertNotDeleted();
         target.#set(key, value);
 
         return true;
@@ -384,7 +361,7 @@ class NodeImpl implements Node {
   }
 
   set '@type'(value: unknown) {
-    this.#assertUpdating();
+    this.#beforeWrite();
 
     if (value === this.#atType.current) {
       return;
@@ -396,31 +373,27 @@ class NodeImpl implements Node {
   }
 
   get hasPart(): Set<NodeIdentifier> | undefined {
-    return this.#presence & PRESENCE_HAS_PART ? this.#hasPart.current : undefined;
+    return this.#getLinkSet('hasPart');
   }
 
   set hasPart(value: unknown) {
-    this.#setPartSet('hasPart', value);
+    this.#setLinkSet('hasPart', value);
   }
 
   get identifier(): Set<NodeIdentifier> | undefined {
-    return this.#presence & PRESENCE_IDENTIFIER ? this.#identifier.current : undefined;
+    return this.#getLinkSet('identifier');
   }
 
   set identifier(value: unknown) {
-    this.#assertUpdating();
-
-    typeof value === 'undefined' || value === this.#identifier.current || assertIdentifierValue(this.#atId, value);
-
-    this.#replaceSet(this.#identifier, PRESENCE_IDENTIFIER, value);
+    this.#setLinkSet('identifier', value);
   }
 
   get isPartOf(): Set<NodeIdentifier> | undefined {
-    return this.#presence & PRESENCE_IS_PART_OF ? this.#isPartOf.current : undefined;
+    return this.#getLinkSet('isPartOf');
   }
 
   set isPartOf(value: unknown) {
-    this.#setPartSet('isPartOf', value);
+    this.#setLinkSet('isPartOf', value);
   }
 
   get temporal(): string | undefined {
@@ -428,7 +401,7 @@ class NodeImpl implements Node {
   }
 
   set temporal(value: unknown) {
-    this.#assertUpdating();
+    this.#beforeWrite();
 
     assertTemporalValue(value);
 
@@ -436,111 +409,69 @@ class NodeImpl implements Node {
     this.#temporal = value;
   }
 
-  #assertUpdating(): void {
-    if (!this.#isUpdating) {
-      throw new Error('Node can only be modified inside the updater');
+  #assertNotDeleted(): void {
+    if (this.#deleted) {
+      throw new Error(`Node "${this.#atId}" has been deleted`);
     }
   }
 
-  /**
-   * Makes the node the same as the passing object in one shot, properties not in the object are removed.
-   *
-   * Every value is validated before `beforeWrite()` is called and anything is written, if anything throws, the node is unchanged.
-   */
-  #assign(init: object, beforeWrite: (() => void) | undefined): void {
-    this.#assertUpdating();
+  #beforeWrite(): void {
+    this.#assertNotDeleted();
+    this.#owner.beforeWrite(this.#proxy);
+  }
 
+  #createLinkProperty(key: LinkKey, beforeWrite: () => void): SetProperty<NodeIdentifier> {
     const atId = this.#atId;
-    let atType: unknown;
-    // Values of custom properties to write are copied during validation, so caller-owned arrays are read once.
-    let customEntries: [key: string, value: unknown, values?: CustomPropertyValue[] | undefined][] | undefined;
-    let hasPart: unknown;
-    let identifier: unknown;
-    let isPartOf: unknown;
-    let temporal: unknown;
+    const bit = PRESENCE_BITS[key];
 
-    // Every value is read once, getters could return a different value on next read.
-    for (const [key, value] of Object.entries(init)) {
-      switch (key) {
-        case '@id':
-          break;
+    return new SetProperty<NodeIdentifier>({
+      assertValue: value => {
+        assertNodeIdentifierElement(value);
+        assertNotAtId(atId, key, value);
+      },
+      beforeWrite,
+      onAdd: value => {
+        // Userland could be holding an empty set which became absent, adding to it makes it present again.
+        this.#presence |= bit;
+        this.#owner.onAdd(this.#proxy, key, value);
+      },
+      onDelete: value => this.#owner.onDelete(this.#proxy, key, value)
+    });
+  }
 
-        case '@type':
-          atType = value;
-          break;
+  #getLinkProperty(key: LinkKey): SetProperty<NodeIdentifier> {
+    return key === 'hasPart' ? this.#hasPart : key === 'isPartOf' ? this.#isPartOf : this.#identifier;
+  }
 
-        case 'hasPart':
-          hasPart = value;
-          break;
+  #getLinkSet(key: LinkKey): Set<NodeIdentifier> | undefined {
+    return this.#presence & PRESENCE_BITS[key] ? this.#getLinkProperty(key).current : undefined;
+  }
 
-        case 'identifier':
-          identifier = value;
-          break;
+  /** Attaches a new set of the values to an optional set property, or removes it if `undefined`. */
+  #setLinkSet(key: LinkKey, value: unknown): void {
+    this.#beforeWrite();
 
-        case 'isPartOf':
-          isPartOf = value;
-          break;
+    const property = this.#getLinkProperty(key);
+    const bit = PRESENCE_BITS[key];
 
-        case 'temporal':
-          temporal = value;
-          break;
-
-        default:
-          (customEntries ??= []).push([key, value]);
-      }
-    }
-
-    // Containers already attached to the node are skipped, they could be modified in-place and are checked by assertions.
-    atType === this.#atType.current || assertAtTypeValue(atType);
-    typeof hasPart === 'undefined' || hasPart === this.#hasPart.current || assertPartValue(atId, 'hasPart', hasPart);
-    typeof identifier === 'undefined' ||
-      identifier === this.#identifier.current ||
-      assertIdentifierValue(atId, identifier);
-    typeof isPartOf === 'undefined' ||
-      isPartOf === this.#isPartOf.current ||
-      assertPartValue(atId, 'isPartOf', isPartOf);
-    assertTemporalValue(temporal);
-
-    if (customEntries) {
-      for (const entry of customEntries) {
-        const [key, value] = entry;
-
-        if (typeof value !== 'undefined') {
-          assertCustomPropertyKey(key);
-          value === this.#customProperties?.get(key)?.exposed || (entry[2] = toCustomPropertyValues(key, value));
-        }
-      }
-    }
-
-    beforeWrite?.();
-
-    // Everything is validated, nothing below throws.
-    atType === this.#atType.current || this.#atType.replace(atType as ReadonlySet<string>);
-    this.#replaceSet(this.#hasPart, PRESENCE_HAS_PART, hasPart);
-    this.#replaceSet(this.#identifier, PRESENCE_IDENTIFIER, identifier);
-    this.#replaceSet(this.#isPartOf, PRESENCE_IS_PART_OF, isPartOf);
-    this.#temporal = temporal as string | undefined;
-
-    const customProperties = this.#customProperties;
-
-    if (customProperties?.size) {
-      const keys = new Set<string>();
-
-      if (customEntries) {
-        for (const [key, value] of customEntries) {
-          typeof value === 'undefined' || keys.add(key);
-        }
+    if (typeof value === 'undefined') {
+      // Replaced instead of cleared, userland may still hold the set.
+      this.#presence & bit && property.replace(EMPTY_SET);
+      this.#presence &= ~bit;
+    } else if (value !== property.current) {
+      if (key === 'identifier') {
+        assertIdentifierValue(this.#atId, value);
+      } else {
+        assertPartValue(this.#atId, key, value);
       }
 
-      for (const key of Array.from(customProperties.keys())) {
-        keys.has(key) || this.#setCustomPropertyWithoutValidation(key, undefined);
-      }
-    }
+      // Present before replacing, so the owner sees the set when notified.
+      this.#presence |= bit;
 
-    if (customEntries) {
-      for (const [key, , values] of customEntries) {
-        values && this.#setCustomPropertyWithoutValidation(key, values);
-      }
+      // The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
+      property.replace(value);
+    } else {
+      this.#presence |= bit;
     }
   }
 
@@ -561,13 +492,9 @@ class NodeImpl implements Node {
         return true;
 
       case 'hasPart':
-        return !!(this.#presence & PRESENCE_HAS_PART);
-
       case 'identifier':
-        return !!(this.#presence & PRESENCE_IDENTIFIER);
-
       case 'isPartOf':
-        return !!(this.#presence & PRESENCE_IS_PART_OF);
+        return !!(this.#presence & PRESENCE_BITS[key]);
 
       case 'temporal':
         return !!this.#temporal;
@@ -595,37 +522,14 @@ class NodeImpl implements Node {
     return keys;
   }
 
-  /** Attaches a new set of the values to an optional set property, or removes it if `undefined`, values must be validated. */
-  #replaceSet(property: SetProperty<NodeIdentifier>, bit: number, value: unknown): void {
-    if (typeof value === 'undefined') {
-      // Replaced instead of cleared, userland may still hold the set.
-      this.#presence & bit && property.replace(EMPTY_SET);
-      this.#presence &= ~bit;
-    } else {
-      // The set is replaced instead of modified in-place, userland may still hold the set, e.g. switching values between 2 properties.
-      value === property.current || property.replace(value as ReadonlySet<NodeIdentifier>);
-      this.#presence |= bit;
-    }
-  }
-
   /** Sets a standard property via its setter, or a custom property. */
   #set(key: string, value: unknown): void {
     STANDARD_KEYS.has(key) ? (this[key] = value) : this.#setCustomProperty(key, value);
   }
 
-  #setPartSet(key: PartKey, value: unknown): void {
-    this.#assertUpdating();
-
-    const partSet = key === 'hasPart' ? this.#hasPart : this.#isPartOf;
-
-    typeof value === 'undefined' || value === partSet.current || assertPartValue(this.#atId, key, value);
-
-    this.#replaceSet(partSet, key === 'hasPart' ? PRESENCE_HAS_PART : PRESENCE_IS_PART_OF, value);
-  }
-
   #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomPropertyArray {
     const customPropertyArray = createCustomPropertyArray(key, values, () => {
-      this.#assertUpdating();
+      this.#beforeWrite();
 
       (this.#dirtyArrays ??= new Set()).add(customPropertyArray.array);
       (this.#modifiedCustomKeys ??= new Set()).add(key);
@@ -635,92 +539,38 @@ class NodeImpl implements Node {
   }
 
   #setCustomProperty(key: string, value: unknown): void {
-    this.#assertUpdating();
+    this.#beforeWrite();
 
-    if (typeof value === 'undefined') {
-      this.#setCustomPropertyWithoutValidation(key, undefined);
-    } else {
-      assertCustomPropertyKey(key);
-
-      if (value === this.#customProperties?.get(key)?.exposed) {
-        return;
-      }
-
-      // Elements are read once, the copy is written.
-      this.#setCustomPropertyWithoutValidation(key, toCustomPropertyValues(key, value));
-    }
-  }
-
-  /**
-   * Attaches a new array of the values to a custom property, or removes it if `undefined`.
-   *
-   * Values must be validated and copied by `toCustomPropertyValues()`, caller-owned arrays should not be passed.
-   */
-  #setCustomPropertyWithoutValidation(key: string, value: readonly CustomPropertyValue[] | undefined): void {
     if (typeof value === 'undefined') {
       // Unsupported properties never exist, nothing to remove, e.g. `{ "@context": undefined }`.
       this.#customProperties?.delete(key) && (this.#modifiedCustomKeys ??= new Set()).add(key);
-    } else {
-      (this.#modifiedCustomKeys ??= new Set()).add(key);
 
-      // Always replace with a new array instead of overwriting the existing one in place.
-      // Userland may still hold the existing array, e.g. switching values between 2 properties.
-      (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, value));
-    }
-  }
-
-  #update(updater: () => void): NodeUpdateResult {
-    if (this.#isUpdating) {
-      throw new Error('Cannot call update() in another update()');
+      return;
     }
 
-    // Sets are writable by userland only while they are being journaled.
-    const stopJournalingAtType = this.#atType.journal();
-    const stopJournalingHasPart = this.#hasPart.journal();
-    const stopJournalingIdentifier = this.#identifier.journal();
-    const stopJournalingIsPartOf = this.#isPartOf.journal();
+    assertCustomPropertyKey(key);
 
-    let changes: NodeUpdateResult['changes'];
-
-    this.#isUpdating = true;
-
-    // Changes are kept even if the updater throws, the caller decides whether to restore them via the commit function.
-    // Assertions are not run here, they are run by the graph after the update.
-    try {
-      updater();
-    } finally {
-      // Absent sets must be empty, e.g. a set emptied by userland then removed.
-      this.#presence & PRESENCE_HAS_PART || this.#hasPart.current.clear();
-      this.#presence & PRESENCE_IDENTIFIER || this.#identifier.current.clear();
-      this.#presence & PRESENCE_IS_PART_OF || this.#isPartOf.current.clear();
-
-      this.#isUpdating = false;
-
-      stopJournalingAtType();
-
-      changes = {
-        hasPart: stopJournalingHasPart(),
-        identifier: stopJournalingIdentifier(),
-        isPartOf: stopJournalingIsPartOf()
-      };
-
-      this.#housekeepCustomProperties();
-      this.#updatePresence();
+    if (value === this.#customProperties?.get(key)?.exposed) {
+      return;
     }
 
-    return {
-      changes,
-      commit: (this.#commit ??= mode => (mode === 'checkpoint' ? this.#checkpoint() : this.#restore()))
-    };
+    // Elements are read once and validated, the copy is written.
+    const values = toCustomPropertyValues(key, value);
+
+    (this.#modifiedCustomKeys ??= new Set()).add(key);
+
+    // Always replace with a new array instead of overwriting the existing one in place.
+    // Userland may still hold the existing array, e.g. switching values between 2 properties.
+    (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, values));
   }
 
   /**
-   * Removes holes and `undefined` from modified custom properties after `update()`, then removes empty ones, so they
-   * become absent.
+   * Removes holes and `undefined` from modified custom properties, then removes empty ones, so they become absent.
+   * Empty sets become absent.
    *
-   * Only arrays attached to the node are compacted, detached arrays are left as-is.
+   * Only arrays attached to the node are compacted, detached arrays are left as-is. Arrays known to be dense are skipped.
    */
-  #housekeepCustomProperties(): void {
+  #housekeep(): void {
     const customProperties = this.#customProperties;
     const modifiedCustomKeys = this.#modifiedCustomKeys;
 
@@ -734,6 +584,8 @@ class NodeImpl implements Node {
         }
       }
     }
+
+    this.#updatePresence();
   }
 
   /** Empty sets are absent. */
@@ -763,6 +615,7 @@ class NodeImpl implements Node {
     }
 
     this.#modifiedCustomKeys?.clear();
+    this.#checkpointDeleted = this.#deleted;
     this.#checkpointTemporal = this.#temporal;
   }
 
@@ -786,51 +639,66 @@ class NodeImpl implements Node {
 
     this.#modifiedCustomKeys?.clear();
     this.#updatePresence();
+    this.#deleted = this.#checkpointDeleted;
     this.#temporal = this.#checkpointTemporal;
   }
 }
 
-/** Adds an identifier to "hasPart" or "isPartOf" of the node, bypassing `update()`, returns `true` if it was added. */
+/**
+ * Adds an identifier to "hasPart" or "isPartOf" of the node, bypassing permission check and the owner, e.g. auto-inverse.
+ *
+ * Returns `true` if it was added.
+ */
 function addPart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
   return _addPart(node, key, identifier);
 }
 
-/**
- * Makes the node the same as the passing object in one shot, properties not in the object are removed.
- *
- * Every value is validated first, then `beforeWrite()` is called, e.g. to check the passing object against the graph,
- * then values are written. If anything throws, nothing is written and the node is unchanged.
- *
- * Must be called inside `update()`. "@id" is skipped as it cannot be changed.
- */
-function assign(node: NodeImpl, init: object, beforeWrite?: () => void): void {
-  _assign(node, init, beforeWrite);
+/** Saves (`"checkpoint"`) or discards (`"restore"`) all changes made to the node, including deletion. */
+function commit(node: NodeImpl, mode: NodeCommitMode): void {
+  _commit(node, mode);
 }
 
-/** Deletes an identifier from "hasPart" or "isPartOf" of the node, bypassing `update()`, returns `true` if it was deleted. */
+/**
+ * Deletes an identifier from "hasPart" or "isPartOf" of the node, bypassing permission check and the owner, e.g.
+ * auto-inverse.
+ *
+ * Returns `true` if it was deleted.
+ */
 function deletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
   return _deletePart(node, key, identifier);
 }
 
 /**
- * Unlocks the node and calls the updater, throws if nested.
+ * Tidies up the node after modifications, e.g. at the end of `edit()`, before running assertions.
  *
- * Changes are kept even if the updater throws, and the node is not validated after the update, assertions are run by
- * the caller. Changes are journaled, the caller could restore the node to the last checkpoint via the commit function,
- * which is stable per node and could be obtained earlier.
+ * - Custom property arrays are compacted (holes and `undefined` removed), empty ones are removed
+ * - Empty sets become absent
  */
-function update(node: NodeImpl, updater: () => void): NodeUpdateResult {
-  return _update(node, updater);
+function housekeep(node: NodeImpl): void {
+  _housekeep(node);
+}
+
+/** Returns `true` if the node is marked as deleted, its properties cannot be accessed. */
+function isDeleted(node: NodeImpl): boolean {
+  return _isDeleted(node);
+}
+
+/** Marks the node as deleted, any property access will throw, until it is restored via `commit(node, "restore")`. */
+function markDeleted(node: NodeImpl): void {
+  _markDeleted(node);
 }
 
 export {
   addPart,
-  assign,
+  commit,
   deletePart,
+  housekeep,
+  isDeleted,
+  markDeleted,
   NodeImpl,
-  update,
   type CustomPropertyValue,
-  type NodeCommit,
-  type NodeUpdateResult,
+  type LinkKey,
+  type NodeCommitMode,
+  type NodeOwner,
   type PartKey
 };

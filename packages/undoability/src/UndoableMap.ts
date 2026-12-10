@@ -1,17 +1,9 @@
 // Namespace import so operations read as `undoableMap[Symbol.checkpoint]()`.
 // eslint-disable-next-line import/no-namespace
 import * as Symbol from './symbol.ts';
-import { type UndoableUnorderedMap } from './createUndoableUnorderedMap.ts';
-
-/**
- * Undoable version of the `Map`, read-writeable, use `[Symbol.checkpoint]()` or `[Symbol.restore]()` to save or discard changes.
- *
- * Extends `UndoableUnorderedMap` by also keeping the iteration order on restore.
- */
-type UndoableMap<K, V> = UndoableUnorderedMap<K, V>;
 
 type UndoableMapState<K, V> = {
-  /** The dirty map, the entries are stored in its internal slot. */
+  /** The dirty map (the undoable map itself), the entries are stored in its internal slot. */
   readonly map: Map<K, V>;
   /**
    * Checkpointed keys which were deleted and then re-set since the last checkpoint or restore, they enumerate last.
@@ -161,7 +153,9 @@ function checkpointUndoableMap<K, V>({ map, moved, overlay, target }: UndoableMa
 }
 
 /**
- * Creates an undoable `Map`, entries of `initial` will become the checkpointed entries.
+ * Undoable version of the `Map` which does not keep iteration order on restore, read-writeable, use
+ * `[Symbol.checkpoint]()` or `[Symbol.restore]()` to save or discard changes. Entries of `initial` will become the
+ * checkpointed entries.
  *
  * - The undoable map is a genuine `Map` instance, all `Map` members (e.g. `get()`, `size`, iterators) work on the
  *   dirty entries.
@@ -170,117 +164,108 @@ function checkpointUndoableMap<K, V>({ map, moved, overlay, target }: UndoableMa
  * - `getOrInsert()` and `getOrInsertComputed()` are only available if the platform supports them.
  * - Iteration order of `entries()`, `keys()`, `values()`, and `forEach()` is the same as a native `Map`: updating the
  *   value of an existing key keeps its position, deleting and re-setting a key moves it to the end. Checkpoint keeps
- *   the dirty order, restore brings back the checkpointed order. Use `createUndoableUnorderedMap()` if the order after
- *   restore is not important, which restores in O(changes) instead of O(n) when a checkpointed key was deleted.
+ *   the dirty order.
+ * - Restore is always O(changes), iteration order is not kept: checkpointed keys which were deleted are restored to
+ *   the end. Use `UndoableMap` to bring back the checkpointed order.
  * - Userland can only call `Map` members and the operations, getters/setters or other properties on the map are not
- *   supported. No properties can be added and the prototype cannot be changed.
- * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]`, they are not own properties of the map.
- * - State is kept in closures of each map, not in a module-level store, so multiple copies of this package can work on
- *   maps created by each other.
+ *   supported. No properties can be added, the prototype cannot be changed, and the prototypes are frozen.
+ * - Operations are exposed as `[Symbol.checkpoint]` and `[Symbol.restore]` on the prototype.
+ * - State is kept in private fields of each map, not in a module-level store, so multiple copies of this package can
+ *   work on maps created by each other. However, `instanceof` only works with the class from the same copy.
  * - Calling `Map.prototype.set/delete/clear` directly on the undoable map bypasses change tracking and is not supported.
  */
-function createUndoableMap<K, V>(initial?: Iterable<readonly [K, V]> | null | undefined): UndoableMap<K, V> {
-  return createUndoableMapWithOrder(initial, true);
-}
+class UndoableUnorderedMap<K, V> extends Map<K, V> {
+  constructor(initial?: Iterable<readonly [K, V]> | null | undefined) {
+    // Entries are not passed to `Map`, otherwise, it will call the overridden `set()` before the state is ready.
+    super();
 
-/** Creates an undoable `Map`, `ordered` controls whether iteration order is kept on restore. */
-function createUndoableMapWithOrder<K, V>(
-  initial: Iterable<readonly [K, V]> | null | undefined,
-  ordered: boolean
-): UndoableUnorderedMap<K, V> {
-  const target = new Map<K, V>(initial);
-  const map = new Map<K, V>(target);
-  const state: UndoableMapState<K, V> = { map, moved: new Set<K>(), ordered, overlay: new Map(), target };
+    const target = new Map<K, V>(initial);
 
-  function assertReceiver(receiver: unknown): void {
-    if (receiver !== map) {
-      throw new TypeError('Method called on incompatible receiver.');
+    for (const [key, value] of target) {
+      mapSet.call(this, key, value);
     }
+
+    this.#state = { map: this, moved: new Set(), ordered: this instanceof UndoableMap, overlay: new Map(), target };
+
+    // No properties can be added, and the prototype cannot be changed.
+    Object.preventExtensions(this);
   }
 
-  const methods = {
-    clear(this: unknown): void {
-      assertReceiver(this);
-      clearEntries(state);
-    },
-    delete(this: unknown, key: K): boolean {
-      assertReceiver(this);
+  #state: UndoableMapState<K, V>;
 
-      return deleteEntry(state, key);
-    },
-    getOrInsert(this: unknown, key: K, defaultValue: V): V {
-      assertReceiver(this);
-
-      if (mapHas.call(map, key)) {
-        return mapGet.call(map, key) as V;
-      }
-
-      setEntry(state, key, defaultValue);
-
-      return defaultValue;
-    },
-    getOrInsertComputed(this: unknown, key: K, callback: (key: K) => V): V {
-      assertReceiver(this);
-
-      if (typeof callback !== 'function') {
-        throw new TypeError('Callback is not a function.');
-      }
-
-      if (mapHas.call(map, key)) {
-        return mapGet.call(map, key) as V;
-      }
-
-      // Same as `Map.prototype.getOrInsertComputed`, `-0` is normalized before calling the callback.
-      const normalizedKey = (Object.is(key, -0) ? 0 : key) as K;
-      const value = callback(normalizedKey);
-
-      // The callback may have modified the map, the computed value always overwrites.
-      setEntry(state, normalizedKey, value);
-
-      return value;
-    },
-    set(this: unknown, key: K, value: V): Map<K, V> {
-      assertReceiver(this);
-      setEntry(state, key, value);
-
-      return map;
-    },
-    [Symbol.checkpoint](this: unknown): boolean {
-      assertReceiver(this);
-
-      return checkpointUndoableMap(state);
-    },
-    [Symbol.restore](this: unknown): boolean {
-      assertReceiver(this);
-
-      return restoreUndoableMap(state);
-    }
-  };
-
-  const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(methods);
-
-  for (const key of Reflect.ownKeys(descriptors)) {
-    if (
-      (key === 'getOrInsert' || key === 'getOrInsertComputed') &&
-      !Object.prototype.hasOwnProperty.call(Map.prototype, key)
-    ) {
-      // Only override members supported by the platform, so the undoable map has the same shape as a native map.
-      delete descriptors[key];
-    } else {
-      // Same as `Map.prototype`, methods are not enumerable.
-      (descriptors[key] as PropertyDescriptor).enumerable = false;
-    }
+  override clear(): void {
+    clearEntries(this.#state);
   }
 
-  // Overrides are placed on a per-map frozen prototype, so the map itself has no own properties.
-  const prototype = Object.freeze(Object.create(Map.prototype, descriptors));
+  override delete(key: K): boolean {
+    return deleteEntry(this.#state, key);
+  }
 
-  Object.setPrototypeOf(map, prototype);
+  override getOrInsert(key: K, defaultValue: V): V {
+    const state = this.#state;
 
-  // No properties can be added, and the prototype cannot be changed.
-  Object.preventExtensions(map);
+    if (mapHas.call(this, key)) {
+      return mapGet.call(this, key) as V;
+    }
 
-  return map as UndoableUnorderedMap<K, V>;
+    setEntry(state, key, defaultValue);
+
+    return defaultValue;
+  }
+
+  override getOrInsertComputed(key: K, callback: (key: K) => V): V {
+    const state = this.#state;
+
+    if (typeof callback !== 'function') {
+      throw new TypeError('Callback is not a function.');
+    }
+
+    if (mapHas.call(this, key)) {
+      return mapGet.call(this, key) as V;
+    }
+
+    // Same as `Map.prototype.getOrInsertComputed`, `-0` is normalized before calling the callback.
+    const normalizedKey = (Object.is(key, -0) ? 0 : key) as K;
+    const value = callback(normalizedKey);
+
+    // The callback may have modified the map, the computed value always overwrites.
+    setEntry(state, normalizedKey, value);
+
+    return value;
+  }
+
+  override set(key: K, value: V): this {
+    setEntry(this.#state, key, value);
+
+    return this;
+  }
+
+  [Symbol.checkpoint](): boolean {
+    return checkpointUndoableMap(this.#state);
+  }
+
+  [Symbol.restore](): boolean {
+    return restoreUndoableMap(this.#state);
+  }
 }
 
-export { createUndoableMap, createUndoableMapWithOrder, type UndoableMap };
+/**
+ * Undoable version of the `Map`, read-writeable, use `[Symbol.checkpoint]()` or `[Symbol.restore]()` to save or
+ * discard changes. Entries of `initial` will become the checkpointed entries.
+ *
+ * Same as `UndoableUnorderedMap`, except restore also brings back the checkpointed order. To do so, restore rebuilds
+ * the whole map (O(n)) if any checkpointed keys were deleted, otherwise, O(changes).
+ */
+class UndoableMap<K, V> extends UndoableUnorderedMap<K, V> {}
+
+for (const key of ['getOrInsert', 'getOrInsertComputed'] as const) {
+  // Only override members supported by the platform, so the undoable map has the same shape as a native map.
+  Object.prototype.hasOwnProperty.call(Map.prototype, key) ||
+    Reflect.deleteProperty(UndoableUnorderedMap.prototype, key);
+}
+
+// Overrides cannot be replaced.
+Object.freeze(UndoableUnorderedMap.prototype);
+Object.freeze(UndoableMap.prototype);
+
+export { UndoableMap, UndoableUnorderedMap };

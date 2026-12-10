@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createUndoableUnorderedMap } from './createUndoableUnorderedMap.ts';
+import { UndoableMap, UndoableUnorderedMap } from './UndoableMap.ts';
 import * as Symbol from './symbol.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -22,7 +22,7 @@ scenario(
   'UndoableUnorderedMap checkpoint/restore',
   bdd => {
     const changing = bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableUnorderedMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableUnorderedMap(ABC) }))
 
       .when('entries are set, updated, and deleted', ({ map }) => {
         map.set('d', 4);
@@ -31,6 +31,7 @@ scenario(
       })
 
       .then('should be a Map', ({ map }) => expect(map).toBeInstanceOf(Map))
+      .and('should not be an UndoableMap', ({ map }) => expect(map).not.toBeInstanceOf(UndoableMap))
       .and('should dirty read in native Map order', ({ map }) =>
         expect(Array.from(map)).toEqual([
           ['a', 10],
@@ -85,7 +86,7 @@ scenario(
       .then('should return false', (_, result) => expect(result).toBe(false));
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableUnorderedMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableUnorderedMap(ABC) }))
 
       .when('a key is deleted and set back to the checkpointed value', ({ map }) => {
         map.delete('a');
@@ -98,7 +99,7 @@ scenario(
       .and('should have the same entries', ({ map }) => expect(sorted(map)).toEqual(ABC));
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableUnorderedMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableUnorderedMap(ABC) }))
 
       .when('a key is deleted, set to another value, and checkpointed', ({ map }) => {
         map.delete('a');
@@ -113,7 +114,7 @@ scenario(
       .and('should restore to the checkpointed value', ({ map }) => expect(map.get('a')).toBe(10));
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableUnorderedMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableUnorderedMap(ABC) }))
 
       .when('a key is deleted, set again, deleted again, and restored', ({ map }) => {
         map.delete('a');
@@ -127,7 +128,7 @@ scenario(
       .and('should restore the entries', ({ map }) => expect(sorted(map)).toEqual(ABC));
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableUnorderedMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableUnorderedMap(ABC) }))
 
       .when('the map is cleared and restored', ({ map }) => {
         map.clear();

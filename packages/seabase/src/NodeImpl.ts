@@ -1,9 +1,4 @@
-import {
-  createUndoableMap,
-  Symbol as UndoableSymbol,
-  type UndoableArray,
-  type UndoableMap
-} from '@compulim/undoability';
+import { Symbol as UndoableSymbol, type UndoableArray, UndoableMap } from '@compulim/undoability';
 import { is } from 'valibot';
 import assertAtTypeValue from './assertion/immediate/assertAtTypeValue.ts';
 import assertCustomPropertyKey from './assertion/immediate/assertCustomPropertyKey.ts';
@@ -561,7 +556,7 @@ class NodeImpl implements Node {
 
     // Always replace with a new array instead of overwriting the existing one in place.
     // Userland may still hold the existing array, e.g. switching values between 2 properties.
-    (this.#customProperties ??= createUndoableMap()).set(key, this.#createCustomProperty(key, values));
+    (this.#customProperties ??= new UndoableMap()).set(key, this.#createCustomProperty(key, values));
   }
 
   /**

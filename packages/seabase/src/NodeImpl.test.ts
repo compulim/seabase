@@ -1,3 +1,4 @@
+import { Symbol as UndoableSymbol } from '@compulim/undoability';
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
@@ -80,7 +81,7 @@ function createCheckpointedNode(fn: (node: NodeImpl) => void, atId?: NodeIdentif
   const { beforeWrite, onAdd, onDelete } = ownerOf(node);
 
   edit(node, () => fn(node));
-  commit(node, 'checkpoint');
+  commit(node, UndoableSymbol.checkpoint);
 
   beforeWrite.mock.resetCalls();
   onAdd.mock.resetCalls();
@@ -303,7 +304,7 @@ scenario(
         expect(node['name']).toEqual(['John Doe', 'Mary', 'Alice'])
       )
 
-      .when('restored', node => commit(node, 'restore'))
+      .when('restored', node => commit(node, UndoableSymbol.restore))
 
       .then('should restore the custom property', node => expect(node['name']).toEqual(['John Doe']))
 
@@ -328,7 +329,7 @@ scenario(
 
       .then('should remove holes', node => expect(node['name']).toEqual(['Mary']))
 
-      .when('restored', node => commit(node, 'restore'))
+      .when('restored', node => commit(node, UndoableSymbol.restore))
 
       .then('should restore to the last checkpoint', node => expect(node['name']).toEqual(['John Doe']))
 
@@ -431,7 +432,7 @@ scenario(
       })
       .and('should attach the new array', node => expect(node['name']).toEqual(['Mary']))
       .and('should restore the detached array', (node, detached) => {
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
 
         expect(node['name']).toBe(detached);
         expect(node['name']).toEqual(['John', 'Doe']);
@@ -589,7 +590,7 @@ scenario(
           node.temporal = undefined;
         });
 
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should restore "@type"', node => expect(Array.from(node['@type'])).toEqual(['Person']))
@@ -606,8 +607,8 @@ scenario(
           node.isPartOf = new Set<NodeIdentifier>(['_:b']);
         });
 
-        commit(node, 'checkpoint');
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.checkpoint);
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should keep checkpointed values', node => {
@@ -652,7 +653,7 @@ scenario(
         expect(node.temporal).toBeUndefined();
       })
       .and('should restore to the last checkpoint', node => {
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
 
         expect(Array.from(node['@type'])).toEqual(['Person']);
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
@@ -698,7 +699,7 @@ scenario(
           node['name'] = alternateName;
         });
 
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should restore', node => {
@@ -754,7 +755,7 @@ scenario(
           node.isPartOf = hasPart;
         });
 
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should restore', node => {
@@ -934,7 +935,7 @@ scenario(
         })
       )
       .and('should be restorable', (node, original) => {
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
 
         expect(node.identifier).toBe(original);
         expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:1', 'urn:a:2']);
@@ -986,7 +987,7 @@ scenario(
       )
 
       .when('restored', (node, original) => {
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
 
         return original;
       })
@@ -1031,13 +1032,13 @@ scenario(
       )
 
       .when('checkpointed, then replaced and restored', node => {
-        commit(node, 'checkpoint');
+        commit(node, UndoableSymbol.checkpoint);
 
         edit(node, () => {
           node.identifier = new Set<NodeIdentifier>(['urn:a:9']);
         });
 
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should restore to the last checkpoint', node =>
@@ -1132,9 +1133,9 @@ scenario(
 
       .when('addPart() is called and restored', node => {
         addPart(node, 'isPartOf', '_:c');
-        commit(node, 'checkpoint');
+        commit(node, UndoableSymbol.checkpoint);
         addPart(node, 'isPartOf', '_:d');
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should restore to the last checkpoint', node => expect(Array.from(node.isPartOf ?? [])).toEqual(['_:c']));
@@ -1271,7 +1272,7 @@ for (const key of ['hasPart', 'isPartOf'] as const) {
         )
 
         .when(`"${key}" is set to contain other nodes only`, node => {
-          commit(node, 'restore');
+          commit(node, UndoableSymbol.restore);
 
           return captureError(() =>
             edit(node, () => (node[key] = new Set<NodeIdentifier>(['_:other', 'urn:com-example:other'])))
@@ -1360,7 +1361,7 @@ scenario(
         expect(() => name.push('Mary')).toThrow('Node "_:a" has been deleted');
       })
 
-      .when('restored', ({ node }) => commit(node, 'restore'))
+      .when('restored', ({ node }) => commit(node, UndoableSymbol.restore))
 
       .then('should revive', ({ node }) => expect(isDeleted(node)).toBe(false))
       .and('should restore properties', ({ node }) => {
@@ -1371,8 +1372,8 @@ scenario(
 
       .when('marked as deleted and checkpointed', ({ node }) => {
         markDeleted(node);
-        commit(node, 'checkpoint');
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.checkpoint);
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should stay deleted after restore', ({ node }) => expect(isDeleted(node)).toBe(true));
@@ -1393,7 +1394,7 @@ scenario(
           node['name'] = ['John Doe'];
         });
 
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
       })
 
       .then('should be marked as deleted', node => expect(isDeleted(node)).toBe(true))

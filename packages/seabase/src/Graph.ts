@@ -185,7 +185,7 @@ class Graph extends EventTarget {
       this.#endTransaction(state);
     } catch (error) {
       for (const node of state.dirtyNodes) {
-        commit(node, 'restore');
+        commit(node, UndoableSymbol.restore);
       }
 
       this.#identifierAliasMap[UndoableSymbol.restore]();
@@ -198,7 +198,7 @@ class Graph extends EventTarget {
 
     // Transactor returned and assertions passed, checkpoint all affected nodes and data structure.
     for (const node of state.dirtyNodes) {
-      commit(node, 'checkpoint');
+      commit(node, UndoableSymbol.checkpoint);
     }
 
     this.#identifierAliasMap[UndoableSymbol.checkpoint]();

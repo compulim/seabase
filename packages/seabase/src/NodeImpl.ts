@@ -27,8 +27,11 @@ import { EMPTY_SET } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import { toCustomPropertyValues } from './toCustomPropertyValues.ts';
 
-/** Saves (`"checkpoint"`) or discards (`"restore"`) all changes made to the node since the last checkpoint or restore. */
-type NodeCommitMode = 'checkpoint' | 'restore';
+/**
+ * Saves (`UndoableSymbol.checkpoint`) or discards (`UndoableSymbol.restore`) all changes made to the node since the last
+ * checkpoint or restore.
+ */
+type NodeCommitMode = typeof UndoableSymbol.checkpoint | typeof UndoableSymbol.restore;
 
 /** Set-valued properties of identifiers, changes are notified to the owner, e.g. to maintain aliases and auto-inverse parts. */
 type LinkKey = 'hasPart' | 'identifier' | 'isPartOf';
@@ -159,7 +162,7 @@ let _markDeleted: (node: NodeImpl) => void;
  * - All inputs are validated immediately (fail-fast), values are copied into containers owned by the node
  * - Changes to "hasPart", "identifier", and "isPartOf" are notified to the owner immediately
  * - Changes are saved or discarded via `commit()`
- * - Once deleted, any property access throws, until the deletion is discarded via `commit(node, "restore")`
+ * - Once deleted, any property access throws, until the deletion is discarded via `commit(node, UndoableSymbol.restore)`
  *
  * Standard properties:
  *
@@ -250,7 +253,8 @@ class NodeImpl implements Node {
       return true;
     };
 
-    _commit = (node, mode) => (mode === 'checkpoint' ? unwrap(node).#checkpoint() : unwrap(node).#restore());
+    _commit = (node, mode) =>
+      mode === UndoableSymbol.checkpoint ? unwrap(node).#checkpoint() : unwrap(node).#restore();
 
     // Presence is not changed, userland could be holding the set, it becomes absent on `housekeep()` if empty.
     _deletePart = (node, key, identifier) => deleteFromSet(unwrap(node).#getLinkProperty(key).current, identifier);
@@ -648,7 +652,7 @@ function addPart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): bool
   return _addPart(node, key, identifier);
 }
 
-/** Saves (`"checkpoint"`) or discards (`"restore"`) all changes made to the node, including deletion. */
+/** Saves (`UndoableSymbol.checkpoint`) or discards (`UndoableSymbol.restore`) all changes made to the node, including deletion. */
 function commit(node: NodeImpl, mode: NodeCommitMode): void {
   _commit(node, mode);
 }
@@ -678,7 +682,7 @@ function isDeleted(node: NodeImpl): boolean {
   return _isDeleted(node);
 }
 
-/** Marks the node as deleted, any property access will throw, until it is restored via `commit(node, "restore")`. */
+/** Marks the node as deleted, any property access will throw, until it is restored via `commit(node, UndoableSymbol.restore)`. */
 function markDeleted(node: NodeImpl): void {
   _markDeleted(node);
 }

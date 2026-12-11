@@ -313,7 +313,7 @@ class Graph extends EventTarget {
 
     // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
     for (const [identifier, holderAtIds] of state.dirtyIdentifiers) {
-      const holderAtId = getSingleHolder(identifier, holderAtIds);
+      const holderAtId = getSingleHolder(holderAtIds, identifier);
 
       // Delete from `aliasMap` is because "holderAtIds === identifier" means "this identifier is not an alias but @id, we don't keep @id in `aliasMap`".
       holderAtId && holderAtId !== identifier ? aliasMap.set(identifier, holderAtId) : aliasMap.delete(identifier);
@@ -406,7 +406,7 @@ class Graph extends EventTarget {
     const holderAtIds = this.#transaction?.dirtyIdentifiers.get(identifier);
 
     if (holderAtIds) {
-      const holderAtId = getSingleHolder(identifier, holderAtIds);
+      const holderAtId = getSingleHolder(holderAtIds, identifier);
 
       return holderAtId && this.#store.get(holderAtId);
     }
@@ -449,8 +449,8 @@ class Graph extends EventTarget {
 
 /** Returns the only holder of the identifier, throws if held by multiple nodes. */
 function getSingleHolder(
-  identifier: NodeIdentifier,
-  holderAtIds: ReadonlySet<NodeIdentifier>
+  holderAtIds: ReadonlySet<NodeIdentifier>,
+  identifier: NodeIdentifier
 ): NodeIdentifier | undefined {
   if (holderAtIds.size > 1) {
     // A node cannot hold its own "@id" as "identifier", if "@id" is a holder, all others are holding it as "identifier".

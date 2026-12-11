@@ -197,9 +197,9 @@ class NodeImpl implements Node {
     const beforeWrite = () => this.#beforeWrite();
 
     this.#atType = new SetProperty<string>({ assertValue: assertTypeElement, beforeWrite });
-    this.#hasPart = this.#createLinkProperty('hasPart', beforeWrite);
-    this.#identifier = this.#createLinkProperty('identifier', beforeWrite);
-    this.#isPartOf = this.#createLinkProperty('isPartOf', beforeWrite);
+    this.#hasPart = this.#createNodeIdentifierSetProperty('hasPart', beforeWrite);
+    this.#identifier = this.#createNodeIdentifierSetProperty('identifier', beforeWrite);
+    this.#isPartOf = this.#createNodeIdentifierSetProperty('isPartOf', beforeWrite);
 
     // Private fields are installed on the instance, not the proxy, as V8 installs private fields on a proxy very slowly.
     // Traps forward to the instance, so getters/setters are called with the instance as `this`.
@@ -423,7 +423,7 @@ class NodeImpl implements Node {
     this.#owner.beforeWrite(this.#proxy);
   }
 
-  #createLinkProperty(key: LinkKey, beforeWrite: () => void): SetProperty<NodeIdentifier> {
+  #createNodeIdentifierSetProperty(key: LinkKey, beforeWrite: () => void): SetProperty<NodeIdentifier> {
     const atId = this.#atId;
     const bit = PRESENCE_BITS[key];
 

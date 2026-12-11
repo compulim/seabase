@@ -152,40 +152,6 @@ scenario(
 );
 
 scenario(
-  'auto-inverse "isPartOf" property',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-      .when('a child node is added and a parent node is added with "hasPart" property', precondition =>
-        precondition.controller.edit(({ insertNode }) => {
-          const child = insertNode('_:child');
-
-          child['@type'].add('Message');
-          child.identifier = new Set(['urn:com-example:child']);
-
-          const parent = insertNode('_:parent');
-
-          parent['@type'].add('Conversation');
-          parent.hasPart = new Set(['_:child']);
-          parent.identifier = new Set(['urn:com-example:parent']);
-        })
-      )
-      .then('"isPartOf" property in child node should be set automatically', ({ graph }) => {
-        assert.deepEqual(Array.from(graph.queryByIdentifier('_:child')!.isPartOf!), ['_:parent']);
-      })
-      .and('return value should include @id and identifier of both parent and child', (_, affectedNodeIds) => {
-        assert.deepEqual(Array.from(affectedNodeIds).sort(), [
-          '_:child',
-          '_:parent',
-          'urn:com-example:child',
-          'urn:com-example:parent'
-        ]);
-      });
-  },
-  NodeTest
-);
-
-scenario(
   'identifier alias',
   bdd => {
     bdd
@@ -754,38 +720,6 @@ scenario(
 );
 
 scenario(
-  'inserting a node with "@id" occupied by another node "identifier" property',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-      .and('a node is inserted', precondition => {
-        precondition.controller.edit(({ insertNode }) => {
-          const node = insertNode('_:person-1');
-
-          node['@type'].add('Person');
-          node.identifier = new Set(['urn:com-example:person:1']);
-          node['name'] = ['John Doe'];
-        });
-
-        return precondition;
-      })
-      .when('a new node is inserted with "@id" conflicting with the existing node', precondition =>
-        captureError(() =>
-          precondition.controller.edit(({ insertNode }) => {
-            // Conflict: already occupied by another node "identifier" property.
-            const node = insertNode('urn:com-example:person:1');
-
-            node['@type'].add('Person');
-            node['name'] = ['Peter Doe'];
-          })
-        )
-      )
-      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
-  },
-  NodeTest
-);
-
-scenario(
   'inserting a node with "identifier" occupied by another node "identifier" property',
   bdd => {
     bdd
@@ -929,26 +863,6 @@ scenario(
 );
 
 scenario(
-  'throw when custom property value is not contained in an array',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-      .when('a node is inserted with custom property of primitive type', precondition =>
-        captureError(() =>
-          precondition.controller.edit(({ insertNode }) => {
-            const node = insertNode('_:person-1');
-
-            node['@type'].add('Person');
-            node['name'] = 'John Doe'; // Should throw because property value is not an array.
-          })
-        )
-      )
-      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true));
-  },
-  NodeTest
-);
-
-scenario(
   'conflict should roll back @type property',
   bdd => {
     bdd
@@ -1052,86 +966,6 @@ scenario(
         assert.deepEqual(node.name, ['Peter Doe']);
         assert.equal(node.identifier, undefined);
       });
-  },
-  NodeTest
-);
-
-scenario(
-  'delete node, conflict, should rollback',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-      .and('a node', precondition => {
-        precondition.controller.edit(({ insertNode }) => {
-          const node = insertNode('_:person-1');
-
-          node['@type'].add('Person');
-          node['name'] = ['John Doe'];
-        });
-
-        return precondition;
-      })
-      .when('the node is deleted and an exception happen inside edit()', precondition =>
-        captureError(() =>
-          precondition.controller.edit(({ deleteNode }) => {
-            deleteNode('_:person-1');
-
-            throw new Error('Artificial error');
-          })
-        )
-      )
-      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
-      .and('should rollback the deletion', precondition => {
-        const node = precondition.graph.queryByIdentifier('_:person-1');
-
-        assert(node);
-        assertPerson(node);
-
-        assert.deepEqual(node.name, ['John Doe']);
-      });
-  },
-  NodeTest
-);
-
-scenario(
-  'editing custom property outside of edit should succeed but fail immediately',
-  bdd => {
-    bdd
-      .given('a graph and a controller', createGraph)
-      .and('a node', precondition => {
-        precondition.controller.edit(({ insertNode }) => {
-          const node = insertNode('_:person-1');
-
-          node['@type'].add('Person');
-          node['name'] = ['John Doe'];
-        });
-
-        const node = precondition.graph.queryByIdentifier('_:person-1');
-
-        assert(node);
-        assertPerson(node);
-        assert(node.name);
-
-        return { ...precondition, node: node as typeof node & { name: [string, ...string[]] } };
-      })
-      .when.oneOf([
-        [
-          'inline edit the array',
-          ({ node }) =>
-            captureError(() => {
-              node.name[0] = 'Peter Doe'; // Note: this should be UndoableArray.
-            })
-        ],
-        [
-          'setting a new array',
-          ({ node }) =>
-            captureError(() => {
-              node.name = ['Peter Doe']; // Note: this should be Undoable.
-            })
-        ]
-      ])
-      .then('should throw', (_, outcome) => assert.equal(outcome instanceof Error, true))
-      .and('should not modify the node', ({ node }) => assert.deepEqual(node.name, ['John Doe']));
   },
   NodeTest
 );

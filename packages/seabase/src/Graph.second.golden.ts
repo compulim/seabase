@@ -595,6 +595,13 @@ scenario(
   bdd => {
     bdd
       .given('a graph with a conversation', createConversationGraph)
+      .and('a message with a custom property', precondition => {
+        precondition.controller.edit(() => {
+          precondition.graph.queryByIdentifier('_:message-1')!['text'] = ['Hello'];
+        });
+
+        return precondition;
+      })
       .when('node is queried outside of edit()', ({ graph }) => graph.queryByIdentifier('_:message-1')!)
       .then('assignment should throw', (_, message1) =>
         assert.throws(() => (message1['name'] = ['John Doe']), { message: 'Node can only be modified inside edit()' })
@@ -602,11 +609,22 @@ scenario(
       .and('add() should throw', (_, message1) =>
         assert.throws(() => message1['@type'].add('Thing'), { message: 'Node can only be modified inside edit()' })
       )
+      .and('replacing custom property array should throw', (_, message1) =>
+        assert.throws(() => (message1['text'] = ['Bye']), { message: 'Node can only be modified inside edit()' })
+      )
+      .and('in-place edit of custom property array should throw', (_, message1) =>
+        assert.throws(() => ((message1['text'] as string[])[0] = 'Bye'), {
+          message: 'Node can only be modified inside edit()'
+        })
+      )
       .and('should not modify the node', (_, message1) => {
         assert.throws(() => (message1['name'] = ['John Doe']));
         assert.throws(() => message1['@type'].add('Thing'));
+        assert.throws(() => (message1['text'] = ['Bye']));
+        assert.throws(() => ((message1['text'] as string[])[0] = 'Bye'));
 
         assert.deepEqual(Array.from(message1['@type']), ['Message']);
+        assert.deepEqual(message1['text'], ['Hello']);
         assert.equal('name' in message1, false);
       });
   },

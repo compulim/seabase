@@ -86,7 +86,7 @@ type TransactionState = {
    *
    * Links of the same referenced node are keyed by JSON of `[key, ownerAtId]`, so a part referenced multiple times is linked once.
    */
-  readonly pendingLinks: Map<NodeIdentifier, Map<string, PendingLink>>;
+  readonly allPendingLinks: Map<NodeIdentifier, Map<string, PendingLink>>;
 };
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
@@ -131,7 +131,7 @@ class Graph extends EventTarget {
   #identifierAliasMap = new UndoableUnorderedMap<NodeIdentifier, NodeIdentifier>();
   #nodeOwner: NodeOwner;
   /** Maps "@id" to graph entry. */
-  #state = new UndoableUnorderedMap<NodeIdentifier, GraphEntry>();
+  #store = new UndoableUnorderedMap<NodeIdentifier, GraphEntry>();
   /** State of the current `edit()`, `undefined` if not editing. */
   #transaction: TransactionState | undefined;
 
@@ -153,7 +153,7 @@ class Graph extends EventTarget {
     const state: TransactionState = {
       affectedNodeIdentifiers: new Set(),
       dirtyNodes: new Set(),
-      pendingLinks: new Map()
+      allPendingLinks: new Map()
     };
 
     // The transaction object could be leaked out of the transactor, it must not work after the transactor returned.
@@ -189,7 +189,7 @@ class Graph extends EventTarget {
       }
 
       this.#identifierAliasMap[UndoableSymbol.restore]();
-      this.#state[UndoableSymbol.restore]();
+      this.#store[UndoableSymbol.restore]();
 
       throw error;
     } finally {
@@ -202,7 +202,7 @@ class Graph extends EventTarget {
     }
 
     this.#identifierAliasMap[UndoableSymbol.checkpoint]();
-    this.#state[UndoableSymbol.checkpoint]();
+    this.#store[UndoableSymbol.checkpoint]();
 
     const { affectedNodeIdentifiers } = state;
 
@@ -243,7 +243,7 @@ class Graph extends EventTarget {
       }
     }
 
-    this.#state.delete(atId);
+    this.#store.delete(atId);
 
     // Deletion is restored on rollback.
     state.dirtyNodes.add(node);
@@ -256,13 +256,13 @@ class Graph extends EventTarget {
     atId = parse(nodeIdentifierSchema, atId);
 
     // "@id" is permanent, using a "@id" of another node is never temporal, fail fast.
-    assertAtIdNotUsed(atId, this.#state);
+    assertAtIdNotUsed(atId, this.#store);
 
     const node = new NodeImpl(atId, this.#nodeOwner);
 
     // New node is restored as deleted on rollback.
     state.dirtyNodes.add(node);
-    this.#state.set(atId, { node });
+    this.#store.set(atId, { node });
     this.#resolvePendingLinks(state, atId);
 
     return node;
@@ -285,7 +285,7 @@ class Graph extends EventTarget {
   /** When the transactor returns: housekeeps and asserts modified nodes, and asserts all parts exist. */
   #endTransaction(state: TransactionState): void {
     const aliasMap = this.#identifierAliasMap;
-    const nodes = this.#state;
+    const nodes = this.#store;
 
     for (const node of state.dirtyNodes) {
       if (nodeIsDeleted(node)) {
@@ -307,7 +307,7 @@ class Graph extends EventTarget {
 
     // References to existing nodes are always linked, only pending links could reference non-existent nodes.
     // Skip parts no longer referenced, e.g. removed by userland, or the owner node is deleted.
-    for (const [partId, pendingLinks] of state.pendingLinks) {
+    for (const [partId, pendingLinks] of state.allPendingLinks) {
       for (const { key, ownerAtId } of pendingLinks.values()) {
         nodes.get(ownerAtId)?.node[key]?.has(partId) && assertPartExists(ownerAtId, key, partId, nodes, aliasMap);
       }
@@ -329,7 +329,7 @@ class Graph extends EventTarget {
 
     // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
     assertAtIdNotAliased(atId, aliasMap);
-    node.identifier && assertAliasesUnique(atId, node.identifier, this.#state, aliasMap);
+    node.identifier && assertAliasesUnique(atId, node.identifier, this.#store, aliasMap);
   }
 
   /** Maps aliases to the node, unless they are already used by other nodes, conflicts are thrown by assertions. */
@@ -338,7 +338,7 @@ class Graph extends EventTarget {
       const aliasMap = this.#identifierAliasMap;
 
       for (const alias of aliases) {
-        this.#state.has(alias) || aliasMap.has(alias) || aliasMap.set(alias, atId);
+        this.#store.has(alias) || aliasMap.has(alias) || aliasMap.set(alias, atId);
       }
     }
   }
@@ -350,14 +350,14 @@ class Graph extends EventTarget {
 
   /** "@id" was added to the part set of the owner node, add owner "@id" to the inverse part set of the referenced node. */
   #linkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartPropertyKey, partId: NodeIdentifier): void {
-    const partEntry = this.#state.get(partId);
+    const partEntry = this.#store.get(partId);
 
     if (!partEntry) {
       // Node could be inserted later in the same transaction, link it when inserted, otherwise, it fails when the transaction ends.
-      const pendingLinks = state.pendingLinks.get(partId) ?? new Map<string, PendingLink>();
+      const pendingLinks = state.allPendingLinks.get(partId) ?? new Map<string, PendingLink>();
       const pendingLinkKey = JSON.stringify([key, ownerAtId]);
 
-      pendingLinks.size || state.pendingLinks.set(partId, pendingLinks);
+      pendingLinks.size || state.allPendingLinks.set(partId, pendingLinks);
       pendingLinks.has(pendingLinkKey) || pendingLinks.set(pendingLinkKey, { key, ownerAtId });
     } else if (nodeAddPart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
       state.dirtyNodes.add(partEntry.node);
@@ -366,20 +366,20 @@ class Graph extends EventTarget {
 
   /** The node is inserted, links parts referencing it before it was inserted, unless the part was removed afterward. */
   #resolvePendingLinks(state: TransactionState, atId: NodeIdentifier): void {
-    const pendingLinks = state.pendingLinks.get(atId);
+    const pendingLinks = state.allPendingLinks.get(atId);
 
     if (pendingLinks) {
-      state.pendingLinks.delete(atId);
+      state.allPendingLinks.delete(atId);
 
       for (const { key, ownerAtId } of pendingLinks.values()) {
-        this.#state.get(ownerAtId)?.node[key]?.has(atId) && this.#linkPart(state, ownerAtId, key, atId);
+        this.#store.get(ownerAtId)?.node[key]?.has(atId) && this.#linkPart(state, ownerAtId, key, atId);
       }
     }
   }
 
   /** "@id" was removed from the part set of the owner node, remove owner "@id" from the inverse part set of the referenced node. */
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartPropertyKey, partId: NodeIdentifier): void {
-    const partEntry = this.#state.get(partId);
+    const partEntry = this.#store.get(partId);
 
     if (partEntry && nodeDeletePart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
       state.dirtyNodes.add(partEntry.node);
@@ -396,7 +396,7 @@ class Graph extends EventTarget {
   }
 
   #queryEntryByIdentifier(identifier: NodeIdentifier): GraphEntry | undefined {
-    const entry = this.#state.get(identifier);
+    const entry = this.#store.get(identifier);
 
     if (entry) {
       return entry;
@@ -404,7 +404,7 @@ class Graph extends EventTarget {
 
     const atId = this.#identifierAliasMap.get(identifier);
 
-    return atId && this.#state.get(atId);
+    return atId && this.#store.get(atId);
   }
 
   /**

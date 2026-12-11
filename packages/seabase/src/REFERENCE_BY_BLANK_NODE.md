@@ -1,10 +1,14 @@
+# Node reference
+
 Today, custom property value only support boolean, number, and string.
 
-Tomorrow, we also need to support blank node. Blank node is a strict object `{ "@id": "_:message-1" }`, no other standard/custom properties are allowed on this (no @type) object. Blank node means node reference. The referenced node must appear in the system to pass `edit()` assertions.
+Tomorrow, we also need to support node reference (by presenting a blank node). Blank node is a strict object `{ "@id": "_:message-1" }`, no other standard/custom properties are allowed on this (no @type) object. The referenced node (via @id, not identifier) must appear in the system to pass `edit()` assertions.
 
 Golden stories below. Add all my golden stories to `Graph.nodeReference.golden.ts`.
 
-```
+## Simple
+
+```ts
 graph.edit(({ insertNode }) => {
   const person = insertNode('_:person-1')
 
@@ -21,9 +25,9 @@ graph.edit(({ insertNode }) => {
 assert.deepEqual(graph.queryByIdentifier('_:message-1'), [{ '@id': '_:person-1' }])
 ```
 
-The following case will fail because non-existent node.
+## Non-existent node
 
-```
+```ts
 try {
   graph.edit(({ insertNode }) => {
     const message = insertNode('_:message-1');
@@ -37,9 +41,9 @@ try {
 }
 ```
 
-Mixing of custom property value type is allowed:
+## Mixing of custom property value type is allowed
 
-```
+```ts
 graph.edit(({ insertNode }) => {
   const person = insertNode('_:person-1');
 
@@ -52,9 +56,9 @@ graph.edit(({ insertNode }) => {
 });
 ```
 
-Removing node reference will not auto-delete on another side:
+## Removing node reference will not auto-delete on another side
 
-```
+```ts
 graph.edit(({ insertNode }) => {
   const person = insertNode('_:person-1');
 
@@ -78,9 +82,9 @@ try {
 // Make sure this story is cheap. We might need to build a map to indicate which node depends on which. So we know when something is touched (_:person-1 in this case), which node (_:message-1) need to be re-asserted.
 ```
 
-Manual fix is required for `edit()` to succeed:
+## Manual fix is required for `edit()` to succeed
 
-```
+```ts
 graph.edit(({ insertNode }) => {
   const person = insertNode('_:person-1');
 
@@ -99,30 +103,9 @@ graph.edit(({ deleteNode }) => {
 });
 ```
 
-Manual fix is required for `edit()` to succeed:
+## Throw on non-blank node
 
-```
-graph.edit(({ insertNode }) => {
-  const person = insertNode('_:person-1');
-
-  person['@type'] = 'Person';
-
-  const message = insertNode('_:message-1');
-
-  message['@type'] = 'Message';
-  message.sender = [{ '@id': '_:person-1' }];
-});
-
-graph.edit(({ deleteNode }) => {
-  deleteNode('_:person-1');
-
-  graph.queryByIdentifier('_:message-1')!.sender = undefined; // Manual fix, edit() will succeed.
-});
-```
-
-Throw on non-blank node:
-
-```
+```ts
 graph.edit(({ insertNode }) => {
   const person = insertNode('_:person-1');
 
@@ -148,6 +131,12 @@ graph.edit(({ insertNode }) => {
     message.sender = [{ '@id': '_:person-1', hasPart: [] }];
   } catch {
     // Throw immediately, despite "hasPart" is empty.
+  }
+
+  try {
+    message.sender = [{ identifier: new Set(['_:person-1']) }];
+  } catch {
+    // Throw immediately, not a blank node, cannot reference by alias, must be reference directly by @id.
   }
 });
 ```

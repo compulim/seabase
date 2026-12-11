@@ -8,12 +8,12 @@ import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReference
 import assertPartExists from './assertion/postEdit/assertPartExists.ts';
 import { type Node } from './Node.ts';
 import {
-  addPart,
-  commit,
-  deletePart,
-  housekeep,
-  isDeleted,
-  markDeleted,
+  nodeAddPart,
+  nodeCommit,
+  nodeDeletePart,
+  nodeHousekeep,
+  nodeIsDeleted,
+  nodeMarkDeleted,
   NodeImpl,
   type LinkKey,
   type NodeOwner,
@@ -185,7 +185,7 @@ class Graph extends EventTarget {
       this.#endTransaction(state);
     } catch (error) {
       for (const node of state.dirtyNodes) {
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
       }
 
       this.#identifierAliasMap[UndoableSymbol.restore]();
@@ -198,7 +198,7 @@ class Graph extends EventTarget {
 
     // Transactor returned and assertions passed, checkpoint all affected nodes and data structure.
     for (const node of state.dirtyNodes) {
-      commit(node, UndoableSymbol.checkpoint);
+      nodeCommit(node, UndoableSymbol.checkpoint);
     }
 
     this.#identifierAliasMap[UndoableSymbol.checkpoint]();
@@ -247,7 +247,7 @@ class Graph extends EventTarget {
 
     // Deletion is restored on rollback.
     state.dirtyNodes.add(node);
-    markDeleted(node);
+    nodeMarkDeleted(node);
 
     return true;
   }
@@ -288,11 +288,11 @@ class Graph extends EventTarget {
     const nodes = this.#state;
 
     for (const node of state.dirtyNodes) {
-      if (isDeleted(node)) {
+      if (nodeIsDeleted(node)) {
         continue;
       }
 
-      housekeep(node);
+      nodeHousekeep(node);
 
       const atId = node['@id'];
 
@@ -302,7 +302,7 @@ class Graph extends EventTarget {
     }
 
     for (const node of state.dirtyNodes) {
-      isDeleted(node) || this.#assertNode(node);
+      nodeIsDeleted(node) || this.#assertNode(node);
     }
 
     // References to existing nodes are always linked, only pending links could reference non-existent nodes.
@@ -359,7 +359,7 @@ class Graph extends EventTarget {
 
       pendingLinks.size || state.pendingLinks.set(partId, pendingLinks);
       pendingLinks.has(pendingLinkKey) || pendingLinks.set(pendingLinkKey, { key, ownerAtId });
-    } else if (addPart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
+    } else if (nodeAddPart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
       state.dirtyNodes.add(partEntry.node);
     }
   }
@@ -381,7 +381,7 @@ class Graph extends EventTarget {
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
     const partEntry = this.#state.get(partId);
 
-    if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
+    if (partEntry && nodeDeletePart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
       state.dirtyNodes.add(partEntry.node);
     }
   }

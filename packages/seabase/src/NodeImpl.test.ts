@@ -5,7 +5,16 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assertAtTypeNotEmpty from './assertion/postEdit/assertAtTypeNotEmpty.ts';
 import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReferenced.ts';
 import { type Node } from './Node.ts';
-import { addPart, commit, deletePart, housekeep, isDeleted, markDeleted, NodeImpl, type LinkKey } from './NodeImpl.ts';
+import {
+  NodeImpl,
+  nodeAddPart,
+  nodeCommit,
+  nodeDeletePart,
+  nodeHousekeep,
+  nodeIsDeleted,
+  nodeMarkDeleted,
+  type LinkKey
+} from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -72,7 +81,7 @@ function edit(node: NodeImpl, fn: () => void): void {
     owner.locked = true;
   }
 
-  housekeep(node);
+  nodeHousekeep(node);
 }
 
 /** Creates a node, edits it, then checkpoints it, calls to the owner are reset. */
@@ -81,7 +90,7 @@ function createCheckpointedNode(fn: (node: NodeImpl) => void, atId?: NodeIdentif
   const { beforeWrite, onAdd, onDelete } = ownerOf(node);
 
   edit(node, () => fn(node));
-  commit(node, UndoableSymbol.checkpoint);
+  nodeCommit(node, UndoableSymbol.checkpoint);
 
   beforeWrite.mock.resetCalls();
   onAdd.mock.resetCalls();
@@ -131,7 +140,7 @@ scenario(
       .and('should spread own keys', node =>
         expect(Object.keys({ ...node })).toEqual(['@id', '@type', 'identifier', 'name'])
       )
-      .and('should not be deleted', node => expect(isDeleted(node)).toBe(false));
+      .and('should not be deleted', node => expect(nodeIsDeleted(node)).toBe(false));
   },
   facility
 );
@@ -304,7 +313,7 @@ scenario(
         expect(node['name']).toEqual(['John Doe', 'Mary', 'Alice'])
       )
 
-      .when('restored', node => commit(node, UndoableSymbol.restore))
+      .when('restored', node => nodeCommit(node, UndoableSymbol.restore))
 
       .then('should restore the custom property', node => expect(node['name']).toEqual(['John Doe']))
 
@@ -325,11 +334,11 @@ scenario(
         expect(0 in (node['name'] as string[])).toBe(false);
       })
 
-      .when('housekept', node => housekeep(node))
+      .when('housekept', node => nodeHousekeep(node))
 
       .then('should remove holes', node => expect(node['name']).toEqual(['Mary']))
 
-      .when('restored', node => commit(node, UndoableSymbol.restore))
+      .when('restored', node => nodeCommit(node, UndoableSymbol.restore))
 
       .then('should restore to the last checkpoint', node => expect(node['name']).toEqual(['John Doe']))
 
@@ -432,7 +441,7 @@ scenario(
       })
       .and('should attach the new array', node => expect(node['name']).toEqual(['Mary']))
       .and('should restore the detached array', (node, detached) => {
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
 
         expect(node['name']).toBe(detached);
         expect(node['name']).toEqual(['John', 'Doe']);
@@ -590,7 +599,7 @@ scenario(
           node.temporal = undefined;
         });
 
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
       .then('should restore "@type"', node => expect(Array.from(node['@type'])).toEqual(['Person']))
@@ -607,8 +616,8 @@ scenario(
           node.isPartOf = new Set<NodeIdentifier>(['_:b']);
         });
 
-        commit(node, UndoableSymbol.checkpoint);
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.checkpoint);
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
       .then('should keep checkpointed values', node => {
@@ -653,7 +662,7 @@ scenario(
         expect(node.temporal).toBeUndefined();
       })
       .and('should restore to the last checkpoint', node => {
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
 
         expect(Array.from(node['@type'])).toEqual(['Person']);
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
@@ -699,7 +708,7 @@ scenario(
           node['name'] = alternateName;
         });
 
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
       .then('should restore', node => {
@@ -755,7 +764,7 @@ scenario(
           node.isPartOf = hasPart;
         });
 
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
       .then('should restore', node => {
@@ -935,7 +944,7 @@ scenario(
         })
       )
       .and('should be restorable', (node, original) => {
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
 
         expect(node.identifier).toBe(original);
         expect(Array.from(node.identifier ?? [])).toEqual(['urn:a:1', 'urn:a:2']);
@@ -987,7 +996,7 @@ scenario(
       )
 
       .when('restored', (node, original) => {
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
 
         return original;
       })
@@ -1032,13 +1041,13 @@ scenario(
       )
 
       .when('checkpointed, then replaced and restored', node => {
-        commit(node, UndoableSymbol.checkpoint);
+        nodeCommit(node, UndoableSymbol.checkpoint);
 
         edit(node, () => {
           node.identifier = new Set<NodeIdentifier>(['urn:a:9']);
         });
 
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
       .then('should restore to the last checkpoint', node =>
@@ -1100,7 +1109,7 @@ scenario(
     bdd
       .given('a node locked by the owner', () => createNode())
 
-      .when('addPart() is called', node => addPart(node, 'hasPart', '_:b'))
+      .when('nodeAddPart() is called', node => nodeAddPart(node, 'hasPart', '_:b'))
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should add to "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
@@ -1109,16 +1118,16 @@ scenario(
         expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] });
       })
 
-      .when('addPart() is called with an existing identifier', node => addPart(node, 'hasPart', '_:b'))
+      .when('nodeAddPart() is called with an existing identifier', node => nodeAddPart(node, 'hasPart', '_:b'))
 
       .then('should return false', (_, result) => expect(result).toBe(false))
 
-      .when('deletePart() is called', node => deletePart(node, 'hasPart', '_:b'))
+      .when('nodeDeletePart() is called', node => nodeDeletePart(node, 'hasPart', '_:b'))
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should keep empty "hasPart" before housekeep', node => expect(node.hasPart?.size).toBe(0))
       .and('should remove "hasPart" after housekeep', node => {
-        housekeep(node);
+        nodeHousekeep(node);
 
         expect(node.hasPart).toBeUndefined();
       })
@@ -1127,15 +1136,15 @@ scenario(
         expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] });
       })
 
-      .when('deletePart() is called with a missing identifier', node => deletePart(node, 'isPartOf', '_:b'))
+      .when('nodeDeletePart() is called with a missing identifier', node => nodeDeletePart(node, 'isPartOf', '_:b'))
 
       .then('should return false', (_, result) => expect(result).toBe(false))
 
-      .when('addPart() is called and restored', node => {
-        addPart(node, 'isPartOf', '_:c');
-        commit(node, UndoableSymbol.checkpoint);
-        addPart(node, 'isPartOf', '_:d');
-        commit(node, UndoableSymbol.restore);
+      .when('nodeAddPart() is called and restored', node => {
+        nodeAddPart(node, 'isPartOf', '_:c');
+        nodeCommit(node, UndoableSymbol.checkpoint);
+        nodeAddPart(node, 'isPartOf', '_:d');
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
       .then('should restore to the last checkpoint', node => expect(Array.from(node.isPartOf ?? [])).toEqual(['_:c']));
@@ -1272,7 +1281,7 @@ for (const key of ['hasPart', 'isPartOf'] as const) {
         )
 
         .when(`"${key}" is set to contain other nodes only`, node => {
-          commit(node, UndoableSymbol.restore);
+          nodeCommit(node, UndoableSymbol.restore);
 
           return captureError(() =>
             edit(node, () => (node[key] = new Set<NodeIdentifier>(['_:other', 'urn:com-example:other'])))
@@ -1337,9 +1346,9 @@ scenario(
         return { hasPart: node.hasPart as Set<NodeIdentifier>, name: node['name'] as string[], node };
       })
 
-      .when('marked as deleted', ({ node }) => markDeleted(node))
+      .when('marked as deleted', ({ node }) => nodeMarkDeleted(node))
 
-      .then('should be deleted', ({ node }) => expect(isDeleted(node)).toBe(true))
+      .then('should be deleted', ({ node }) => expect(nodeIsDeleted(node)).toBe(true))
       .and('should throw on property access', ({ node }) => {
         expect(() => node['@id']).toThrow('Node "_:a" has been deleted');
         expect(() => node['@type']).toThrow('Node "_:a" has been deleted');
@@ -1361,9 +1370,9 @@ scenario(
         expect(() => name.push('Mary')).toThrow('Node "_:a" has been deleted');
       })
 
-      .when('restored', ({ node }) => commit(node, UndoableSymbol.restore))
+      .when('restored', ({ node }) => nodeCommit(node, UndoableSymbol.restore))
 
-      .then('should revive', ({ node }) => expect(isDeleted(node)).toBe(false))
+      .then('should revive', ({ node }) => expect(nodeIsDeleted(node)).toBe(false))
       .and('should restore properties', ({ node }) => {
         expect(Array.from(node['@type'])).toEqual(['Person']);
         expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']);
@@ -1371,12 +1380,12 @@ scenario(
       })
 
       .when('marked as deleted and checkpointed', ({ node }) => {
-        markDeleted(node);
-        commit(node, UndoableSymbol.checkpoint);
-        commit(node, UndoableSymbol.restore);
+        nodeMarkDeleted(node);
+        nodeCommit(node, UndoableSymbol.checkpoint);
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
-      .then('should stay deleted after restore', ({ node }) => expect(isDeleted(node)).toBe(true));
+      .then('should stay deleted after restore', ({ node }) => expect(nodeIsDeleted(node)).toBe(true));
   },
   facility
 );
@@ -1394,10 +1403,10 @@ scenario(
           node['name'] = ['John Doe'];
         });
 
-        commit(node, UndoableSymbol.restore);
+        nodeCommit(node, UndoableSymbol.restore);
       })
 
-      .then('should be marked as deleted', node => expect(isDeleted(node)).toBe(true))
+      .then('should be marked as deleted', node => expect(nodeIsDeleted(node)).toBe(true))
       .and('should throw on property access', node => expect(() => node['@type']).toThrow('has been deleted'));
   },
   facility

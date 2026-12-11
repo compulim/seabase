@@ -7,12 +7,12 @@ import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReference
 import { type Node } from './Node.ts';
 import {
   NodeImpl,
-  nodeAddPart,
-  nodeCommit,
-  nodeDeletePart,
-  nodeHousekeep,
-  nodeIsDeleted,
-  nodeMarkDeleted,
+  addPart as nodeAddPart,
+  commit as nodeCommit,
+  deletePart as nodeDeletePart,
+  housekeep as nodeHousekeep,
+  isDeleted as nodeIsDeleted,
+  markDeleted as nodeMarkDeleted,
   type LinkKey
 } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -1109,7 +1109,7 @@ scenario(
     bdd
       .given('a node locked by the owner', () => createNode())
 
-      .when('nodeAddPart() is called', node => nodeAddPart(node, 'hasPart', '_:b'))
+      .when('addPart() is called', node => nodeAddPart(node, 'hasPart', '_:b'))
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should add to "hasPart"', node => expect(Array.from(node.hasPart ?? [])).toEqual(['_:b']))
@@ -1118,11 +1118,11 @@ scenario(
         expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] });
       })
 
-      .when('nodeAddPart() is called with an existing identifier', node => nodeAddPart(node, 'hasPart', '_:b'))
+      .when('addPart() is called with an existing identifier', node => nodeAddPart(node, 'hasPart', '_:b'))
 
       .then('should return false', (_, result) => expect(result).toBe(false))
 
-      .when('nodeDeletePart() is called', node => nodeDeletePart(node, 'hasPart', '_:b'))
+      .when('deletePart() is called', node => nodeDeletePart(node, 'hasPart', '_:b'))
 
       .then('should return true', (_, result) => expect(result).toBe(true))
       .and('should keep empty "hasPart" before housekeep', node => expect(node.hasPart?.size).toBe(0))
@@ -1136,11 +1136,11 @@ scenario(
         expect(takeLinkChanges(node)).toEqual({ added: [], deleted: [] });
       })
 
-      .when('nodeDeletePart() is called with a missing identifier', node => nodeDeletePart(node, 'isPartOf', '_:b'))
+      .when('deletePart() is called with a missing identifier', node => nodeDeletePart(node, 'isPartOf', '_:b'))
 
       .then('should return false', (_, result) => expect(result).toBe(false))
 
-      .when('nodeAddPart() is called and restored', node => {
+      .when('addPart() is called and restored', node => {
         nodeAddPart(node, 'isPartOf', '_:c');
         nodeCommit(node, UndoableSymbol.checkpoint);
         nodeAddPart(node, 'isPartOf', '_:d');

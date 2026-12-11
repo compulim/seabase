@@ -165,8 +165,8 @@ let _markDeleted: (node: NodeImpl) => void;
  *   like a frozen and sealed object, setters and containers throw on modifications
  * - All inputs are validated immediately (fail-fast), values are copied into containers owned by the node
  * - Changes to "hasPart", "identifier", and "isPartOf" are notified to the owner immediately
- * - Changes are saved or discarded via `nodeCommit()`
- * - Once deleted, any property access throws, until the deletion is discarded via `nodeCommit(node, UndoableSymbol.restore)`
+ * - Changes are saved or discarded via `commit()`
+ * - Once deleted, any property access throws, until the deletion is discarded via `commit(node, UndoableSymbol.restore)`
  *
  * Standard properties:
  *
@@ -178,7 +178,7 @@ let _markDeleted: (node: NodeImpl) => void;
  *
  * Other properties are custom properties (node is expando), their values must be array of `boolean`, `number`, or `string`.
  *
- * Optional properties are absent (`undefined`) when they are empty after `nodeHousekeep()`, userland should create them lazily:
+ * Optional properties are absent (`undefined`) when they are empty after `housekeep()`, userland should create them lazily:
  *
  * ```ts
  * node.hasPart ??= new Set();
@@ -222,7 +222,7 @@ class NodeImpl implements Node {
   #identifier: SetProperty<NodeIdentifier>;
   #isPartOf: SetProperty<NodeIdentifier>;
   #owner: NodeOwner;
-  /** Bits of optional sets which are present, a set could be present and empty until `nodeHousekeep()`. */
+  /** Bits of optional sets which are present, a set could be present and empty until `housekeep()`. */
   #presence = 0;
   #proxy: NodeImpl;
   #temporal: string | undefined;
@@ -238,7 +238,7 @@ class NodeImpl implements Node {
    */
   #dirtyArrays: Set<UndoableArray<CustomPropertyValue>> | undefined;
   /**
-   * Keys of custom properties modified since the last checkpoint or restore, empty ones are removed by `nodeHousekeep()`.
+   * Keys of custom properties modified since the last checkpoint or restore, empty ones are removed by `housekeep()`.
    *
    * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
    */
@@ -260,7 +260,7 @@ class NodeImpl implements Node {
     _commit = (node, mode) =>
       mode === UndoableSymbol.checkpoint ? unwrap(node).#checkpoint() : unwrap(node).#restore();
 
-    // Presence is not changed, userland could be holding the set, it becomes absent on `nodeHousekeep()` if empty.
+    // Presence is not changed, userland could be holding the set, it becomes absent on `housekeep()` if empty.
     _deletePart = (node, key, identifier) => journaledSetDelete(unwrap(node).#getLinkProperty(key).current, identifier);
 
     _housekeep = node => unwrap(node).#housekeep();
@@ -652,12 +652,12 @@ class NodeImpl implements Node {
  *
  * Returns `true` if it was added.
  */
-function nodeAddPart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
+function addPart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
   return _addPart(node, key, identifier);
 }
 
 /** Saves (`UndoableSymbol.checkpoint`) or discards (`UndoableSymbol.restore`) all changes made to the node, including deletion. */
-function nodeCommit(node: NodeImpl, mode: NodeCommitMode): void {
+function commit(node: NodeImpl, mode: NodeCommitMode): void {
   _commit(node, mode);
 }
 
@@ -667,7 +667,7 @@ function nodeCommit(node: NodeImpl, mode: NodeCommitMode): void {
  *
  * Returns `true` if it was deleted.
  */
-function nodeDeletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
+function deletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
   return _deletePart(node, key, identifier);
 }
 
@@ -677,27 +677,27 @@ function nodeDeletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier
  * - Custom property arrays are compacted (holes and `undefined` removed), empty ones are removed
  * - Empty sets become absent
  */
-function nodeHousekeep(node: NodeImpl): void {
+function housekeep(node: NodeImpl): void {
   _housekeep(node);
 }
 
 /** Returns `true` if the node is marked as deleted, its properties cannot be accessed. */
-function nodeIsDeleted(node: NodeImpl): boolean {
+function isDeleted(node: NodeImpl): boolean {
   return _isDeleted(node);
 }
 
-/** Marks the node as deleted, any property access will throw, until it is restored via `nodeCommit(node, UndoableSymbol.restore)`. */
-function nodeMarkDeleted(node: NodeImpl): void {
+/** Marks the node as deleted, any property access will throw, until it is restored via `commit(node, UndoableSymbol.restore)`. */
+function markDeleted(node: NodeImpl): void {
   _markDeleted(node);
 }
 
 export {
-  nodeAddPart,
-  nodeCommit,
-  nodeDeletePart,
-  nodeHousekeep,
-  nodeIsDeleted,
-  nodeMarkDeleted,
+  addPart,
+  commit,
+  deletePart,
+  housekeep,
+  isDeleted,
+  markDeleted,
   NodeImpl,
   type CustomPropertyValue,
   type LinkKey,

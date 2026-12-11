@@ -8,12 +8,12 @@ import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReference
 import assertPartExists from './assertion/postEdit/assertPartExists.ts';
 import { type Node } from './Node.ts';
 import {
-  nodeAddPart,
-  nodeCommit,
-  nodeDeletePart,
-  nodeHousekeep,
-  nodeIsDeleted,
-  nodeMarkDeleted,
+  addPart as nodeAddPart,
+  commit as nodeCommit,
+  deletePart as nodeDeletePart,
+  housekeep as nodeHousekeep,
+  isDeleted as nodeIsDeleted,
+  markDeleted as nodeMarkDeleted,
   NodeImpl,
   type LinkKey,
   type NodeOwner,

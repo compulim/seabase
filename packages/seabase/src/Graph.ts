@@ -91,7 +91,7 @@ type TransactionState = {
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
 
-const INVERSE_PART_KEY = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
+const INVERSE_PART_KEYS = Object.freeze({ [PART_KEYS[0]]: PART_KEYS[1], [PART_KEYS[1]]: PART_KEYS[0] } as const);
 
 type GraphChangeEventInit = {
   readonly affectedNodeIdentifiers: ReadonlySet<NodeIdentifier>;
@@ -359,7 +359,7 @@ class Graph extends EventTarget {
 
       pendingLinks.size || state.pendingLinks.set(partId, pendingLinks);
       pendingLinks.has(pendingLinkKey) || pendingLinks.set(pendingLinkKey, { key, ownerAtId });
-    } else if (addPart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
+    } else if (addPart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
       state.dirtyNodes.add(partEntry.node);
     }
   }
@@ -381,7 +381,7 @@ class Graph extends EventTarget {
   #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
     const partEntry = this.#state.get(partId);
 
-    if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEY[key], ownerAtId)) {
+    if (partEntry && deletePart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {
       state.dirtyNodes.add(partEntry.node);
     }
   }

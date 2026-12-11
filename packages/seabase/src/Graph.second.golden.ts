@@ -347,6 +347,127 @@ scenario(
 );
 
 scenario(
+  'alias transferred inside edit() should be queryable and deletable inside edit()',
+  bdd => {
+    const withTransferredAlias = bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .and('a message with an alias', precondition => {
+        precondition.controller.edit(() => {
+          precondition.graph.queryByIdentifier('_:message-1')!.identifier = new Set(['urn:message:a']);
+        });
+
+        return precondition;
+      });
+
+    withTransferredAlias
+      .when(
+        'the alias is claimed by another message, then released by the original message',
+        ({ controller, graph }) => {
+          let queriedInsideEdit: Node | undefined;
+
+          controller.edit(() => {
+            graph.queryByIdentifier('_:message-2')!.identifier = new Set(['urn:message:a']);
+            graph.queryByIdentifier('_:message-1')!.identifier!.delete('urn:message:a');
+
+            queriedInsideEdit = graph.queryByIdentifier('urn:message:a');
+          });
+
+          return { queriedInsideEdit };
+        }
+      )
+      .then('should query the new owner inside edit()', (_, { queriedInsideEdit }) =>
+        assert.equal(queriedInsideEdit?.['@id'], '_:message-2')
+      )
+      .and('should query the new owner after edit()', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('urn:message:a')?.['@id'], '_:message-2')
+      );
+
+    withTransferredAlias
+      .when('the alias is transferred, then the node is deleted by the alias', ({ controller, graph }) => {
+        let deleted: boolean | undefined;
+
+        controller.edit(({ deleteNode }) => {
+          graph.queryByIdentifier('_:message-2')!.identifier = new Set(['urn:message:a']);
+          graph.queryByIdentifier('_:message-1')!.identifier!.delete('urn:message:a');
+
+          deleted = deleteNode('urn:message:a');
+        });
+
+        return { deleted };
+      })
+      .then('deleteNode() should return true', (_, { deleted }) => assert.equal(deleted, true))
+      .and('should delete the new owner', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('_:message-2'), undefined)
+      )
+      .and('should keep the original owner', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('_:message-1')?.['@id'], '_:message-1')
+      )
+      .and('alias should be gone', ({ graph }) => assert.equal(graph.queryByIdentifier('urn:message:a'), undefined));
+
+    withTransferredAlias
+      .when('the alias is transferred, then edit() throws', ({ controller, graph }) =>
+        captureError(() =>
+          controller.edit(() => {
+            graph.queryByIdentifier('_:message-2')!.identifier = new Set(['urn:message:a']);
+            graph.queryByIdentifier('_:message-1')!.identifier!.delete('urn:message:a');
+
+            throw new Error('artificial');
+          })
+        )
+      )
+      .then('edit() should throw', (_, editError) => assert.equal((editError as Error).message, 'artificial'))
+      .and('should query the original owner by the alias', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('urn:message:a')?.['@id'], '_:message-1')
+      );
+  },
+  NodeTest
+);
+
+scenario(
+  'alias used by multiple nodes inside edit() should throw on query',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .and('a message with an alias', precondition => {
+        precondition.controller.edit(() => {
+          precondition.graph.queryByIdentifier('_:message-1')!.identifier = new Set(['urn:message:a']);
+        });
+
+        return precondition;
+      })
+      .when('another message claims the alias without the original message releasing it', ({ controller, graph }) => {
+        let queriedAfterRelease: Node | undefined;
+
+        controller.edit(({ deleteNode }) => {
+          graph.queryByIdentifier('_:message-2')!.identifier = new Set(['urn:message:a']);
+
+          assert.throws(() => graph.queryByIdentifier('urn:message:a'), {
+            message: '"identifier" of "urn:message:a" is used by multiple nodes'
+          });
+
+          assert.throws(() => deleteNode('urn:message:a'), {
+            message: '"identifier" of "urn:message:a" is used by multiple nodes'
+          });
+
+          // Resolve the conflict.
+          graph.queryByIdentifier('_:message-1')!.identifier!.delete('urn:message:a');
+
+          queriedAfterRelease = graph.queryByIdentifier('urn:message:a');
+        });
+
+        return { queriedAfterRelease };
+      })
+      .then('should query the new owner after the conflict is resolved', (_, { queriedAfterRelease }) =>
+        assert.equal(queriedAfterRelease?.['@id'], '_:message-2')
+      )
+      .and('should query the new owner after edit()', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('urn:message:a')?.['@id'], '_:message-2')
+      );
+  },
+  NodeTest
+);
+
+scenario(
   'identifier containing "@id" should throw immediately',
   bdd => {
     bdd

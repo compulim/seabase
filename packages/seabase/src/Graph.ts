@@ -87,6 +87,12 @@ type TransactionState = {
    * Links of the same referenced node are keyed by JSON of `[key, ownerAtId]`, so a part referenced multiple times is linked once.
    */
   readonly allPendingLinks: Map<NodeIdentifier, Map<string, PendingLink>>;
+  /**
+   * Aliases added to or removed from any node during this transaction, mapped to "@id" of nodes which held them.
+   *
+   * The alias map is not modified until the transaction ends, dirty aliases are resolved by their current holders.
+   */
+  readonly dirtyAliases: Map<NodeIdentifier, Set<NodeIdentifier>>;
 };
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
@@ -153,7 +159,8 @@ class Graph extends EventTarget {
     const state: TransactionState = {
       affectedNodeIdentifiers: new Set(),
       dirtyNodes: new Set(),
-      allPendingLinks: new Map()
+      allPendingLinks: new Map(),
+      dirtyAliases: new Map()
     };
 
     // The transaction object could be leaked out of the transactor, it must not work after the transactor returned.
@@ -227,7 +234,7 @@ class Graph extends EventTarget {
 
     if (node.identifier) {
       for (const alias of node.identifier) {
-        this.#releaseAlias(atId, alias);
+        this.#markAliasDirty(state, alias, atId);
       }
     }
 
@@ -275,7 +282,7 @@ class Graph extends EventTarget {
 
     if (key === 'identifier') {
       state.affectedNodeIdentifiers.add(value);
-      added ? this.#claimAliases(atId, [value]) : this.#releaseAlias(atId, value);
+      this.#markAliasDirty(state, value, atId);
     } else {
       // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
       added ? this.#linkPart(state, atId, key, value) : this.#unlinkPart(state, atId, key, value);
@@ -288,17 +295,17 @@ class Graph extends EventTarget {
     const nodes = this.#store;
 
     for (const node of state.dirtyNodes) {
-      if (nodeIsDeleted(node)) {
-        continue;
+      if (!nodeIsDeleted(node)) {
+        nodeHousekeep(node);
+        this.#markAffected(state, node);
       }
+    }
 
-      nodeHousekeep(node);
+    // Maps dirty aliases to one of their holders, other holders and aliases used as "@id" are thrown by assertions.
+    for (const [alias, holderAtIds] of state.dirtyAliases) {
+      const [holderAtId] = this.#resolveAliasHolders(alias, holderAtIds);
 
-      const atId = node['@id'];
-
-      // Aliases could be released by conflicting nodes later in the transaction, claim them before asserting.
-      this.#claimAliases(atId, node.identifier);
-      this.#markAffected(state, node);
+      holderAtId && !nodes.has(alias) ? aliasMap.set(alias, holderAtId) : aliasMap.delete(alias);
     }
 
     for (const node of state.dirtyNodes) {
@@ -332,20 +339,29 @@ class Graph extends EventTarget {
     node.identifier && assertAliasesUnique(atId, node.identifier, this.#store, aliasMap);
   }
 
-  /** Maps aliases to the node, unless they are already used by other nodes, conflicts are thrown by assertions. */
-  #claimAliases(atId: NodeIdentifier, aliases: Iterable<NodeIdentifier> | undefined): void {
-    if (aliases) {
-      const aliasMap = this.#identifierAliasMap;
+  /** The alias is added to or removed from the node, records the node, and the node holding it before this transaction. */
+  #markAliasDirty(state: TransactionState, alias: NodeIdentifier, atId: NodeIdentifier): void {
+    let holderAtIds = state.dirtyAliases.get(alias);
 
-      for (const alias of aliases) {
-        this.#store.has(alias) || aliasMap.has(alias) || aliasMap.set(alias, atId);
-      }
+    if (!holderAtIds) {
+      const cleanHolderAtId = this.#identifierAliasMap.get(alias);
+
+      holderAtIds = new Set(cleanHolderAtId ? [cleanHolderAtId] : []);
+      state.dirtyAliases.set(alias, holderAtIds);
     }
+
+    holderAtIds.add(atId);
   }
 
-  /** Unmaps the alias, only if it is mapped to the node, it could be used by another node when the node failed to claim it. */
-  #releaseAlias(atId: NodeIdentifier, alias: NodeIdentifier): void {
-    this.#identifierAliasMap.get(alias) === atId && this.#identifierAliasMap.delete(alias);
+  /** Returns "@id" of nodes currently holding the alias, the node holding it before this transaction comes first. */
+  #resolveAliasHolders(alias: NodeIdentifier, holderAtIds: Iterable<NodeIdentifier>): NodeIdentifier[] {
+    const result: NodeIdentifier[] = [];
+
+    for (const holderAtId of holderAtIds) {
+      this.#store.get(holderAtId)?.node.identifier?.has(alias) && result.push(holderAtId);
+    }
+
+    return result;
   }
 
   /** "@id" was added to the part set of the owner node, add owner "@id" to the inverse part set of the referenced node. */
@@ -402,7 +418,20 @@ class Graph extends EventTarget {
       return entry;
     }
 
-    const atId = this.#identifierAliasMap.get(identifier);
+    const holderAtIds = this.#transaction?.dirtyAliases.get(identifier);
+    let atId: NodeIdentifier | undefined;
+
+    if (holderAtIds) {
+      const resolvedAtIds = this.#resolveAliasHolders(identifier, holderAtIds);
+
+      if (resolvedAtIds.length > 1) {
+        throw new Error(`"identifier" of "${identifier}" is used by multiple nodes`);
+      }
+
+      atId = resolvedAtIds[0];
+    } else {
+      atId = this.#identifierAliasMap.get(identifier);
+    }
 
     return atId && this.#store.get(atId);
   }
@@ -410,7 +439,8 @@ class Graph extends EventTarget {
   /**
    * Query the node with either "@id" or "identifier" (alias) matching the passing argument.
    *
-   * Inside `edit()`, changes made so far are visible (dirty read), and the node is writable.
+   * Inside `edit()`, changes made so far are visible (dirty read), and the node is writable. Throws if the "identifier"
+   * is being used by multiple nodes, "@id" always takes precedence over "identifier".
    *
    * @param identifier
    * @returns The node with either "@id" or "identifier" matching the passing argument, otherwise, `undefined` if not found.

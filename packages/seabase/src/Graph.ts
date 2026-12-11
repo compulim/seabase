@@ -401,15 +401,16 @@ class Graph extends EventTarget {
   }
 
   #queryEntryByIdentifier(identifier: NodeIdentifier): GraphEntry | undefined {
-    const entry = this.#store.get(identifier);
+    // Touched inside edit(): holders are exact, including "@id", throw if ambiguous.
+    const holderAtIds = this.#transaction?.dirtyIdentifiers.get(identifier);
 
-    if (entry) {
-      return entry;
+    if (holderAtIds) {
+      const holderAtId = getSingleHolder(identifier, holderAtIds);
+
+      return holderAtId && this.#store.get(holderAtId);
     }
 
-    // Not held as "@id", other holders are holding it as alias.
-    const holderAtIds = this.#transaction?.dirtyIdentifiers.get(identifier);
-    const atId = holderAtIds ? getSingleHolder(identifier, holderAtIds) : this.#identifierAliasMap.get(identifier);
+    const atId = this.#store.has(identifier) ? identifier : this.#identifierAliasMap.get(identifier);
 
     return atId && this.#store.get(atId);
   }
@@ -417,8 +418,8 @@ class Graph extends EventTarget {
   /**
    * Query the node with either "@id" or "identifier" (alias) matching the passing argument.
    *
-   * Inside `edit()`, changes made so far are visible (dirty read), and the node is writable. Throws if the "identifier"
-   * is used by multiple nodes, "@id" always takes precedence over "identifier".
+   * Inside `edit()`, changes made so far are visible (dirty read), and the node is writable. Throws if the identifier is
+   * held by multiple nodes, either as "identifier" or as "@id" of one node and "identifier" of another.
    *
    * @param identifier
    * @returns The node with either "@id" or "identifier" matching the passing argument, otherwise, `undefined` if not found.

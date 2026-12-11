@@ -145,7 +145,7 @@ scenario(
 );
 
 scenario(
-  'insertNode() with "@id" used as an alias should work until edit() ends',
+  'insertNode() with "@id" used as an alias should not throw until edit() ends',
   bdd => {
     const withAlias = bdd
       .given('a graph with a conversation', createConversationGraph)
@@ -160,21 +160,33 @@ scenario(
     withAlias
       .when('a node is inserted with "@id" of the alias, and the alias is given up', ({ controller, graph }) => {
         let queriedInsideEdit: Node | undefined;
+        let queryErrorBeforeGiveUp: unknown;
 
         controller.edit(({ insertNode }) => {
           const node = insertNode('_:this-is-identifier-not-at-id');
 
           node['@type'].add('Message');
 
-          queriedInsideEdit = graph.queryByIdentifier('_:this-is-identifier-not-at-id');
+          // Ambiguous: held as "@id" by the inserted node and as "identifier" by the message.
+          queryErrorBeforeGiveUp = captureError(() => graph.queryByIdentifier('_:this-is-identifier-not-at-id'));
 
           // Give way by renaming the alias.
           graph.queryByIdentifier('_:message-1')!.identifier = new Set(['_:another-identifier']);
+
+          queriedInsideEdit = graph.queryByIdentifier('_:this-is-identifier-not-at-id');
         });
 
-        return { queriedInsideEdit };
+        return { queriedInsideEdit, queryErrorBeforeGiveUp };
       })
-      .then('should query the inserted node inside edit()', (_, { queriedInsideEdit }) =>
+      .then('query before giving up the alias should throw', (_, { queryErrorBeforeGiveUp }) =>
+        assert.throws(
+          () => {
+            throw queryErrorBeforeGiveUp;
+          },
+          { message: '"@id" of "_:this-is-identifier-not-at-id" is already used as "identifier" by node "_:message-1"' }
+        )
+      )
+      .and('should query the inserted node inside edit() after giving up the alias', (_, { queriedInsideEdit }) =>
         assert.equal(queriedInsideEdit?.['@id'], '_:this-is-identifier-not-at-id')
       )
       .and('should query the inserted node after edit()', ({ graph }, { queriedInsideEdit }) =>
@@ -326,6 +338,7 @@ scenario(
     bdd
       .given('a graph with a conversation', createConversationGraph)
       .when('an alias conflicts with "@id" of another node', ({ controller, graph }) => {
+        let queryError: unknown;
         let runUntilHere = false;
 
         const editError = captureError(() =>
@@ -333,12 +346,22 @@ scenario(
             graph.queryByIdentifier('_:message-2')!.identifier = new Set(['_:message-1']);
 
             runUntilHere = true;
+
+            queryError = captureError(() => graph.queryByIdentifier('_:message-1'));
           })
         );
 
-        return { editError, runUntilHere };
+        return { editError, queryError, runUntilHere };
       })
       .then('should not throw immediately', (_, { runUntilHere }) => assert.equal(runUntilHere, true))
+      .and('query inside edit() should throw', (_, { queryError }) =>
+        assert.throws(
+          () => {
+            throw queryError;
+          },
+          { message: '"identifier" of "_:message-1" is already used as "@id" by another node' }
+        )
+      )
       .and('edit() should throw', (_, { editError }) =>
         assert.throws(
           () => {

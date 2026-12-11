@@ -302,7 +302,7 @@ class Graph extends EventTarget {
     }
 
     for (const node of state.dirtyNodes) {
-      nodeIsDeleted(node) || this.#assertNode(node);
+      nodeIsDeleted(node) || this.#assertNodeIntegrity(node);
     }
 
     // References to existing nodes are always linked, only pending links could reference non-existent nodes.
@@ -320,7 +320,7 @@ class Graph extends EventTarget {
    * Immediate (fail-fast) assertions are not re-run, every write is validated when written. Custom properties are not
    * asserted.
    */
-  #assertNode(node: NodeImpl): void {
+  #assertNodeIntegrity(node: NodeImpl): void {
     const atId = node['@id'];
     const aliasMap = this.#identifierAliasMap;
 

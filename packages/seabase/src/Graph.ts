@@ -1,8 +1,6 @@
 import { Symbol as UndoableSymbol, UndoableUnorderedMap } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import assertAtIdNotUsed from './assertion/immediate/assertAtIdNotUsed.ts';
-import assertAliasesNotUsedAsAtId from './assertion/postEdit/assertAliasesNotUsedAsAtId.ts';
-import assertAtIdNotAliased from './assertion/postEdit/assertAtIdNotAliased.ts';
 import assertAtTypeNotEmpty from './assertion/postEdit/assertAtTypeNotEmpty.ts';
 import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReferenced.ts';
 import assertPartExists from './assertion/postEdit/assertPartExists.ts';
@@ -82,11 +80,12 @@ type TransactionState = {
    */
   readonly allPendingLinks: Map<NodeIdentifier, Map<string, PendingLink>>;
   /**
-   * Aliases added to or removed from any node during this transaction, mapped to "@id" of nodes which held them.
+   * Identifiers ("@id" or "identifier") touched during this transaction, mapped to "@id" of nodes currently holding them.
    *
-   * The alias map is not modified until the transaction ends, dirty aliases are resolved by their current holders.
+   * Holders are ordered by time of claim, a node holds its "@id" if the holder is the identifier itself.
+   * The alias map is not modified until the transaction ends, conflicts (multiple holders) are thrown when it ends.
    */
-  readonly dirtyAliases: Map<NodeIdentifier, Set<NodeIdentifier>>;
+  readonly dirtyIdentifiers: Map<NodeIdentifier, Set<NodeIdentifier>>;
   /**
    * Nodes modified during this transaction, including nodes modified by auto-inverse and deleted nodes.
    *
@@ -159,7 +158,7 @@ class Graph extends EventTarget {
     const state: TransactionState = {
       affectedNodeIdentifiers: new Set(),
       allPendingLinks: new Map(),
-      dirtyAliases: new Map(),
+      dirtyIdentifiers: new Map(),
       dirtyNodes: new Set()
     };
 
@@ -234,9 +233,11 @@ class Graph extends EventTarget {
 
     if (node.identifier) {
       for (const alias of node.identifier) {
-        this.#markAliasDirty(state, alias, atId);
+        this.#touchIdentifier(state, alias).delete(atId);
       }
     }
+
+    this.#touchIdentifier(state, atId).delete(atId);
 
     // Auto-inverse: parents no longer have this node as a child, and children no longer have this node as a parent.
     // The deleted node itself is not modified, it is restored as-is on rollback.
@@ -267,6 +268,9 @@ class Graph extends EventTarget {
 
     const node = new NodeImpl(atId, this.#nodeOwner);
 
+    // Claims after existing holders, if any, it conflicts with them.
+    this.#touchIdentifier(state, atId).add(atId);
+
     // New node is restored as deleted on rollback.
     state.dirtyNodes.add(node);
     this.#store.set(atId, { node });
@@ -282,7 +286,9 @@ class Graph extends EventTarget {
 
     if (key === 'identifier') {
       state.affectedNodeIdentifiers.add(value);
-      this.#markAliasDirty(state, value, atId);
+      const holderAtIds = this.#touchIdentifier(state, value);
+
+      added ? holderAtIds.add(atId) : holderAtIds.delete(atId);
     } else {
       // Auto-inverse: if this node added/removed a child, the child should add/remove this node as a parent, and vice versa.
       added ? this.#linkPart(state, atId, key, value) : this.#unlinkPart(state, atId, key, value);
@@ -301,26 +307,15 @@ class Graph extends EventTarget {
       }
     }
 
-    // Maps dirty aliases to their holders, throws if held by multiple nodes.
-    // Aliases used as "@id" are still mapped, so the "@id" of an inserted node is asserted against them.
-    for (const [alias, holderAtIds] of state.dirtyAliases) {
-      const holderAtId = this.#resolveAliasHolder(alias, holderAtIds);
-
-      holderAtId ? aliasMap.set(alias, holderAtId) : aliasMap.delete(alias);
-    }
-
     for (const node of state.dirtyNodes) {
       nodeIsDeleted(node) || this.#assertNodeIntegrity(node);
     }
 
-    // "@id" and "identifier" (aliases) must be unique across the whole graph.
-    // Aliases are asserted first, an alias added to an existing "@id" should be reported as a bad alias.
-    for (const node of state.dirtyNodes) {
-      nodeIsDeleted(node) || (node.identifier && assertAliasesNotUsedAsAtId(node.identifier, nodes));
-    }
+    // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
+    for (const [identifier, holderAtIds] of state.dirtyIdentifiers) {
+      const holderAtId = getSingleHolder(identifier, holderAtIds);
 
-    for (const node of state.dirtyNodes) {
-      nodeIsDeleted(node) || assertAtIdNotAliased(node['@id'], aliasMap);
+      holderAtId && holderAtId !== identifier ? aliasMap.set(identifier, holderAtId) : aliasMap.delete(identifier);
     }
 
     // References to existing nodes are always linked, only pending links could reference non-existent nodes.
@@ -343,39 +338,19 @@ class Graph extends EventTarget {
     assertNotSelfReferenced(node);
   }
 
-  /** The alias is added to or removed from the node, records the node, and the node holding it before this transaction. */
-  #markAliasDirty(state: TransactionState, alias: NodeIdentifier, atId: NodeIdentifier): void {
-    let holderAtIds = state.dirtyAliases.get(alias);
+  /** Returns current holders of the identifier, seeded with the node holding it when first touched in this transaction. */
+  #touchIdentifier(state: TransactionState, identifier: NodeIdentifier): Set<NodeIdentifier> {
+    let holderAtIds = state.dirtyIdentifiers.get(identifier);
 
     if (!holderAtIds) {
-      const cleanHolderAtId = this.#identifierAliasMap.get(alias);
+      // Untouched identifiers are consistent, they are held by at most one node, either as "@id" or alias.
+      const holderAtId = this.#store.has(identifier) ? identifier : this.#identifierAliasMap.get(identifier);
 
-      holderAtIds = new Set(cleanHolderAtId ? [cleanHolderAtId] : []);
-      state.dirtyAliases.set(alias, holderAtIds);
+      holderAtIds = new Set(holderAtId ? [holderAtId] : []);
+      state.dirtyIdentifiers.set(identifier, holderAtIds);
     }
 
-    holderAtIds.add(atId);
-  }
-
-  /**
-   * Returns "@id" of the node currently holding the alias, throws if held by multiple nodes.
-   *
-   * The node holding it before this transaction comes first, so it is reported as the existing holder.
-   */
-  #resolveAliasHolder(alias: NodeIdentifier, holderAtIds: Iterable<NodeIdentifier>): NodeIdentifier | undefined {
-    let result: NodeIdentifier | undefined;
-
-    for (const holderAtId of holderAtIds) {
-      if (this.#store.get(holderAtId)?.node.identifier?.has(alias)) {
-        if (result) {
-          throw new Error(`"identifier" of "${alias}" is already used by node "${result}"`);
-        }
-
-        result = holderAtId;
-      }
-    }
-
-    return result;
+    return holderAtIds;
   }
 
   /** "@id" was added to the part set of the owner node, add owner "@id" to the inverse part set of the referenced node. */
@@ -432,10 +407,9 @@ class Graph extends EventTarget {
       return entry;
     }
 
-    const holderAtIds = this.#transaction?.dirtyAliases.get(identifier);
-    const atId = holderAtIds
-      ? this.#resolveAliasHolder(identifier, holderAtIds)
-      : this.#identifierAliasMap.get(identifier);
+    // Not held as "@id", other holders are holding it as alias.
+    const holderAtIds = this.#transaction?.dirtyIdentifiers.get(identifier);
+    const atId = holderAtIds ? getSingleHolder(identifier, holderAtIds) : this.#identifierAliasMap.get(identifier);
 
     return atId && this.#store.get(atId);
   }
@@ -469,6 +443,28 @@ class Graph extends EventTarget {
     // TODO: Handle descending order, cheaply.
     return this.#queryEntryByIdentifier(identifier)?.sortedPartIds?.values() ?? EMPTY_ITERATOR;
   }
+}
+
+/** Returns the only holder of the identifier, throws if held by multiple nodes, the earliest holder is reported as the existing one. */
+function getSingleHolder(
+  identifier: NodeIdentifier,
+  holderAtIds: ReadonlySet<NodeIdentifier>
+): NodeIdentifier | undefined {
+  if (holderAtIds.size > 1) {
+    const [existingHolderAtId, otherHolderAtId] = holderAtIds;
+
+    if (existingHolderAtId === identifier) {
+      throw new Error(`"identifier" of "${identifier}" is already used as "@id" by another node`);
+    } else if (otherHolderAtId === identifier) {
+      throw new Error(`"@id" of "${identifier}" is already used as "identifier" by node "${existingHolderAtId}"`);
+    }
+
+    throw new Error(`"identifier" of "${identifier}" is already used by node "${existingHolderAtId}"`);
+  }
+
+  const [holderAtId] = holderAtIds;
+
+  return holderAtId;
 }
 
 const getSortedPartsInitSchema = object({

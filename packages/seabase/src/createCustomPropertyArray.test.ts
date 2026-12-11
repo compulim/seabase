@@ -18,7 +18,7 @@ const INITIAL_VALUES: readonly CustomPropertyValue[] = Object.freeze(['a', 'b', 
 
 function createSubject(values: readonly CustomPropertyValue[] = INITIAL_VALUES): Subject {
   const subject: Subject = {
-    ...createCustomPropertyArray('name', values, () => {
+    ...createCustomPropertyArray('_:node', 'name', values, () => {
       subject.writeCount++;
 
       if (!subject.writable) {
@@ -659,7 +659,7 @@ scenario(
       .then('should return the exposed array', ({ exposed }, operation) => expect(operation(exposed)).toBe(exposed))
       .and('should validate elements pushed to the returned array', ({ exposed }, operation) => {
         expect(() => (operation(exposed) as unknown[]).push({})).toThrow(
-          'Element of "name" must be a boolean, number, or string'
+          'Element of "name" must be a boolean, number, string, or node reference'
         );
         expect(exposed).not.toContainEqual({});
       })
@@ -717,7 +717,9 @@ scenario(
       .then('should return the wrapper', ({ wrapper }, result) => expect(result).toBe(wrapper))
       .and('should reverse the array', ({ subject }) => expect([...subject.exposed]).toEqual(['c', 'b', 'a']))
       .and('should validate elements pushed to the wrapper', ({ subject, wrapper }) => {
-        expect(() => wrapper.push({} as string)).toThrow('Element of "name" must be a boolean, number, or string');
+        expect(() => wrapper.push({} as string)).toThrow(
+          'Element of "name" must be a boolean, number, string, or node reference'
+        );
         expect([...subject.exposed]).toEqual(['c', 'b', 'a']);
       })
       .and('should call onWrite() when writing to the wrapper', ({ subject, wrapper }) => {

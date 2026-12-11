@@ -23,10 +23,19 @@ import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
  * - `identifier`, optional, must not contain `@id`
  * - `temporal`, optional, ISO timestamp string, e.g. `"2000-01-02T03:04:05.678Z"`
  *
- * Other properties are custom properties, their values must be array of `boolean`, `number`, or `string`.
+ * Other properties are custom properties, their values must be array of `boolean`, `number`, `string`, or node reference.
  *
  * Elements of custom property arrays are validated on every write, invalid writes throw immediately and leave the array
- * unchanged, elements must be `boolean`, `number` (except `NaN`), or `string`.
+ * unchanged, elements must be `boolean`, `number` (except `NaN`), `string`, or node reference.
+ *
+ * Node reference is a blank node, a strict object with "@id" only, e.g. `{ "@id": "_:person-1" }`:
+ *
+ * - other properties (including `@type`) are not allowed, referencing by `identifier` (alias) is not allowed
+ * - must not reference the node itself, it throws immediately
+ * - node references are copied into frozen objects when written
+ * - referenced nodes must exist by their "@id" when `edit()` ends, they could be inserted later in the same `edit()`
+ * - unlike `hasPart`/`isPartOf`, it is not auto-inversed, deleting a referenced node fails the `edit()`, unless all
+ *   references to it are removed in the same `edit()`
  *
  * Holes and `undefined` are allowed inside `edit()`, they are removed when `edit()` finishes:
  *

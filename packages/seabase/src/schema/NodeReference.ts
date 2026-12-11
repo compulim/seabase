@@ -8,6 +8,6 @@ const nodeReferenceSchema = strictObject(
   'Node reference must be a blank node'
 );
 
-type NodeReference = InferOutput<typeof nodeIdentifierSchema>;
+type NodeReference = Readonly<InferOutput<typeof nodeReferenceSchema>>;
 
 export { nodeReferenceSchema, type NodeReference };

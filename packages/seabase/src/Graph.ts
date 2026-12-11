@@ -9,6 +9,7 @@ import {
   addPart as nodeAddPart,
   commit as nodeCommit,
   deletePart as nodeDeletePart,
+  forEachReference as nodeForEachReference,
   housekeep as nodeHousekeep,
   NodeImpl,
   isDeleted as nodeIsDeleted,
@@ -17,7 +18,7 @@ import {
   type NodeOwner,
   type PartPropertyKey
 } from './NodeImpl.ts';
-import { EMPTY_ITERATOR } from './noOp.ts';
+import { EMPTY_ITERATOR, EMPTY_SET } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
 import allIdenitifers from './schema/private/allIdentifiers.ts';
 
@@ -79,6 +80,8 @@ type TransactionState = {
    * Links of the same referenced node are keyed by JSON of `[key, ownerAtId]`, so a part referenced multiple times is linked once.
    */
   readonly allPendingLinks: Map<NodeIdentifier, Map<string, PendingLink>>;
+  /** "@id" of nodes deleted during this transaction, they could be inserted again in the same transaction. */
+  readonly deletedAtIds: Set<NodeIdentifier>;
   /**
    * Identifiers ("@id" or "identifier") touched during this transaction, mapped to "@id" of nodes currently holding them.
    *
@@ -134,7 +137,19 @@ class Graph extends EventTarget {
 
   /** Maps "identifier" (alias) to "@id". */
   #identifierAliasMap = new UndoableUnorderedMap<NodeIdentifier, NodeIdentifier>();
+  /**
+   * Maps "@id" of a node to the number of nodes referencing it via node reference (blank node) of custom properties.
+   *
+   * Deleting a node which is still referenced fails the transaction, it is cheap to check without scanning other nodes.
+   */
+  #incomingReferenceCounts = new UndoableUnorderedMap<NodeIdentifier, number>();
   #nodeOwner: NodeOwner;
+  /**
+   * Maps "@id" of a node to "@id" of nodes it references via node reference (blank node) of custom properties.
+   *
+   * Values are never modified in-place, they are replaced, so they are restored with the map on rollback.
+   */
+  #outgoingReferences = new UndoableUnorderedMap<NodeIdentifier, ReadonlySet<NodeIdentifier>>();
   /** Maps "@id" to graph entry. */
   #store = new UndoableUnorderedMap<NodeIdentifier, GraphEntry>();
   /** State of the current `edit()`, `undefined` if not editing. */
@@ -158,6 +173,7 @@ class Graph extends EventTarget {
     const state: TransactionState = {
       affectedNodeIdentifiers: new Set(),
       allPendingLinks: new Map(),
+      deletedAtIds: new Set(),
       dirtyIdentifiers: new Map(),
       dirtyNodes: new Set()
     };
@@ -195,6 +211,8 @@ class Graph extends EventTarget {
       }
 
       this.#identifierAliasMap[UndoableSymbol.restore]();
+      this.#incomingReferenceCounts[UndoableSymbol.restore]();
+      this.#outgoingReferences[UndoableSymbol.restore]();
       this.#store[UndoableSymbol.restore]();
 
       throw error;
@@ -208,6 +226,8 @@ class Graph extends EventTarget {
     }
 
     this.#identifierAliasMap[UndoableSymbol.checkpoint]();
+    this.#incomingReferenceCounts[UndoableSymbol.checkpoint]();
+    this.#outgoingReferences[UndoableSymbol.checkpoint]();
     this.#store[UndoableSymbol.checkpoint]();
 
     const { affectedNodeIdentifiers } = state;
@@ -254,6 +274,7 @@ class Graph extends EventTarget {
     this.#store.delete(atId);
 
     // Deletion is restored on rollback.
+    state.deletedAtIds.add(atId);
     state.dirtyNodes.add(node);
     nodeMarkDeleted(node);
 
@@ -295,7 +316,7 @@ class Graph extends EventTarget {
     }
   }
 
-  /** When the transactor returns: housekeeps and asserts modified nodes, and asserts all parts exist. */
+  /** When the transactor returns: housekeeps and asserts modified nodes, and asserts all parts and references exist. */
   #finalizeTransaction(state: TransactionState): void {
     const aliasMap = this.#identifierAliasMap;
     const nodes = this.#store;
@@ -326,6 +347,88 @@ class Graph extends EventTarget {
         nodes.get(ownerAtId)?.node[key]?.has(partId) && assertPartExists(ownerAtId, key, partId, nodes, aliasMap);
       }
     }
+
+    this.#updateReferences(state);
+  }
+
+  /**
+   * Updates the reference index with node references (blank node) of modified nodes, then asserts referenced nodes exist.
+   *
+   * Only modified nodes are scanned. Unmodified nodes could only reference a missing node if it is deleted, which is
+   * checked via the reference count of deleted nodes, without scanning their referrers.
+   */
+  #updateReferences(state: TransactionState): void {
+    const aliasMap = this.#identifierAliasMap;
+    const nodes = this.#store;
+
+    // Deleted nodes no longer reference other nodes. A node could be deleted and inserted again with the same "@id",
+    // references of the deleted node are removed first, then references of the inserted node are added.
+    for (const atId of state.deletedAtIds) {
+      this.#setOutgoingReferences(atId, EMPTY_SET);
+    }
+
+    for (const node of state.dirtyNodes) {
+      if (!nodeIsDeleted(node)) {
+        const ownerAtId = node['@id'];
+        let referencedAtIds: Set<NodeIdentifier> | undefined;
+
+        nodeForEachReference(node, (key, referencedAtId) => {
+          assertPartExists(ownerAtId, key, referencedAtId, nodes, aliasMap);
+
+          (referencedAtIds ??= new Set()).add(referencedAtId);
+        });
+
+        this.#setOutgoingReferences(ownerAtId, referencedAtIds ?? EMPTY_SET);
+      }
+    }
+
+    // Unlike auto-inverse of parts, references to deleted nodes are not removed, userland must remove them manually.
+    for (const atId of state.deletedAtIds) {
+      if (!nodes.has(atId) && this.#incomingReferenceCounts.has(atId)) {
+        this.#throwReferencedNodeNotExist(atId);
+      }
+    }
+  }
+
+  /** Replaces "@id" of nodes referenced by the node, and updates reference counts of referenced nodes. */
+  #setOutgoingReferences(ownerAtId: NodeIdentifier, referencedAtIds: ReadonlySet<NodeIdentifier>): void {
+    const counts = this.#incomingReferenceCounts;
+    const outgoingReferences = this.#outgoingReferences;
+    const previousAtIds = outgoingReferences.get(ownerAtId) ?? EMPTY_SET;
+
+    if (!previousAtIds.size && !referencedAtIds.size) {
+      return;
+    }
+
+    for (const atId of previousAtIds) {
+      if (!referencedAtIds.has(atId)) {
+        const count = counts.get(atId)! - 1;
+
+        count ? counts.set(atId, count) : counts.delete(atId);
+      }
+    }
+
+    for (const atId of referencedAtIds) {
+      previousAtIds.has(atId) || counts.set(atId, (counts.get(atId) ?? 0) + 1);
+    }
+
+    referencedAtIds.size ? outgoingReferences.set(ownerAtId, referencedAtIds) : outgoingReferences.delete(ownerAtId);
+  }
+
+  /** Throws with the node referencing the non-existent node, scans the reference index, only called on failure. */
+  #throwReferencedNodeNotExist(atId: NodeIdentifier): never {
+    for (const [ownerAtId, referencedAtIds] of this.#outgoingReferences) {
+      if (referencedAtIds.has(atId)) {
+        const owner = this.#store.get(ownerAtId)?.node;
+
+        owner &&
+          nodeForEachReference(owner, (key, referencedAtId) => {
+            referencedAtId === atId && assertPartExists(ownerAtId, key, atId, this.#store, this.#identifierAliasMap);
+          });
+      }
+    }
+
+    throw new Error(`Node "${atId}" does not exist but is still referenced`);
   }
 
   /**

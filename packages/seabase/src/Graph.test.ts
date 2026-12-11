@@ -485,7 +485,10 @@ scenario(
       })
 
       .then('should throw immediately', (_, { writeError }) =>
-        expect(writeError).toHaveProperty('message', 'Value of "name" must be an array of boolean, number, or string')
+        expect(writeError).toHaveProperty(
+          'message',
+          'Value of "name" must be an array of boolean, number, string, or node reference'
+        )
       )
       .and('edit() should throw the same error', (_, { editError, writeError }) => expect(editError).toBe(writeError))
       .and('should not add the node', ({ graph }) => expect(graph.queryByIdentifier('_:person')).toBeUndefined());
@@ -872,7 +875,10 @@ scenario(
       )
 
       .then('should throw immediately', (_, { writeError }) =>
-        expect(writeError).toHaveProperty('message', 'Element of "name" must be a boolean, number, or string')
+        expect(writeError).toHaveProperty(
+          'message',
+          'Element of "name" must be a boolean, number, string, or node reference'
+        )
       )
       .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())
       .and('should not push the invalid value', ({ graph }) =>
@@ -900,7 +906,7 @@ scenario(
       .then('should throw immediately', (_, { writeError }) =>
         expect(writeError).toHaveProperty(
           'message',
-          'Value of "nickname" must be an array of boolean, number, or string'
+          'Value of "nickname" must be an array of boolean, number, string, or node reference'
         )
       )
       .and('edit() should not throw', (_, { editError }) => expect(editError).toBeUndefined())

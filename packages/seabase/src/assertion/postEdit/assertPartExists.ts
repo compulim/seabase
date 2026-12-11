@@ -1,15 +1,16 @@
 import { type NodeIdentifier } from '../../schema/NodeIdentifier.ts';
 
-type PartKey = 'hasPart' | 'isPartOf';
-
 /**
- * Nodes referenced by "hasPart" or "isPartOf" must exist by their "@id" when the transaction is committed.
+ * Nodes referenced by "hasPart", "isPartOf", or node references (blank node) of custom properties must exist by their
+ * "@id" when the transaction is committed.
  *
+ * @param key Key of the property referencing the node, e.g. "hasPart", "isPartOf", or a custom property.
+
  * @param aliasMap Maps alias to "@id" of the node owning the alias.
  */
 export default function assertPartExists(
   ownerAtId: NodeIdentifier,
-  key: PartKey,
+  key: string,
   partId: NodeIdentifier,
   nodes: ReadonlyMap<NodeIdentifier, unknown>,
   aliasMap: ReadonlyMap<NodeIdentifier, NodeIdentifier>

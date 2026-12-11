@@ -442,11 +442,11 @@ scenario(
           graph.queryByIdentifier('_:message-2')!.identifier = new Set(['urn:message:a']);
 
           assert.throws(() => graph.queryByIdentifier('urn:message:a'), {
-            message: '"identifier" of "urn:message:a" is used by multiple nodes'
+            message: '"identifier" of "urn:message:a" is already used by node "_:message-1"'
           });
 
           assert.throws(() => deleteNode('urn:message:a'), {
-            message: '"identifier" of "urn:message:a" is used by multiple nodes'
+            message: '"identifier" of "urn:message:a" is already used by node "_:message-1"'
           });
 
           // Resolve the conflict.

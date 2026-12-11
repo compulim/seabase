@@ -1,7 +1,7 @@
 import { Symbol as UndoableSymbol, UndoableUnorderedMap } from '@compulim/undoability';
 import { boolean, literal, object, optional, parse, type InferOutput } from 'valibot';
 import assertAtIdNotUsed from './assertion/immediate/assertAtIdNotUsed.ts';
-import assertAliasesUnique from './assertion/postEdit/assertAliasesUnique.ts';
+import assertAliasesNotUsedAsAtId from './assertion/postEdit/assertAliasesNotUsedAsAtId.ts';
 import assertAtIdNotAliased from './assertion/postEdit/assertAtIdNotAliased.ts';
 import assertAtTypeNotEmpty from './assertion/postEdit/assertAtTypeNotEmpty.ts';
 import assertNotSelfReferenced from './assertion/postEdit/assertNotSelfReferenced.ts';
@@ -301,9 +301,9 @@ class Graph extends EventTarget {
       }
     }
 
-    // Maps dirty aliases to one of their holders, other holders and aliases used as "@id" are thrown by assertions.
+    // Maps dirty aliases to their holders, throws if held by multiple nodes. Aliases used as "@id" are thrown by assertions.
     for (const [alias, holderAtIds] of state.dirtyAliases) {
-      const [holderAtId] = this.#resolveAliasHolders(alias, holderAtIds);
+      const holderAtId = this.#resolveAliasHolder(alias, holderAtIds);
 
       holderAtId && !nodes.has(alias) ? aliasMap.set(alias, holderAtId) : aliasMap.delete(alias);
     }
@@ -336,7 +336,7 @@ class Graph extends EventTarget {
 
     // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
     assertAtIdNotAliased(atId, aliasMap);
-    node.identifier && assertAliasesUnique(atId, node.identifier, this.#store, aliasMap);
+    node.identifier && assertAliasesNotUsedAsAtId(node.identifier, this.#store);
   }
 
   /** The alias is added to or removed from the node, records the node, and the node holding it before this transaction. */
@@ -353,12 +353,22 @@ class Graph extends EventTarget {
     holderAtIds.add(atId);
   }
 
-  /** Returns "@id" of nodes currently holding the alias, the node holding it before this transaction comes first. */
-  #resolveAliasHolders(alias: NodeIdentifier, holderAtIds: Iterable<NodeIdentifier>): NodeIdentifier[] {
-    const result: NodeIdentifier[] = [];
+  /**
+   * Returns "@id" of the node currently holding the alias, throws if held by multiple nodes.
+   *
+   * The node holding it before this transaction comes first, so it is reported as the existing holder.
+   */
+  #resolveAliasHolder(alias: NodeIdentifier, holderAtIds: Iterable<NodeIdentifier>): NodeIdentifier | undefined {
+    let result: NodeIdentifier | undefined;
 
     for (const holderAtId of holderAtIds) {
-      this.#store.get(holderAtId)?.node.identifier?.has(alias) && result.push(holderAtId);
+      if (this.#store.get(holderAtId)?.node.identifier?.has(alias)) {
+        if (result) {
+          throw new Error(`"identifier" of "${alias}" is already used by node "${result}"`);
+        }
+
+        result = holderAtId;
+      }
     }
 
     return result;
@@ -419,19 +429,9 @@ class Graph extends EventTarget {
     }
 
     const holderAtIds = this.#transaction?.dirtyAliases.get(identifier);
-    let atId: NodeIdentifier | undefined;
-
-    if (holderAtIds) {
-      const resolvedAtIds = this.#resolveAliasHolders(identifier, holderAtIds);
-
-      if (resolvedAtIds.length > 1) {
-        throw new Error(`"identifier" of "${identifier}" is used by multiple nodes`);
-      }
-
-      atId = resolvedAtIds[0];
-    } else {
-      atId = this.#identifierAliasMap.get(identifier);
-    }
+    const atId = holderAtIds
+      ? this.#resolveAliasHolder(identifier, holderAtIds)
+      : this.#identifierAliasMap.get(identifier);
 
     return atId && this.#store.get(atId);
   }
@@ -440,7 +440,7 @@ class Graph extends EventTarget {
    * Query the node with either "@id" or "identifier" (alias) matching the passing argument.
    *
    * Inside `edit()`, changes made so far are visible (dirty read), and the node is writable. Throws if the "identifier"
-   * is being used by multiple nodes, "@id" always takes precedence over "identifier".
+   * is used by multiple nodes, "@id" always takes precedence over "identifier".
    *
    * @param identifier
    * @returns The node with either "@id" or "identifier" matching the passing argument, otherwise, `undefined` if not found.

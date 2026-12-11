@@ -140,3 +140,21 @@ graph.edit(({ insertNode }) => {
   }
 });
 ```
+
+## Throw on self-reference
+
+Similar to `hasPart`/`isPartOf`, reference the node itself throw immediately.
+
+```ts
+graph.edit(({ insertNode }) => {
+  const person = insertNode('_:person-1');
+
+  person['@type'] = 'Person';
+
+  try {
+    person.children = [{ '@id': '_:person-1' }];
+  } catch {
+    // Throw immediately, cannot reference the node itself.
+  }
+});
+```

@@ -25,6 +25,27 @@ graph.edit(({ insertNode }) => {
 assert.deepEqual(graph.queryByIdentifier('_:message-1'), [{ '@id': '_:person-1' }])
 ```
 
+### Another similar case
+
+```ts
+graph.edit(({ insertNode }) => {
+  const person = insertNode('_:person-1')
+
+  person['@type'] = 'Person';
+});
+
+graph.edit(({ insertNode }) => {
+  const message = insertNode('_:message-1');
+
+  message['@type'] = 'Message';
+  message.sender = [{ '@id': '_:person-1' }];
+
+  // When edit() ends, make sure all referenced node exists.
+});
+
+assert.deepEqual(graph.queryByIdentifier('_:message-1'), [{ '@id': '_:person-1' }])
+```
+
 ## Non-existent node
 
 ```ts

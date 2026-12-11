@@ -36,7 +36,7 @@ type NodeCommitMode = typeof UndoableSymbol.checkpoint | typeof UndoableSymbol.r
 /** Set-valued properties of identifiers, changes are notified to the owner, e.g. to maintain aliases and auto-inverse parts. */
 type LinkPropertyKey = 'hasPart' | 'identifier' | 'isPartOf';
 
-type PartKey = 'hasPart' | 'isPartOf';
+type PartPropertyKey = 'hasPart' | 'isPartOf';
 
 /** Owner of the node (i.e. the graph), it decides when the node is writable and reacts to changes. */
 type NodeOwner = {
@@ -65,7 +65,7 @@ const PRESENCE_BITS = Object.freeze({
   isPartOf: PRESENCE_IS_PART_OF
 } as const satisfies Record<LinkPropertyKey, number>);
 
-const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
+const STANDARD_PROPERTY_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
 
 /**
  * Set-valued property of a node, e.g. "@type", "hasPart", "identifier", and "isPartOf".
@@ -151,9 +151,9 @@ function unwrap(node: NodeImpl): NodeImpl {
   return (node as unknown as { [TARGET]: NodeImpl })[TARGET];
 }
 
-let _addPart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
+let _addPart: (node: NodeImpl, key: PartPropertyKey, identifier: NodeIdentifier) => boolean;
 let _commit: (node: NodeImpl, mode: NodeCommitMode) => void;
-let _deletePart: (node: NodeImpl, key: PartKey, identifier: NodeIdentifier) => boolean;
+let _deletePart: (node: NodeImpl, key: PartPropertyKey, identifier: NodeIdentifier) => boolean;
 let _housekeep: (node: NodeImpl) => void;
 let _isDeleted: (node: NodeImpl) => boolean;
 let _markDeleted: (node: NodeImpl) => void;
@@ -291,7 +291,7 @@ class NodeImpl implements Node {
         } else if (typeof key === 'string') {
           target.#assertNotDeleted();
 
-          if (!STANDARD_KEYS.has(key)) {
+          if (!STANDARD_PROPERTY_KEYS.has(key)) {
             const customProperty = target.#customProperties?.get(key);
 
             if (customProperty) {
@@ -318,7 +318,7 @@ class NodeImpl implements Node {
         if (typeof key === 'string') {
           target.#assertNotDeleted();
 
-          if (STANDARD_KEYS.has(key) || target.#hasOwn(key)) {
+          if (STANDARD_PROPERTY_KEYS.has(key) || target.#hasOwn(key)) {
             return target.#hasOwn(key);
           }
         }
@@ -483,12 +483,12 @@ class NodeImpl implements Node {
 
   /** Removes a standard or custom property. */
   #delete(key: string): void {
-    STANDARD_KEYS.has(key) ? (this[key] = undefined) : this.#setCustomProperty(key, undefined);
+    STANDARD_PROPERTY_KEYS.has(key) ? (this[key] = undefined) : this.#setCustomProperty(key, undefined);
   }
 
   /** Gets a standard or custom property. */
   #get(key: string): unknown {
-    return STANDARD_KEYS.has(key) ? this[key] : this.#customProperties?.get(key)?.exposed;
+    return STANDARD_PROPERTY_KEYS.has(key) ? this[key] : this.#customProperties?.get(key)?.exposed;
   }
 
   #hasOwn(key: string): boolean {
@@ -530,7 +530,7 @@ class NodeImpl implements Node {
 
   /** Sets a standard property via its setter, or a custom property. */
   #set(key: string, value: unknown): void {
-    STANDARD_KEYS.has(key) ? (this[key] = value) : this.#setCustomProperty(key, value);
+    STANDARD_PROPERTY_KEYS.has(key) ? (this[key] = value) : this.#setCustomProperty(key, value);
   }
 
   #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomPropertyArray {
@@ -655,7 +655,7 @@ class NodeImpl implements Node {
  *
  * Returns `true` if it was added.
  */
-function addPart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
+function addPart(node: NodeImpl, key: PartPropertyKey, identifier: NodeIdentifier): boolean {
   return _addPart(node, key, identifier);
 }
 
@@ -670,7 +670,7 @@ function commit(node: NodeImpl, mode: NodeCommitMode): void {
  *
  * Returns `true` if it was deleted.
  */
-function deletePart(node: NodeImpl, key: PartKey, identifier: NodeIdentifier): boolean {
+function deletePart(node: NodeImpl, key: PartPropertyKey, identifier: NodeIdentifier): boolean {
   return _deletePart(node, key, identifier);
 }
 
@@ -706,5 +706,5 @@ export {
   type LinkPropertyKey,
   type NodeCommitMode,
   type NodeOwner,
-  type PartKey as PartPropertyKey
+  type PartPropertyKey
 };

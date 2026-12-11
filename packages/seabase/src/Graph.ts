@@ -120,8 +120,8 @@ class Graph extends EventTarget {
       beforeWrite: node => {
         this.#assertEditing().dirtyNodes.add(node);
       },
-      onAdd: (node, key, value) => this.onLinkChange(node, key, value, true),
-      onDelete: (node, key, value) => this.onLinkChange(node, key, value, false)
+      onAdd: (node, key, value) => this.#onLinkChange(node, key, value, true),
+      onDelete: (node, key, value) => this.#onLinkChange(node, key, value, false)
     };
 
     graphSource.start({ edit: transactor => this.#edit(transactor) });
@@ -269,7 +269,7 @@ class Graph extends EventTarget {
   }
 
   /** Called by node when an identifier is added to or removed from its "hasPart", "identifier", or "isPartOf". */
-  onLinkChange(node: NodeImpl, key: LinkPropertyKey, value: NodeIdentifier, added: boolean): void {
+  #onLinkChange(node: NodeImpl, key: LinkPropertyKey, value: NodeIdentifier, added: boolean): void {
     const state = this.#assertEditing();
     const atId = node['@id'];
 

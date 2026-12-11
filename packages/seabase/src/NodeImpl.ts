@@ -34,7 +34,7 @@ import { toCustomPropertyValues } from './toCustomPropertyValues.ts';
 type NodeCommitMode = typeof UndoableSymbol.checkpoint | typeof UndoableSymbol.restore;
 
 /** Set-valued properties of identifiers, changes are notified to the owner, e.g. to maintain aliases and auto-inverse parts. */
-type LinkKey = 'hasPart' | 'identifier' | 'isPartOf';
+type NodeIdentifierPropertyKey = 'hasPart' | 'identifier' | 'isPartOf';
 
 type PartKey = 'hasPart' | 'isPartOf';
 
@@ -43,9 +43,9 @@ type NodeOwner = {
   /** Called before every write to the node or its containers, throws if the node is not writable. */
   beforeWrite(node: NodeImpl): void;
   /** Called after an identifier is added to "hasPart", "identifier", or "isPartOf" of the node, not called by friends. */
-  onAdd(node: NodeImpl, key: LinkKey, value: NodeIdentifier): void;
+  onAdd(node: NodeImpl, key: NodeIdentifierPropertyKey, value: NodeIdentifier): void;
   /** Called after an identifier is removed from "hasPart", "identifier", or "isPartOf" of the node, not called by friends. */
-  onDelete(node: NodeImpl, key: LinkKey, value: NodeIdentifier): void;
+  onDelete(node: NodeImpl, key: NodeIdentifierPropertyKey, value: NodeIdentifier): void;
 };
 
 type SetPropertyInit<T> = {
@@ -63,7 +63,7 @@ const PRESENCE_BITS = Object.freeze({
   hasPart: PRESENCE_HAS_PART,
   identifier: PRESENCE_IDENTIFIER,
   isPartOf: PRESENCE_IS_PART_OF
-} as const);
+} as const satisfies Record<NodeIdentifierPropertyKey, number>);
 
 const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
 
@@ -236,7 +236,7 @@ class NodeImpl implements Node {
    *
    * Lazily created and reused across sessions to reduce memory pressure, it is cleared on checkpoint or restore.
    */
-  #dirtyArrays: Set<UndoableArray<CustomPropertyValue>> | undefined;
+  #dirtyCustomPropertyArrays: Set<UndoableArray<CustomPropertyValue>> | undefined;
   /**
    * Keys of custom properties modified since the last checkpoint or restore, empty ones are removed by `housekeep()`.
    *
@@ -248,7 +248,7 @@ class NodeImpl implements Node {
     _addPart = (node, key, identifier) => {
       node = unwrap(node);
 
-      if (!journaledSetAdd(node.#getLinkProperty(key).current, identifier)) {
+      if (!journaledSetAdd(node.#getNodeIdentifierSetProperty(key).current, identifier)) {
         return false;
       }
 
@@ -261,7 +261,7 @@ class NodeImpl implements Node {
       mode === UndoableSymbol.checkpoint ? unwrap(node).#checkpoint() : unwrap(node).#restore();
 
     // Presence is not changed, userland could be holding the set, it becomes absent on `housekeep()` if empty.
-    _deletePart = (node, key, identifier) => journaledSetDelete(unwrap(node).#getLinkProperty(key).current, identifier);
+    _deletePart = (node, key, identifier) => journaledSetDelete(unwrap(node).#getNodeIdentifierSetProperty(key).current, identifier);
 
     _housekeep = node => unwrap(node).#housekeep();
 
@@ -376,27 +376,27 @@ class NodeImpl implements Node {
   }
 
   get hasPart(): Set<NodeIdentifier> | undefined {
-    return this.#getLinkSet('hasPart');
+    return this.#getNodeIdentifierSet('hasPart');
   }
 
   set hasPart(value: unknown) {
-    this.#setLinkSet('hasPart', value);
+    this.#setNodeIdentifierSet('hasPart', value);
   }
 
   get identifier(): Set<NodeIdentifier> | undefined {
-    return this.#getLinkSet('identifier');
+    return this.#getNodeIdentifierSet('identifier');
   }
 
   set identifier(value: unknown) {
-    this.#setLinkSet('identifier', value);
+    this.#setNodeIdentifierSet('identifier', value);
   }
 
   get isPartOf(): Set<NodeIdentifier> | undefined {
-    return this.#getLinkSet('isPartOf');
+    return this.#getNodeIdentifierSet('isPartOf');
   }
 
   set isPartOf(value: unknown) {
-    this.#setLinkSet('isPartOf', value);
+    this.#setNodeIdentifierSet('isPartOf', value);
   }
 
   get temporal(): string | undefined {
@@ -423,7 +423,10 @@ class NodeImpl implements Node {
     this.#owner.beforeWrite(this.#proxy);
   }
 
-  #createNodeIdentifierSetProperty(key: LinkKey, beforeWrite: () => void): SetProperty<NodeIdentifier> {
+  #createNodeIdentifierSetProperty(
+    key: NodeIdentifierPropertyKey,
+    beforeWrite: () => void
+  ): SetProperty<NodeIdentifier> {
     const atId = this.#atId;
     const bit = PRESENCE_BITS[key];
 
@@ -442,19 +445,19 @@ class NodeImpl implements Node {
     });
   }
 
-  #getLinkProperty(key: LinkKey): SetProperty<NodeIdentifier> {
+  #getNodeIdentifierSetProperty(key: NodeIdentifierPropertyKey): SetProperty<NodeIdentifier> {
     return key === 'hasPart' ? this.#hasPart : key === 'isPartOf' ? this.#isPartOf : this.#identifier;
   }
 
-  #getLinkSet(key: LinkKey): Set<NodeIdentifier> | undefined {
-    return this.#presence & PRESENCE_BITS[key] ? this.#getLinkProperty(key).current : undefined;
+  #getNodeIdentifierSet(key: NodeIdentifierPropertyKey): Set<NodeIdentifier> | undefined {
+    return this.#presence & PRESENCE_BITS[key] ? this.#getNodeIdentifierSetProperty(key).current : undefined;
   }
 
   /** Attaches a new set of the values to an optional set property, or removes it if `undefined`. */
-  #setLinkSet(key: LinkKey, value: unknown): void {
+  #setNodeIdentifierSet(key: NodeIdentifierPropertyKey, value: unknown): void {
     this.#beforeWrite();
 
-    const property = this.#getLinkProperty(key);
+    const property = this.#getNodeIdentifierSetProperty(key);
     const bit = PRESENCE_BITS[key];
 
     if (typeof value === 'undefined') {
@@ -534,7 +537,7 @@ class NodeImpl implements Node {
     const customPropertyArray = createCustomPropertyArray(key, values, () => {
       this.#beforeWrite();
 
-      (this.#dirtyArrays ??= new Set()).add(customPropertyArray.array);
+      (this.#dirtyCustomPropertyArrays ??= new Set()).add(customPropertyArray.array);
       (this.#modifiedCustomKeys ??= new Set()).add(key);
     });
 
@@ -607,7 +610,7 @@ class NodeImpl implements Node {
 
     this.#customProperties?.[UndoableSymbol.checkpoint]();
 
-    const dirtyArrays = this.#dirtyArrays;
+    const dirtyArrays = this.#dirtyCustomPropertyArrays;
 
     if (dirtyArrays?.size) {
       for (const array of dirtyArrays) {
@@ -630,7 +633,7 @@ class NodeImpl implements Node {
 
     this.#customProperties?.[UndoableSymbol.restore]();
 
-    const dirtyArrays = this.#dirtyArrays;
+    const dirtyArrays = this.#dirtyCustomPropertyArrays;
 
     if (dirtyArrays?.size) {
       for (const array of dirtyArrays) {
@@ -700,7 +703,7 @@ export {
   markDeleted,
   NodeImpl,
   type CustomPropertyValue,
-  type LinkKey,
+  type NodeIdentifierPropertyKey as LinkKey,
   type NodeCommitMode,
   type NodeOwner,
   type PartKey

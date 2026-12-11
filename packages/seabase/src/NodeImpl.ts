@@ -248,7 +248,7 @@ class NodeImpl implements Node {
     _addPart = (node, key, identifier) => {
       node = unwrap(node);
 
-      if (!journaledSetAdd(node.#getLinkProperty(key).current, identifier)) {
+      if (!journaledSetAdd(node.#getLinkSetProperty(key).current, identifier)) {
         return false;
       }
 
@@ -261,7 +261,7 @@ class NodeImpl implements Node {
       mode === UndoableSymbol.checkpoint ? unwrap(node).#checkpoint() : unwrap(node).#restore();
 
     // Presence is not changed, userland could be holding the set, it becomes absent on `housekeep()` if empty.
-    _deletePart = (node, key, identifier) => journaledSetDelete(unwrap(node).#getLinkProperty(key).current, identifier);
+    _deletePart = (node, key, identifier) => journaledSetDelete(unwrap(node).#getLinkSetProperty(key).current, identifier);
 
     _housekeep = node => unwrap(node).#housekeep();
 
@@ -445,19 +445,19 @@ class NodeImpl implements Node {
     });
   }
 
-  #getLinkProperty(key: LinkPropertyKey): SetProperty<NodeIdentifier> {
+  #getLinkSetProperty(key: LinkPropertyKey): SetProperty<NodeIdentifier> {
     return key === 'hasPart' ? this.#hasPart : key === 'isPartOf' ? this.#isPartOf : this.#identifier;
   }
 
   #getLink(key: LinkPropertyKey): Set<NodeIdentifier> | undefined {
-    return this.#presence & PRESENCE_BITS[key] ? this.#getLinkProperty(key).current : undefined;
+    return this.#presence & PRESENCE_BITS[key] ? this.#getLinkSetProperty(key).current : undefined;
   }
 
   /** Attaches a new set of the values to an optional set property, or removes it if `undefined`. */
   #setLink(key: LinkPropertyKey, value: unknown): void {
     this.#beforeWrite();
 
-    const property = this.#getLinkProperty(key);
+    const property = this.#getLinkSetProperty(key);
     const bit = PRESENCE_BITS[key];
 
     if (typeof value === 'undefined') {

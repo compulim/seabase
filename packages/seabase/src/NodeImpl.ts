@@ -227,10 +227,10 @@ class NodeImpl implements Node {
   #proxy: NodeImpl;
   #temporal: string | undefined;
 
-  #checkpointTemporal: string | undefined;
+  #checkpointedTemporal: string | undefined;
   #deleted = false;
   /** A new node is not checkpointed yet, discarding its changes means it was never created. */
-  #checkpointDeleted = true;
+  #checkpointedDeleted = true;
   /**
    * Arrays modified since the last checkpoint or restore, including those which are no longer attached.
    *
@@ -618,8 +618,8 @@ class NodeImpl implements Node {
     }
 
     this.#modifiedCustomKeys?.clear();
-    this.#checkpointDeleted = this.#deleted;
-    this.#checkpointTemporal = this.#temporal;
+    this.#checkpointedDeleted = this.#deleted;
+    this.#checkpointedTemporal = this.#temporal;
   }
 
   #restore(): void {
@@ -642,8 +642,8 @@ class NodeImpl implements Node {
 
     this.#modifiedCustomKeys?.clear();
     this.#updatePresence();
-    this.#deleted = this.#checkpointDeleted;
-    this.#temporal = this.#checkpointTemporal;
+    this.#deleted = this.#checkpointedDeleted;
+    this.#temporal = this.#checkpointedTemporal;
   }
 }
 

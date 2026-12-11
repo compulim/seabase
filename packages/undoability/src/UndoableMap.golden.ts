@@ -1,14 +1,14 @@
 import { scenario } from '@testduet/given-when-then';
 import assert from 'node:assert';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createUndoableMap } from './createUndoableMap.ts';
+import { UndoableMap } from './UndoableMap.ts';
 import * as Symbol from './symbol.ts';
 
 scenario(
   'Golden stories of UndoableMap',
   bdd => {
     bdd
-      .given('an undoable map', () => createUndoableMap<string, number>())
+      .given('an undoable map', () => new UndoableMap<string, number>())
       .when('set a to 1 without checkpoint', undoableMap => undoableMap.set('a', 1))
       .then('should dirty read', undoableMap => assert.equal(undoableMap.get('a'), 1))
       .when('checkpoint', undoableMap => undoableMap[Symbol.checkpoint]())
@@ -21,11 +21,13 @@ scenario(
       .and('should still have a', undoableMap => assert.deepEqual(Array.from(undoableMap), [['a', 1]]));
 
     bdd
-      .given('an undoable map with a and b', () =>
-        createUndoableMap([
-          ['a', 1],
-          ['b', 2]
-        ])
+      .given(
+        'an undoable map with a and b',
+        () =>
+          new UndoableMap([
+            ['a', 1],
+            ['b', 2]
+          ])
       )
       .when('delete a, update b and set c, then restore', undoableMap => {
         undoableMap.delete('a');
@@ -43,7 +45,7 @@ scenario(
       );
 
     bdd
-      .given('an undoable map', () => createUndoableMap([['a', 1]]))
+      .given('an undoable map', () => new UndoableMap([['a', 1]]))
       .when('adding a property', undoableMap => {
         try {
           (undoableMap as unknown as Record<string, unknown>)['value'] = 1;

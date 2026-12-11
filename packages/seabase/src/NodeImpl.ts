@@ -14,11 +14,11 @@ import {
   type CustomPropertyValue
 } from './createCustomPropertyArray.ts';
 import {
-  add as addToSet,
-  checkpoint as checkpointSet,
-  create as createSet,
-  delete as deleteFromSet,
-  restore as restoreSet,
+  add as journaledSetAdd,
+  checkpoint as journaledSetCheckpoint,
+  create as journaledSetCreate,
+  delete as journaledSetDelete,
+  restore as journaledSetRestore,
   type JournaledSet,
   type JournaledSetHooks
 } from './JournaledSet.ts';
@@ -78,7 +78,7 @@ const STANDARD_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', '
 class SetProperty<T> implements JournaledSetHooks<T> {
   constructor(init: SetPropertyInit<T>) {
     this.#init = init;
-    this.current = this.#checkpointed = createSet<T>(undefined, this);
+    this.current = this.#checkpointed = journaledSetCreate<T>(undefined, this);
   }
 
   /** The set attached to the node. */
@@ -101,7 +101,7 @@ class SetProperty<T> implements JournaledSetHooks<T> {
   };
 
   checkpoint(): void {
-    checkpointSet(this.current);
+    journaledSetCheckpoint(this.current);
 
     this.#checkpointed = this.current;
   }
@@ -109,7 +109,7 @@ class SetProperty<T> implements JournaledSetHooks<T> {
   /** Replaces the attached set with a new set of the values, values must be validated. Net changes are notified. */
   replace(values: ReadonlySet<T>): void {
     const previous = this.current;
-    const next = createSet<T>(values, this);
+    const next = journaledSetCreate<T>(values, this);
     const { onAdd, onDelete } = this.#init;
 
     this.current = next;
@@ -130,7 +130,7 @@ class SetProperty<T> implements JournaledSetHooks<T> {
   restore(): void {
     const checkpointed = this.#checkpointed;
 
-    restoreSet(checkpointed);
+    journaledSetRestore(checkpointed);
 
     this.current = checkpointed;
   }
@@ -244,7 +244,7 @@ class NodeImpl implements Node {
     _addPart = (node, key, identifier) => {
       node = unwrap(node);
 
-      if (!addToSet(node.#getLinkProperty(key).current, identifier)) {
+      if (!journaledSetAdd(node.#getLinkProperty(key).current, identifier)) {
         return false;
       }
 
@@ -257,7 +257,7 @@ class NodeImpl implements Node {
       mode === UndoableSymbol.checkpoint ? unwrap(node).#checkpoint() : unwrap(node).#restore();
 
     // Presence is not changed, userland could be holding the set, it becomes absent on `nodeHousekeep()` if empty.
-    _deletePart = (node, key, identifier) => deleteFromSet(unwrap(node).#getLinkProperty(key).current, identifier);
+    _deletePart = (node, key, identifier) => journaledSetDelete(unwrap(node).#getLinkProperty(key).current, identifier);
 
     _housekeep = node => unwrap(node).#housekeep();
 

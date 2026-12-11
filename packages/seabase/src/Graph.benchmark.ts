@@ -1,6 +1,7 @@
 /// <reference types="node" />
 
 import { Graph, type GraphController } from './Graph.ts';
+import { type Node } from './Node.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 // Run with "npm run benchmark", environment variables:
@@ -12,7 +13,7 @@ import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 type Scenario = {
   readonly name: string;
-  setup(controller: GraphController): () => unknown;
+  setup(init: { readonly controller: GraphController; readonly graph: Graph }): () => unknown;
 };
 
 const DURATION_MS = +(process.env['BENCHMARK_DURATION_MS'] || 200);
@@ -110,10 +111,10 @@ function childId(index: number): NodeIdentifier {
   return `_:m-${index}`;
 }
 
-function createGraph(size: number): GraphController {
+function createGraph(size: number): { readonly controller: GraphController; readonly graph: Graph } {
   let controller: GraphController | undefined;
 
-  new Graph({
+  const graph = new Graph({
     start(c) {
       controller = c;
     }
@@ -123,170 +124,185 @@ function createGraph(size: number): GraphController {
     throw new Error('start() must be called when graph is constructed');
   }
 
-  controller.edit(transaction => {
-    transaction.upsert('_:c-1', () => ({ '@id': '_:c-1', '@type': new Set(['Conversation']) }));
-    transaction.upsert('_:c-2', () => ({ '@id': '_:c-2', '@type': new Set(['Conversation']) }));
+  controller.edit(({ insertNode }) => {
+    insertNode('_:c-1')['@type'].add('Conversation');
+    insertNode('_:c-2')['@type'].add('Conversation');
 
     for (let index = 0; index < size; index++) {
-      transaction.upsert(childId(index), () => ({
-        '@id': childId(index),
-        '@type': new Set(['Message']),
-        isPartOf: new Set(['_:c-1'])
-      }));
+      const node = insertNode(childId(index));
+
+      node['@type'].add('Message');
+      node.isPartOf = new Set(['_:c-1']);
     }
   });
 
-  return controller;
+  return { controller, graph };
+}
+
+function getNode(graph: Graph, identifier: NodeIdentifier): Node {
+  const node = graph.queryByIdentifier(identifier);
+
+  if (!node) {
+    throw new Error(`Node "${identifier}" does not exist`);
+  }
+
+  return node;
 }
 
 const scenarios: readonly Scenario[] = [
   {
     // Baseline: no relationship involved.
     name: 'Insert and delete an unrelated node',
-    setup: controller => () => {
-      controller.edit(transaction =>
-        transaction.upsert('_:new', () => ({ '@id': '_:new', '@type': new Set(['Message']) }))
-      );
-      controller.edit(transaction => transaction.delete('_:new'));
-    }
+    setup:
+      ({ controller }) =>
+      () => {
+        controller.edit(({ insertNode }) => insertNode('_:new')['@type'].add('Message'));
+        controller.edit(({ deleteNode }) => deleteNode('_:new'));
+      }
   },
   {
     name: 'Insert and delete a child',
-    setup: controller => () => {
-      controller.edit(transaction =>
-        transaction.upsert('_:new', () => ({
-          '@id': '_:new',
-          '@type': new Set(['Message']),
-          isPartOf: new Set(['_:c-1'])
-        }))
-      );
-      controller.edit(transaction => transaction.delete('_:new'));
-    }
+    setup:
+      ({ controller }) =>
+      () => {
+        controller.edit(({ insertNode }) => {
+          const node = insertNode('_:new');
+
+          node['@type'].add('Message');
+          node.isPartOf = new Set(['_:c-1']);
+        });
+        controller.edit(({ deleteNode }) => deleteNode('_:new'));
+      }
   },
   {
     name: 'Update a child in-place without changing relationship',
-    setup: controller => {
+    setup: ({ controller, graph }) => {
       let value = 0;
 
       return () =>
-        controller.edit(transaction =>
-          transaction.upsert(childId(0), node => {
-            node!['value'] = [value++];
-
-            return node!;
-          })
-        );
+        controller.edit(() => {
+          getNode(graph, childId(0))['value'] = [value++];
+        });
     }
   },
   {
     name: 'Move a child to another parent and back in-place',
-    setup: controller => () => {
-      for (const [from, to] of [
-        ['_:c-1', '_:c-2'],
-        ['_:c-2', '_:c-1']
-      ] as const) {
-        controller.edit(transaction =>
-          transaction.upsert(childId(0), node => {
-            node!.isPartOf!.delete(from);
-            node!.isPartOf!.add(to);
+    setup:
+      ({ controller, graph }) =>
+      () => {
+        for (const [from, to] of [
+          ['_:c-1', '_:c-2'],
+          ['_:c-2', '_:c-1']
+        ] as const) {
+          controller.edit(() => {
+            const node = getNode(graph, childId(0));
 
-            return node!;
-          })
-        );
+            node.isPartOf!.delete(from);
+            node.isPartOf!.add(to);
+          });
+        }
       }
-    }
   },
   {
-    name: 'Move a child to another parent and back (spread cloned with new Set)',
-    setup: controller => () => {
-      controller.edit(transaction =>
-        transaction.upsert(childId(0), node => ({ ...node!, isPartOf: new Set(['_:c-2']) }))
-      );
-      controller.edit(transaction =>
-        transaction.upsert(childId(0), node => ({ ...node!, isPartOf: new Set(['_:c-1']) }))
-      );
-    }
+    name: 'Move a child to another parent and back (new Set)',
+    setup:
+      ({ controller, graph }) =>
+      () => {
+        controller.edit(() => {
+          getNode(graph, childId(0)).isPartOf = new Set(['_:c-2']);
+        });
+        controller.edit(() => {
+          getNode(graph, childId(0)).isPartOf = new Set(['_:c-1']);
+        });
+      }
   },
   {
     name: 'Update the parent in-place without changing relationship',
-    setup: controller => {
+    setup: ({ controller, graph }) => {
       let value = 0;
 
       return () =>
-        controller.edit(transaction =>
-          transaction.upsert('_:c-1', node => {
-            node!['value'] = [value++];
-
-            return node!;
-          })
-        );
+        controller.edit(() => {
+          getNode(graph, '_:c-1')['value'] = [value++];
+        });
     }
   },
   {
-    name: 'Update the parent (spread cloned) without changing relationship',
-    setup: controller => {
-      let value = 0;
+    name: 'Arithmetic across nodes carried across edits',
+    setup: ({ controller, graph }) => {
+      const parent = getNode(graph, '_:c-1');
+      const child = getNode(graph, childId(0));
+
+      controller.edit(() => {
+        parent['value'] = [0];
+        child['value'] = [1];
+      });
 
       return () =>
-        controller.edit(transaction => transaction.upsert('_:c-1', node => ({ ...node!, value: [value++] })));
+        controller.edit(() => {
+          (parent['value'] as number[])[0]! += (child['value'] as number[])[0]!;
+        });
     }
   },
   {
     name: 'Parent adds and deletes a child in-place',
-    setup: controller => () => {
-      controller.edit(transaction =>
-        transaction.upsert('_:c-1', node => {
-          node!.hasPart!.add('_:c-2');
-
-          return node!;
-        })
-      );
-      controller.edit(transaction =>
-        transaction.upsert('_:c-1', node => {
-          node!.hasPart!.delete('_:c-2');
-
-          return node!;
-        })
-      );
-    }
+    setup:
+      ({ controller, graph }) =>
+      () => {
+        controller.edit(() => getNode(graph, '_:c-1').hasPart!.add('_:c-2'));
+        controller.edit(() => getNode(graph, '_:c-1').hasPart!.delete('_:c-2'));
+      }
   },
   {
     // Expected O(n): a replaced set must be validated and diffed.
     name: 'Parent replaces "hasPart" with a copy (expected O(n))',
-    setup: controller => () =>
-      controller.edit(transaction =>
-        transaction.upsert('_:c-1', node => ({ ...node!, hasPart: new Set(node!.hasPart) }))
-      )
+    setup:
+      ({ controller, graph }) =>
+      () =>
+        controller.edit(() => {
+          const node = getNode(graph, '_:c-1');
+
+          node.hasPart = new Set(node.hasPart);
+        })
   },
   {
     name: 'Reference a non-existent parent and roll back',
-    setup: controller => () => {
-      try {
-        controller.edit(transaction =>
-          transaction.upsert(childId(0), node => {
-            node!.isPartOf!.add('_:c-404');
-
-            return node!;
-          })
-        );
-      } catch {}
-    }
+    setup:
+      ({ controller, graph }) =>
+      () => {
+        try {
+          controller.edit(() => getNode(graph, childId(0)).isPartOf!.add('_:c-404'));
+        } catch {}
+      }
   },
   {
     name: 'Modify a child and roll back',
-    setup: controller => () => {
-      try {
-        controller.edit(transaction => {
-          transaction.upsert(childId(0), node => {
-            node!.isPartOf!.add('_:c-2');
+    setup:
+      ({ controller, graph }) =>
+      () => {
+        try {
+          controller.edit(() => {
+            getNode(graph, childId(0)).isPartOf!.add('_:c-2');
 
-            return node!;
+            throw new Error('Artificial error');
           });
+        } catch {}
+      }
+  },
+  {
+    // Nodes are kept in an undoable unordered map, restoring a deleted node does not rebuild the map.
+    name: 'Delete a child and roll back',
+    setup:
+      ({ controller }) =>
+      () => {
+        try {
+          controller.edit(({ deleteNode }) => {
+            deleteNode(childId(0));
 
-          throw new Error('Artificial error');
-        });
-      } catch {}
-    }
+            throw new Error('Artificial error');
+          });
+        } catch {}
+      }
   }
 ];
 

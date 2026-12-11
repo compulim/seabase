@@ -1,7 +1,7 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { createUndoableMap } from './createUndoableMap.ts';
+import { UndoableMap, UndoableUnorderedMap } from './UndoableMap.ts';
 import * as Symbol from './symbol.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -18,7 +18,7 @@ scenario(
   'UndoableMap checkpoint/restore',
   bdd => {
     const changing = bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
       .when('entries are set, updated, and deleted', ({ map }) => {
         map.set('d', 4);
@@ -93,7 +93,7 @@ scenario(
       .then('should return false', (_, result) => expect(result).toBe(false));
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
       .when('only values are updated and restore() is called', ({ map }) => {
         map.set('b', 20);
@@ -106,7 +106,7 @@ scenario(
       .and('should restore values in-place', ({ map }) => expect(Array.from(map)).toEqual(ABC));
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
       .when('existing entries are set with the same value and missing keys are deleted', ({ map }) => [
         map.set('a', 1),
@@ -123,7 +123,7 @@ scenario(
       });
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
       .when('a value is updated then set back', ({ map }) => {
         map.set('a', 10);
@@ -135,7 +135,7 @@ scenario(
       .then('should have no changes', (_, results) => expect(results).toEqual([false, false]));
 
     bdd
-      .given('an empty undoable map', () => ({ map: createUndoableMap<string, number>() }))
+      .given('an empty undoable map', () => ({ map: new UndoableMap<string, number>() }))
 
       .when('an entry is set then deleted', ({ map }) => {
         map.set('a', 1);
@@ -153,7 +153,7 @@ scenario(
   'UndoableMap ordering',
   bdd => {
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
       .when('a checkpointed key is deleted and re-set', ({ map }) => {
         map.delete('a');
@@ -190,7 +190,7 @@ scenario(
       );
 
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
       .when('entries are mixed set, updated, deleted, and re-set then checkpointed', ({ map }) => {
         map.set('d', 4);
@@ -241,7 +241,7 @@ scenario(
   bdd => {
     bdd
       .given('a map of a, b, c with dirty entry d', () => {
-        const map = createUndoableMap(ABC);
+        const map = new UndoableMap(ABC);
 
         map.set('d', 4);
 
@@ -279,7 +279,7 @@ scenario(
   bdd => {
     bdd
       .given('a map of a, b, c with changes', () => {
-        const map = createUndoableMap(ABC);
+        const map = new UndoableMap(ABC);
 
         map.set('d', 4);
         map.delete('a');
@@ -329,7 +329,7 @@ scenario(
 
     bdd
       .given('a map of NaN and 0', () => ({
-        map: createUndoableMap<number, string>([
+        map: new UndoableMap<number, string>([
           [NaN, 'nan'],
           [0, 'zero']
         ])
@@ -351,7 +351,7 @@ scenario(
       });
 
     bdd
-      .given('a map with a NaN value', () => ({ map: createUndoableMap([['a', NaN]]) }))
+      .given('a map with a NaN value', () => ({ map: new UndoableMap([['a', NaN]]) }))
 
       .when('the same NaN value is set', ({ map }) => {
         map.set('a', NaN);
@@ -369,7 +369,7 @@ scenario(
         return {
           key1,
           key2,
-          map: createUndoableMap<object, number>([
+          map: new UndoableMap<object, number>([
             [key1, 1],
             [key2, 2]
           ])
@@ -397,7 +397,7 @@ scenario(
   'UndoableMap with getOrInsert() and getOrInsertComputed()',
   bdd => {
     bdd
-      .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+      .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
       .when('inspected', () => {})
 
@@ -410,7 +410,7 @@ scenario(
 
     if (hasGetOrInsert) {
       bdd
-        .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+        .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
         .when('getOrInsert() is called on existing and missing keys', ({ map }) => [
           map.getOrInsert('a', 10),
@@ -428,7 +428,7 @@ scenario(
 
     if (hasGetOrInsertComputed) {
       bdd
-        .given('a map of a, b, c', () => ({ map: createUndoableMap(ABC) }))
+        .given('a map of a, b, c', () => ({ map: new UndoableMap(ABC) }))
 
         .when('getOrInsertComputed() is called on a missing key', ({ map }) =>
           map.getOrInsertComputed('d', key => key.length * 4)
@@ -457,7 +457,7 @@ scenario(
   'UndoableMap with properties',
   bdd => {
     bdd
-      .given('an undoable map with entries', () => ({ map: createUndoableMap(ABC) }))
+      .given('an undoable map with entries', () => ({ map: new UndoableMap(ABC) }))
 
       .when('inspected', () => {})
 
@@ -477,14 +477,26 @@ scenario(
 
         expect(keys).toEqual([]);
       })
+      .and('should be an instance of Map and UndoableUnorderedMap', ({ map }) => {
+        expect(map).toBeInstanceOf(Map);
+        expect(map).toBeInstanceOf(UndoableUnorderedMap);
+        expect(map).toBeInstanceOf(UndoableMap);
+      })
       .and('should only override mutating members on the prototype', ({ map }) => {
         const prototype = Object.getPrototypeOf(map);
 
-        expect(Object.getPrototypeOf(prototype)).toBe(Map.prototype);
-        expect(Reflect.ownKeys(prototype)).toEqual(
+        expect(prototype).toBe(UndoableMap.prototype);
+        expect(Reflect.ownKeys(prototype)).toEqual(['constructor']);
+        expect(Object.getPrototypeOf(prototype)).toBe(UndoableUnorderedMap.prototype);
+        expect(Object.getPrototypeOf(UndoableUnorderedMap.prototype)).toBe(Map.prototype);
+        expect(Reflect.ownKeys(UndoableUnorderedMap.prototype)).toEqual(
           expect.arrayContaining(['clear', 'delete', 'set', Symbol.checkpoint, Symbol.restore])
         );
-        expect(Reflect.ownKeys(prototype)).not.toEqual(expect.arrayContaining(['get']));
+        expect(Reflect.ownKeys(UndoableUnorderedMap.prototype)).not.toEqual(expect.arrayContaining(['get']));
+      })
+      .and('should have frozen prototypes', () => {
+        expect(Object.isFrozen(UndoableMap.prototype)).toBe(true);
+        expect(Object.isFrozen(UndoableUnorderedMap.prototype)).toBe(true);
       })
 
       .when('a property is assigned', ({ map }) => () => {
@@ -525,24 +537,46 @@ scenario(
 
     bdd
       .given('two undoable maps', () => ({
-        map1: createUndoableMap([['a', 1]]),
-        map2: createUndoableMap([['b', 2]])
+        map1: new UndoableMap([['a', 1]]),
+        map2: new UndoableMap([['b', 2]])
+      }))
+
+      .when('set() of one map is called on another map', ({ map1, map2 }) => map1.set.call(map2, 'c', 3))
+
+      .then('should return the receiver, same as native Map', ({ map2 }, result) => expect(result).toBe(map2))
+      .and('should set on the receiver', ({ map1, map2 }) => {
+        expect(Array.from(map1)).toEqual([['a', 1]]);
+        expect(Array.from(map2)).toEqual([
+          ['b', 2],
+          ['c', 3]
+        ]);
+      })
+      .and('should track the change of the receiver', ({ map2 }) => {
+        expect(map2[Symbol.restore]()).toBe(true);
+        expect(Array.from(map2)).toEqual([['b', 2]]);
+      });
+
+    bdd
+      .given('an undoable map and a native Map', () => ({
+        map: new UndoableMap([['a', 1]]),
+        nativeMap: new Map([['b', 2]])
       }))
 
       .when(
-        'set() of one map is called on another map',
-        ({ map1, map2 }) =>
+        'set() of the undoable map is called on a native Map',
+        ({ map, nativeMap }) =>
           () =>
-            map1.set.call(map2, 'c', 3)
+            map.set.call(nativeMap, 'c', 3)
       )
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError))
+      .and('should not modify the native Map', ({ nativeMap }) => expect(Array.from(nativeMap)).toEqual([['b', 2]]))
 
       .when(
-        'checkpoint() of one map is called on another map',
-        ({ map1, map2 }) =>
+        'checkpoint() of the undoable map is called on a native Map',
+        ({ map, nativeMap }) =>
           () =>
-            map1[Symbol.checkpoint].call(map2)
+            map[Symbol.checkpoint].call(nativeMap)
       )
 
       .then('should throw TypeError', (_, fn) => expect(fn).toThrow(TypeError));
@@ -585,7 +619,7 @@ scenario(
           [2, 20],
           [3, 30]
         ]),
-        undoableMap: createUndoableMap([
+        undoableMap: new UndoableMap([
           [1, 10],
           [2, 20],
           [3, 30]
@@ -735,7 +769,7 @@ scenario(
 
     bdd
       .given('an undoable map of 1, 2, 3 with live iterators', () => {
-        const undoableMap = createUndoableMap([
+        const undoableMap = new UndoableMap([
           [1, 10],
           [2, 20],
           [3, 30]
@@ -803,7 +837,7 @@ scenario(
           [1, 1],
           [2, 2]
         ]),
-        undoableMap: createUndoableMap<number, number>([
+        undoableMap: new UndoableMap<number, number>([
           [0, 0],
           [1, 1],
           [2, 2]
@@ -867,15 +901,15 @@ scenario(
 );
 
 // Loading another copy of the module, similar to loading 2 versions of the package.
-const anotherCopy: typeof import('./createUndoableMap.ts') = await import(
-  new URL('./createUndoableMap.ts?another-copy', import.meta.url).href
+const anotherCopy: typeof import('./UndoableMap.ts') = await import(
+  new URL('./UndoableMap.ts?another-copy', import.meta.url).href
 );
 
 scenario(
   'UndoableMap with multiple copies of the module',
   bdd => {
     bdd
-      .given('a map created by another copy of the module', () => ({ map: anotherCopy.createUndoableMap([['a', 1]]) }))
+      .given('a map created by another copy of the module', () => ({ map: new anotherCopy.UndoableMap([['a', 1]]) }))
 
       .when('checkpoint() is called', ({ map }) => {
         map.set('b', 2);
@@ -884,7 +918,11 @@ scenario(
       })
 
       .then('another copy should be a different module instance', () =>
-        expect(anotherCopy.createUndoableMap).not.toBe(createUndoableMap)
+        expect(anotherCopy.UndoableMap).not.toBe(UndoableMap)
+      )
+      .and('should be a Map', ({ map }) => expect(map).toBeInstanceOf(Map))
+      .and('should not be an instance of the class from this copy', ({ map }) =>
+        expect(map).not.toBeInstanceOf(UndoableMap)
       )
       .and('should return true', (_, result) => expect(result).toBe(true))
       .and('should checkpoint the changes', ({ map }) =>

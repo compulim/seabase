@@ -19,7 +19,7 @@
   "scripts": {
     "benchmark": "npm run benchmark:object && npm run benchmark:set && npm run benchmark:map && npm run benchmark:array",
     "benchmark:array": "node --expose-gc --max-semi-space-size=64 ./src/createUndoableArray.benchmark.ts",
-    "benchmark:map": "node --expose-gc --max-semi-space-size=64 ./src/createUndoableMap.benchmark.ts",
+    "benchmark:map": "node --expose-gc --max-semi-space-size=64 ./src/UndoableMap.benchmark.ts",
     "benchmark:object": "node --expose-gc --max-semi-space-size=64 ./src/createUndoable.benchmark.ts",
     "benchmark:set": "node --expose-gc --max-semi-space-size=64 ./src/createUndoableSet.benchmark.ts",
     "build": "tsup",

@@ -1,7 +1,16 @@
 import { scenario } from '@testduet/given-when-then';
 import { expect } from 'expect';
-import { afterEach, beforeEach, describe, it } from 'node:test';
-import { add, checkpoint, create, delete as deleteValue, isJournaledSet, journal, restore } from './JournaledSet.ts';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
+import {
+  add,
+  checkpoint,
+  create,
+  delete as deleteValue,
+  isJournaledSet,
+  restore,
+  type JournaledSet,
+  type JournaledSetHooks
+} from './JournaledSet.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
 const facility = { afterEach, beforeEach, describe, it };
@@ -14,6 +23,37 @@ function captureError(fn: () => void): unknown {
   }
 
   return undefined;
+}
+
+/** Creates hooks which log every call in order, `beforeWrite()` and `assertValue()` throw if `locked` or invalid. */
+function createLoggingHooks() {
+  const log: string[] = [];
+  const state = { locked: false };
+
+  const hooks = {
+    assertValue: mock.fn((value: unknown) => {
+      log.push(`assertValue:${String(value)}`);
+
+      if (typeof value !== 'string' || !value.startsWith('_:')) {
+        throw new TypeError('Value must be a blank node identifier');
+      }
+    }),
+    beforeWrite: mock.fn((_set: JournaledSet<NodeIdentifier>) => {
+      log.push('beforeWrite');
+
+      if (state.locked) {
+        throw new Error('Locked');
+      }
+    }),
+    onAdd: mock.fn((set: JournaledSet<NodeIdentifier>, value: NodeIdentifier) =>
+      log.push(`onAdd:${value}:${set.has(value)}`)
+    ),
+    onDelete: mock.fn((set: JournaledSet<NodeIdentifier>, value: NodeIdentifier) =>
+      log.push(`onDelete:${value}:${set.has(value)}`)
+    )
+  } satisfies JournaledSetHooks<NodeIdentifier>;
+
+  return { hooks, log, state };
 }
 
 scenario(
@@ -44,80 +84,93 @@ scenario(
 );
 
 scenario(
-  'JournaledSet modified by userland outside of journaling',
+  'JournaledSet without hooks',
   bdd => {
     bdd
-      .given('a set', () => create(['_:a']))
+      .given('a set', () => create<NodeIdentifier>(['_:a']))
 
-      .when('add() is called', set => captureError(() => set.add('_:b')))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not add', set => expect(Array.from(set)).toEqual(['_:a']))
-
-      .when('delete() is called', set => captureError(() => set.delete('_:a')))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not delete', set => expect(Array.from(set)).toEqual(['_:a']))
-
-      .when('clear() is called', set => captureError(() => set.clear()))
-
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
-      .and('should not clear', set => expect(Array.from(set)).toEqual(['_:a']));
-  },
-  facility
-);
-
-scenario(
-  'JournaledSet journaling changes',
-  bdd => {
-    bdd
-      .given('a set being journaled', () => {
-        const set = create(['_:a', '_:b']);
-
-        return { set, stop: journal(set) };
-      })
-
-      .when('modified by userland', ({ set, stop }) => {
-        set.add('_:c');
-        set.add('_:d');
-        set.delete('_:d');
+      .when('modified by userland', set => {
+        set.add('_:b');
         set.delete('_:a');
-        set.add('_:a');
-        set.delete('_:b');
-
-        return stop();
       })
 
-      .then('should return net changes', (_, { added, removed }) => {
-        expect(Array.from(added)).toEqual(['_:c']);
-        expect(Array.from(removed)).toEqual(['_:b']);
-      })
-      .and('should not be writable after stopped', ({ set }) => expect(() => set.add('_:e')).toThrow())
-      .and('should throw when stopped twice', ({ stop }) => expect(() => stop()).toThrow());
+      .then('should be modified', set => expect(Array.from(set)).toEqual(['_:b']))
+
+      .when('cleared', set => set.clear())
+
+      .then('should be empty', set => expect(set.size).toBe(0));
   },
   facility
 );
 
 scenario(
-  'JournaledSet journaling without changes',
+  'JournaledSet hooks when modified by userland',
   bdd => {
     bdd
-      .given('a set being journaled', () => {
-        const set = create(['_:a']);
+      .given('a set with hooks', () => {
+        const { hooks, log, state } = createLoggingHooks();
 
-        return { set, stop: journal(set) };
+        return { hooks, log, set: create<NodeIdentifier>(['_:a'], hooks), state };
       })
 
-      .when('started journaling again', ({ set }) => captureError(() => journal(set)))
+      .when('add() is called with a new value', ({ log, set }) => {
+        log.length = 0;
 
-      .then('should throw', (_, error) => expect(error).toBeInstanceOf(Error))
+        return set.add('_:b');
+      })
 
-      .when('stopped', ({ stop }) => stop())
+      .then('should return the set', ({ set }, result) => expect(result).toBe(set))
+      .and('should call beforeWrite(), assertValue(), then onAdd() after the value is added', ({ log }) =>
+        expect(log).toEqual(['beforeWrite', 'assertValue:_:b', 'onAdd:_:b:true'])
+      )
+      .and('should pass the set to beforeWrite()', ({ hooks, set }) =>
+        expect(hooks.beforeWrite.mock.calls[0]?.arguments).toEqual([set])
+      )
+      .and('should pass the set and the value to onAdd()', ({ hooks, set }) =>
+        expect(hooks.onAdd.mock.calls[0]?.arguments).toEqual([set, '_:b'])
+      )
 
-      .then('should return no changes', (_, { added, removed }) => {
-        expect(added.size).toBe(0);
-        expect(removed.size).toBe(0);
-      });
+      .when('add() is called with an existing value', ({ log, set }) => {
+        log.length = 0;
+
+        set.add('_:a');
+      })
+
+      .then('should call beforeWrite() and assertValue() but not onAdd()', ({ log }) =>
+        expect(log).toEqual(['beforeWrite', 'assertValue:_:a'])
+      )
+
+      .when('delete() is called with an existing value', ({ log, set }) => {
+        log.length = 0;
+
+        return set.delete('_:a');
+      })
+
+      .then('should return true', (_, result) => expect(result).toBe(true))
+      .and('should call beforeWrite(), then onDelete() after the value is deleted', ({ log }) =>
+        expect(log).toEqual(['beforeWrite', 'onDelete:_:a:false'])
+      )
+
+      .when('delete() is called with a missing value', ({ log, set }) => {
+        log.length = 0;
+
+        return set.delete('_:z');
+      })
+
+      .then('should return false', (_, result) => expect(result).toBe(false))
+      .and('should call beforeWrite() only', ({ log }) => expect(log).toEqual(['beforeWrite']))
+
+      .when('clear() is called', ({ log, set }) => {
+        set.add('_:c');
+        log.length = 0;
+
+        set.clear();
+      })
+
+      .then('should be empty', ({ set }) => expect(set.size).toBe(0))
+      .and('should call beforeWrite() once, then onDelete() for every value', ({ log }) =>
+        expect(log).toEqual(['beforeWrite', 'onDelete:_:b:false', 'onDelete:_:c:false'])
+      );
   },
   facility
 );
@@ -126,14 +179,10 @@ scenario(
   'JournaledSet add() with invalid value',
   bdd => {
     bdd
-      .given('a set with validator being journaled', () => {
-        const set = create<NodeIdentifier>(undefined, value => {
-          if (typeof value !== 'string' || !value.startsWith('_:')) {
-            throw new TypeError('Value must be a blank node identifier');
-          }
-        });
+      .given('a set with hooks', () => {
+        const { hooks, log } = createLoggingHooks();
 
-        return { set, stop: journal(set) };
+        return { hooks, log, set: create<NodeIdentifier>(undefined, hooks) };
       })
 
       .when('add() is called with an invalid value', ({ set }) =>
@@ -142,38 +191,131 @@ scenario(
 
       .then('should throw', (_, error) => expect(error).toBeInstanceOf(TypeError))
       .and('should not add', ({ set }) => expect(set.size).toBe(0))
-      .and('should journal no changes', ({ stop }) => expect(stop().added.size).toBe(0));
+      .and('should not call onAdd()', ({ hooks }) => expect(hooks.onAdd.mock.callCount()).toBe(0))
+      .and('should have no changes to restore', ({ set }) => {
+        restore(set);
+
+        expect(set.size).toBe(0);
+      });
   },
   facility
 );
 
 scenario(
-  'JournaledSet clear() while journaling',
+  'JournaledSet with beforeWrite() throwing',
   bdd => {
     bdd
-      .given('a set being journaled', () => {
-        const set = create(['_:a', '_:b']);
+      .given('a locked set', () => {
+        const { hooks, log, state } = createLoggingHooks();
 
-        return { set, stop: journal(set) };
+        state.locked = true;
+
+        return { hooks, log, set: create<NodeIdentifier>(['_:a'], hooks) };
       })
 
-      .when('cleared', ({ set, stop }) => {
+      .when('add() is called', ({ set }) => captureError(() => set.add('_:b')))
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Locked'))
+      .and('should not validate', ({ hooks }) => expect(hooks.assertValue.mock.callCount()).toBe(0))
+      .and('should not add', ({ set }) => expect(Array.from(set)).toEqual(['_:a']))
+
+      .when('delete() is called', ({ set }) => captureError(() => set.delete('_:a')))
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Locked'))
+      .and('should not delete', ({ set }) => expect(Array.from(set)).toEqual(['_:a']))
+
+      .when('clear() is called', ({ set }) => captureError(() => set.clear()))
+
+      .then('should throw', (_, error) => expect(error).toHaveProperty('message', 'Locked'))
+      .and('should not clear', ({ set }) => expect(Array.from(set)).toEqual(['_:a']))
+      .and('should never call onAdd() or onDelete()', ({ hooks }) => {
+        expect(hooks.onAdd.mock.callCount()).toBe(0);
+        expect(hooks.onDelete.mock.callCount()).toBe(0);
+      });
+  },
+  facility
+);
+
+scenario(
+  'JournaledSet modified by internal functions',
+  bdd => {
+    bdd
+      .given('a locked set with hooks', () => {
+        const { hooks, log, state } = createLoggingHooks();
+
+        state.locked = true;
+
+        return { log, set: create<NodeIdentifier>(['_:a'], hooks) };
+      })
+
+      .when('add() and delete() are called internally', ({ set }) => ({
+        added: add(set, '_:b'),
+        addedAgain: add(set, '_:b'),
+        deleted: deleteValue(set, '_:a'),
+        deletedAgain: deleteValue(set, '_:a')
+      }))
+
+      .then('should return whether the set is changed', (_, result) =>
+        expect(result).toEqual({ added: true, addedAgain: false, deleted: true, deletedAgain: false })
+      )
+      .and('should modify the set', ({ set }) => expect(Array.from(set)).toEqual(['_:b']))
+      .and('should not call any hooks', ({ log }) => expect(log).toEqual([]))
+      .and('should be restorable', ({ set }) => {
+        restore(set);
+
+        expect(Array.from(set)).toEqual(['_:a']);
+      });
+  },
+  facility
+);
+
+scenario(
+  'JournaledSet initial values',
+  bdd => {
+    bdd
+      .given('a set created with values', () => {
+        const { hooks, log } = createLoggingHooks();
+
+        return { log, set: create<NodeIdentifier>(['_:a', '_:b'], hooks) };
+      })
+
+      .when('restored', ({ set }) => restore(set))
+
+      .then('should not consider initial values as changes', ({ set }) =>
+        expect(Array.from(set)).toEqual(['_:a', '_:b'])
+      )
+      .and('should not call any hooks on creation', ({ log }) => expect(log).toEqual([]));
+  },
+  facility
+);
+
+scenario(
+  'JournaledSet restore after userland changes',
+  bdd => {
+    bdd
+      .given('a set', () => create<NodeIdentifier>(['_:a', '_:b']))
+
+      .when('modified by userland and restored', set => {
+        set.add('_:c');
+        set.add('_:d');
+        set.delete('_:d');
+        set.delete('_:a');
+        set.add('_:a');
+        set.delete('_:b');
+
+        restore(set);
+      })
+
+      .then('should have original values', set => expect(Array.from(set).sort()).toEqual(['_:a', '_:b']))
+
+      .when('cleared and restored', set => {
         set.add('_:c');
         set.clear();
 
-        return stop();
-      })
-
-      .then('should be empty', ({ set }) => expect(set.size).toBe(0))
-      .and('should journal removed', (_, { added, removed }) => {
-        expect(added.size).toBe(0);
-        expect(Array.from(removed)).toEqual(['_:a', '_:b']);
-      })
-      .and('should be restored', ({ set }) => {
         restore(set);
+      })
 
-        expect(Array.from(set).sort()).toEqual(['_:a', '_:b']);
-      });
+      .then('should have original values', set => expect(Array.from(set).sort()).toEqual(['_:a', '_:b']));
   },
   facility
 );

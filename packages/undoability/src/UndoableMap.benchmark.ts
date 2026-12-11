@@ -1,4 +1,4 @@
-import { createUndoableMap, type UndoableMap } from './createUndoableMap.ts';
+import { UndoableMap, UndoableUnorderedMap } from './UndoableMap.ts';
 import { measureRetained, printHeader, runRetainedMemory, runScenarios, type Scenario } from './helper.benchmark.ts';
 import * as Symbol from './symbol.ts';
 
@@ -20,10 +20,16 @@ const snapshots = new WeakMap<Map<number, number>, Map<number, number>>();
 
 const implementations: readonly Implementation[] = [
   {
-    name: 'createUndoableMap',
-    create: initial => createUndoableMap(initial),
+    name: 'UndoableMap',
+    create: initial => new UndoableMap(initial),
     commit: map => ((map as UndoableMap<number, number>)[Symbol.checkpoint](), map),
     rollback: map => ((map as UndoableMap<number, number>)[Symbol.restore](), map)
+  },
+  {
+    name: 'UndoableUnorderedMap',
+    create: initial => new UndoableUnorderedMap(initial),
+    commit: map => ((map as UndoableUnorderedMap<number, number>)[Symbol.checkpoint](), map),
+    rollback: map => ((map as UndoableUnorderedMap<number, number>)[Symbol.restore](), map)
   },
   {
     // Baseline: mutable Map with a snapshot by copying, the identity of the map changes on every rollback.

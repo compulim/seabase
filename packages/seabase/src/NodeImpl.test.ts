@@ -13,7 +13,7 @@ import {
   housekeep as nodeHousekeep,
   isDeleted as nodeIsDeleted,
   markDeleted as nodeMarkDeleted,
-  type LinkKey
+  type LinkPropertyKey
 } from './NodeImpl.ts';
 import { type NodeIdentifier } from './schema/NodeIdentifier.ts';
 
@@ -38,8 +38,8 @@ function createOwner() {
       }
     }),
     locked: true,
-    onAdd: mock.fn((_node: NodeImpl, _key: LinkKey, _value: NodeIdentifier): void => {}),
-    onDelete: mock.fn((_node: NodeImpl, _key: LinkKey, _value: NodeIdentifier): void => {})
+    onAdd: mock.fn((_node: NodeImpl, _key: LinkPropertyKey, _value: NodeIdentifier): void => {}),
+    onDelete: mock.fn((_node: NodeImpl, _key: LinkPropertyKey, _value: NodeIdentifier): void => {})
   };
 
   return owner;
@@ -101,8 +101,8 @@ function createCheckpointedNode(fn: (node: NodeImpl) => void, atId?: NodeIdentif
 
 /** Returns "key" and "value" of every call to `onAdd()` or `onDelete()` of the owner, then resets the calls. */
 function takeLinkChanges(node: NodeImpl): {
-  readonly added: readonly (readonly [LinkKey, NodeIdentifier])[];
-  readonly deleted: readonly (readonly [LinkKey, NodeIdentifier])[];
+  readonly added: readonly (readonly [LinkPropertyKey, NodeIdentifier])[];
+  readonly deleted: readonly (readonly [LinkPropertyKey, NodeIdentifier])[];
 } {
   const { onAdd, onDelete } = ownerOf(node);
 

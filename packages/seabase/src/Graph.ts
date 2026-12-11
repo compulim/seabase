@@ -12,12 +12,12 @@ import {
   commit as nodeCommit,
   deletePart as nodeDeletePart,
   housekeep as nodeHousekeep,
+  NodeImpl,
   isDeleted as nodeIsDeleted,
   markDeleted as nodeMarkDeleted,
-  NodeImpl,
-  type LinkKey,
+  type LinkPropertyKey,
   type NodeOwner,
-  type PartKey
+  type PartPropertyKey
 } from './NodeImpl.ts';
 import { EMPTY_ITERATOR } from './noOp.ts';
 import { nodeIdentifierSchema, type NodeIdentifier } from './schema/NodeIdentifier.ts';
@@ -68,7 +68,7 @@ type GraphEntry = {
 
 /** A part referenced before the referenced node exists, the referenced node could be inserted later in the same transaction. */
 type PendingLink = {
-  readonly key: PartKey;
+  readonly key: PartPropertyKey;
   readonly ownerAtId: NodeIdentifier;
 };
 
@@ -120,8 +120,8 @@ class Graph extends EventTarget {
       beforeWrite: node => {
         this.#assertEditing().dirtyNodes.add(node);
       },
-      onAdd: (node, key, value) => this.#onLinkChange(node, key, value, true),
-      onDelete: (node, key, value) => this.#onLinkChange(node, key, value, false)
+      onAdd: (node, key, value) => this.onLinkChange(node, key, value, true),
+      onDelete: (node, key, value) => this.onLinkChange(node, key, value, false)
     };
 
     graphSource.start({ edit: transactor => this.#edit(transactor) });
@@ -269,7 +269,7 @@ class Graph extends EventTarget {
   }
 
   /** Called by node when an identifier is added to or removed from its "hasPart", "identifier", or "isPartOf". */
-  #onLinkChange(node: NodeImpl, key: LinkKey, value: NodeIdentifier, added: boolean): void {
+  onLinkChange(node: NodeImpl, key: LinkPropertyKey, value: NodeIdentifier, added: boolean): void {
     const state = this.#assertEditing();
     const atId = node['@id'];
 
@@ -349,7 +349,7 @@ class Graph extends EventTarget {
   }
 
   /** "@id" was added to the part set of the owner node, add owner "@id" to the inverse part set of the referenced node. */
-  #linkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
+  #linkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartPropertyKey, partId: NodeIdentifier): void {
     const partEntry = this.#state.get(partId);
 
     if (!partEntry) {
@@ -378,7 +378,7 @@ class Graph extends EventTarget {
   }
 
   /** "@id" was removed from the part set of the owner node, remove owner "@id" from the inverse part set of the referenced node. */
-  #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartKey, partId: NodeIdentifier): void {
+  #unlinkPart(state: TransactionState, ownerAtId: NodeIdentifier, key: PartPropertyKey, partId: NodeIdentifier): void {
     const partEntry = this.#state.get(partId);
 
     if (partEntry && nodeDeletePart(partEntry.node, INVERSE_PART_KEYS[key], ownerAtId)) {

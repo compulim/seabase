@@ -145,7 +145,7 @@ graph.edit(({ insertNode }) => {
   try {
     message.sender = [{ '@id': '_:person-1', name: ['John Doe'] }];
   } catch {
-    // Throw immediately.
+    // Throw immediately, should have no custom properties.
   }
 
   try {

@@ -22,28 +22,26 @@ graph.edit(({ insertNode }) => {
   // When edit() ends, make sure all referenced node exists.
 });
 
-assert.deepEqual(graph.queryByIdentifier('_:message-1'), [{ '@id': '_:person-1' }])
+assert.deepEqual(graph.queryByIdentifier('_:message-1')!.sender, [{ '@id': '_:person-1' }]);
 ```
 
-### Another similar case
+## Cross reference
 
 ```ts
 graph.edit(({ insertNode }) => {
   const person = insertNode('_:person-1')
 
   person['@type'] = 'Person';
-});
+  person.subjectOf = [{ '@id': '_:message-1' }]; // Will check if _:message-1 on edit() end.
 
-graph.edit(({ insertNode }) => {
   const message = insertNode('_:message-1');
 
   message['@type'] = 'Message';
-  message.sender = [{ '@id': '_:person-1' }];
-
-  // When edit() ends, make sure all referenced node exists.
+  message.sender = [{ '@id': '_:person-1' }]; // Cross reference is fine.
 });
 
-assert.deepEqual(graph.queryByIdentifier('_:message-1'), [{ '@id': '_:person-1' }])
+assert.deepEqual(graph.queryByIdentifier('_:message-1')!.sender, [{ '@id': '_:person-1' }]);
+assert.deepEqual(graph.queryByIdentifier('_:person-1')!.subjectOf, [{ '@id': '_:message-1' }]);
 ```
 
 ## Non-existent node

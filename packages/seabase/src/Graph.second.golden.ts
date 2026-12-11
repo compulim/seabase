@@ -280,7 +280,7 @@ scenario(
           const message2 = graph.queryByIdentifier('_:message-2')!;
 
           assert.throws(() => (message2['someValue'] = function invalid() {}), {
-            message: 'Value of "someValue" must be an array of boolean, number, or string'
+            message: 'Value of "someValue" must be an array of boolean, number, string, or node reference'
           });
 
           hasSomeValue = 'someValue' in message2;
@@ -289,7 +289,7 @@ scenario(
           someOtherValue = message2['someOtherValue'];
 
           assert.throws(() => (someOtherValue as unknown[]).push(function invalid() {}), {
-            message: 'Element of "someOtherValue" must be a boolean, number, or string'
+            message: 'Element of "someOtherValue" must be a boolean, number, string, or node reference'
           });
         });
 

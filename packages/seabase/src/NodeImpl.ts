@@ -65,7 +65,14 @@ const PRESENCE_BITS = Object.freeze({
   isPartOf: PRESENCE_IS_PART_OF
 } as const satisfies Record<LinkPropertyKey, number>);
 
-const STANDARD_PROPERTY_KEYS: ReadonlySet<string> = new Set(['@id', '@type', 'hasPart', 'identifier', 'isPartOf', 'temporal']);
+const STANDARD_PROPERTY_KEYS: ReadonlySet<string> = new Set([
+  '@id',
+  '@type',
+  'hasPart',
+  'identifier',
+  'isPartOf',
+  'temporal'
+]);
 
 /**
  * Set-valued property of a node, e.g. "@type", "hasPart", "identifier", and "isPartOf".
@@ -154,6 +161,7 @@ function unwrap(node: NodeImpl): NodeImpl {
 let _addPart: (node: NodeImpl, key: PartPropertyKey, identifier: NodeIdentifier) => boolean;
 let _commit: (node: NodeImpl, mode: NodeCommitMode) => void;
 let _deletePart: (node: NodeImpl, key: PartPropertyKey, identifier: NodeIdentifier) => boolean;
+let _forEachReference: (node: NodeImpl, callback: (key: string, atId: NodeIdentifier) => void) => void;
 let _housekeep: (node: NodeImpl) => void;
 let _isDeleted: (node: NodeImpl) => boolean;
 let _markDeleted: (node: NodeImpl) => void;
@@ -176,7 +184,9 @@ let _markDeleted: (node: NodeImpl) => void;
  * - `identifier`, optional, works like `Set<NodeIdentifier>`, must not contain `@id`
  * - `temporal`, optional, ISO timestamp string, e.g. `"2000-01-02T03:04:05.678Z"`
  *
- * Other properties are custom properties (node is expando), their values must be array of `boolean`, `number`, or `string`.
+ * Other properties are custom properties (node is expando), their values must be array of `boolean`, `number`, `string`,
+ * or node reference (blank node, e.g. `{ "@id": "_:person-1" }`). Node reference must not reference the node itself,
+ * referenced nodes must exist by their "@id" (checked by owner).
  *
  * Optional properties are absent (`undefined`) when they are empty after `housekeep()`, userland should create them lazily:
  *
@@ -261,7 +271,20 @@ class NodeImpl implements Node {
       mode === UndoableSymbol.checkpoint ? unwrap(node).#checkpoint() : unwrap(node).#restore();
 
     // Presence is not changed, userland could be holding the set, it becomes absent on `housekeep()` if empty.
-    _deletePart = (node, key, identifier) => journaledSetDelete(unwrap(node).#getLinkSetProperty(key).current, identifier);
+    _deletePart = (node, key, identifier) =>
+      journaledSetDelete(unwrap(node).#getLinkSetProperty(key).current, identifier);
+
+    _forEachReference = (node, callback) => {
+      const customProperties = unwrap(node).#customProperties;
+
+      if (customProperties) {
+        for (const [key, { array }] of customProperties) {
+          for (const value of array) {
+            typeof value === 'object' && callback(key, value['@id']);
+          }
+        }
+      }
+    };
 
     _housekeep = node => unwrap(node).#housekeep();
 
@@ -423,10 +446,7 @@ class NodeImpl implements Node {
     this.#owner.beforeWrite(this.#proxy);
   }
 
-  #createLinkProperty(
-    key: LinkPropertyKey,
-    beforeWrite: () => void
-  ): SetProperty<NodeIdentifier> {
+  #createLinkProperty(key: LinkPropertyKey, beforeWrite: () => void): SetProperty<NodeIdentifier> {
     const atId = this.#atId;
     const bit = PRESENCE_BITS[key];
 
@@ -534,7 +554,7 @@ class NodeImpl implements Node {
   }
 
   #createCustomProperty(key: string, values: readonly CustomPropertyValue[]): CustomPropertyArray {
-    const customPropertyArray = createCustomPropertyArray(key, values, () => {
+    const customPropertyArray = createCustomPropertyArray(this.#atId, key, values, () => {
       this.#beforeWrite();
 
       (this.#dirtyCustomPropertyArrays ??= new Set()).add(customPropertyArray.array);
@@ -561,7 +581,7 @@ class NodeImpl implements Node {
     }
 
     // Elements are read once and validated, the copy is written.
-    const values = toCustomPropertyValues(key, value);
+    const values = toCustomPropertyValues(this.#atId, key, value);
 
     (this.#modifiedCustomKeys ??= new Set()).add(key);
 
@@ -675,6 +695,16 @@ function deletePart(node: NodeImpl, key: PartPropertyKey, identifier: NodeIdenti
 }
 
 /**
+ * Calls the callback with the key of custom property and "@id" of the referenced node, for every node reference (blank
+ * node) in custom properties of the node, bypassing permission check, e.g. to assert referenced nodes exist.
+ *
+ * Holes are skipped. The same reference could be called multiple times, e.g. referenced by multiple custom properties.
+ */
+function forEachReference(node: NodeImpl, callback: (key: string, atId: NodeIdentifier) => void): void {
+  _forEachReference(node, callback);
+}
+
+/**
  * Tidies up the node after modifications, e.g. at the end of `edit()`, before running assertions.
  *
  * - Custom property arrays are compacted (holes and `undefined` removed), empty ones are removed
@@ -698,6 +728,7 @@ export {
   addPart,
   commit,
   deletePart,
+  forEachReference,
   housekeep,
   isDeleted,
   markDeleted,

@@ -41,7 +41,7 @@ scenario(
       ])
 
       .then('should copy without holes and undefined', (_, { expected, value }) => {
-        const values = toCustomPropertyValues('name', value);
+        const values = toCustomPropertyValues('_:node', 'name', value);
 
         expect(values).toEqual(expected);
         expect(Object.keys(values)).toEqual(Object.keys(expected));
@@ -65,8 +65,8 @@ scenario(
       ])
 
       .then('should throw', (_, value) =>
-        expect(() => toCustomPropertyValues('name', value)).toThrow(
-          'Value of "name" must be an array of boolean, number, or string'
+        expect(() => toCustomPropertyValues('_:node', 'name', value)).toThrow(
+          'Value of "name" must be an array of boolean, number, string, or node reference'
         )
       );
   },

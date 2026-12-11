@@ -75,12 +75,6 @@ type PendingLink = {
 type TransactionState = {
   readonly affectedNodeIdentifiers: Set<NodeIdentifier>;
   /**
-   * Nodes modified during this transaction, including nodes modified by auto-inverse and deleted nodes.
-   *
-   * They are housekept and asserted when the transactor returns, then checkpointed on success or restored on failure.
-   */
-  readonly dirtyNodes: Set<NodeImpl>;
-  /**
    * Auto-inverse of these parts are linked when the referenced node is inserted, keyed by "@id" of the referenced node.
    * Parts still referencing a non-existent node when the transaction ends fail the transaction.
    *
@@ -93,6 +87,12 @@ type TransactionState = {
    * The alias map is not modified until the transaction ends, dirty aliases are resolved by their current holders.
    */
   readonly dirtyAliases: Map<NodeIdentifier, Set<NodeIdentifier>>;
+  /**
+   * Nodes modified during this transaction, including nodes modified by auto-inverse and deleted nodes.
+   *
+   * They are housekept and asserted when the transactor returns, then checkpointed on success or restored on failure.
+   */
+  readonly dirtyNodes: Set<NodeImpl>;
 };
 
 const PART_KEYS = Object.freeze(['hasPart', 'isPartOf'] as const);
@@ -158,9 +158,9 @@ class Graph extends EventTarget {
 
     const state: TransactionState = {
       affectedNodeIdentifiers: new Set(),
-      dirtyNodes: new Set(),
       allPendingLinks: new Map(),
-      dirtyAliases: new Map()
+      dirtyAliases: new Map(),
+      dirtyNodes: new Set()
     };
 
     // The transaction object could be leaked out of the transactor, it must not work after the transactor returned.

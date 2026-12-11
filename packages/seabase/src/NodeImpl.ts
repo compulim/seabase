@@ -85,7 +85,11 @@ class SetProperty<T> implements JournaledSetHooks<T> {
   current: JournaledSet<T>;
 
   #init: SetPropertyInit<T>;
-  /** The set attached to the node at the last checkpoint or restore. */
+  /**
+   * The set attached to the node at the last checkpoint or restore.
+   *
+   * When `replace()` is called, the whole JournaledSet is being replaced by a new one. This checkpoint saves it.
+   */
   #checkpointed: JournaledSet<T>;
 
   assertValue = (value: unknown): void => this.#init.assertValue(value);

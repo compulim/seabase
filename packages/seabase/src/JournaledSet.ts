@@ -176,13 +176,13 @@ class JournaledSet<T> extends Set<T> {
 }
 
 // `delete` is a reserved word and cannot be used as a variable name, it is renamed on export.
-const { add, checkpoint, create, delete: deleteValue, isJournaledSet, restore } = internals;
+const { add, checkpoint, create, delete: delete_, isJournaledSet, restore } = internals;
 
 export {
   add,
   checkpoint,
   create,
-  deleteValue as delete,
+  delete_ as delete,
   isJournaledSet,
   restore,
   type JournaledSet,

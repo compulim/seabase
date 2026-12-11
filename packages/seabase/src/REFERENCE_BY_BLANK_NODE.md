@@ -57,7 +57,7 @@ try {
     message.sender = [{ '@id': '_:person-1' }];
   });
 } catch {
-  // When edit() ends, since no node with @id _:person-1 exists in the system, will throw.
+  // When edit() ends, since no nodes with @id _:person-1 exists in the system, will throw.
   // The error message should indicate what nodes (_:message-1) is referencing a non-existent node (_:person-1).
 }
 ```

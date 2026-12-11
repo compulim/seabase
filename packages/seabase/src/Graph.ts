@@ -315,6 +315,7 @@ class Graph extends EventTarget {
     for (const [identifier, holderAtIds] of state.dirtyIdentifiers) {
       const holderAtId = getSingleHolder(identifier, holderAtIds);
 
+      // Delete from `aliasMap` is because "holderAtIds === identifier" means "this identifier is not an alias but @id, we don't keep @id in `aliasMap`".
       holderAtId && holderAtId !== identifier ? aliasMap.set(identifier, holderAtId) : aliasMap.delete(identifier);
     }
 

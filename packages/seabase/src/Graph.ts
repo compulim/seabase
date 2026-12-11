@@ -182,7 +182,7 @@ class Graph extends EventTarget {
         }
       });
 
-      this.#endTransaction(state);
+      this.#finalizeTransaction(state);
     } catch (error) {
       for (const node of state.dirtyNodes) {
         nodeCommit(node, UndoableSymbol.restore);
@@ -283,7 +283,7 @@ class Graph extends EventTarget {
   }
 
   /** When the transactor returns: housekeeps and asserts modified nodes, and asserts all parts exist. */
-  #endTransaction(state: TransactionState): void {
+  #finalizeTransaction(state: TransactionState): void {
     const aliasMap = this.#identifierAliasMap;
     const nodes = this.#store;
 

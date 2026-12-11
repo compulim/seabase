@@ -98,3 +98,5 @@ graph.edit(({ deleteNode }) => {
   graph.queryByIdentifier('_:message-1')!.sender = undefined; // Manual fix, edit() will succeed.
 });
 ```
+
+Add my golden stories above to `Graph.nodeReference.golden.ts`.

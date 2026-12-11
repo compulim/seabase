@@ -32,7 +32,7 @@ graph.edit(({ insertNode }) => {
   const person = insertNode('_:person-1')
 
   person['@type'] = 'Person';
-  person.subjectOf = [{ '@id': '_:message-1' }]; // Will check if _:message-1 on edit() end.
+  person.subjectOf = [{ '@id': '_:message-1' }]; // Will check existence of _:message-1 on edit() end.
 
   const message = insertNode('_:message-1');
 

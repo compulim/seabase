@@ -940,7 +940,7 @@ scenario(
           ? expect(editError).toBeUndefined()
           : expect(editError).toHaveProperty(
               'message',
-              '"identifier" of "_:c-2" is already used as "@id" by another node'
+              '"@id" of "_:c-2" is used by other nodes as "identifier": _:c-1'
             )
       )
       .and('should commit or restore the conflicting node', ({ graph }, { fixed }) => {

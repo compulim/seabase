@@ -183,7 +183,7 @@ scenario(
           () => {
             throw queryErrorBeforeGiveUp;
           },
-          { message: '"@id" of "_:this-is-identifier-not-at-id" is already used as "identifier" by node "_:message-1"' }
+          { message: '"@id" of "_:this-is-identifier-not-at-id" is used by other nodes as "identifier": _:message-1' }
         )
       )
       .and('should query the inserted node inside edit() after giving up the alias', (_, { queriedInsideEdit }) =>
@@ -216,7 +216,7 @@ scenario(
           () => {
             throw editError;
           },
-          { message: '"@id" of "_:this-is-identifier-not-at-id" is already used as "identifier" by node "_:message-1"' }
+          { message: '"@id" of "_:this-is-identifier-not-at-id" is used by other nodes as "identifier": _:message-1' }
         )
       )
       .and('should query the message by the alias', ({ graph }) =>
@@ -257,7 +257,7 @@ scenario(
           () => {
             throw editError;
           },
-          { message: '"@id" of "_:x" is already used as "identifier" by node "_:message-1"' }
+          { message: '"@id" of "_:x" is used by other nodes as "identifier": _:message-1' }
         )
       )
       .and('should not have the inserted node', ({ graph }) =>
@@ -359,7 +359,7 @@ scenario(
           () => {
             throw queryError;
           },
-          { message: '"identifier" of "_:message-1" is already used as "@id" by another node' }
+          { message: '"@id" of "_:message-1" is used by other nodes as "identifier": _:message-2' }
         )
       )
       .and('edit() should throw', (_, { editError }) =>
@@ -367,7 +367,7 @@ scenario(
           () => {
             throw editError;
           },
-          { message: '"identifier" of "_:message-1" is already used as "@id" by another node' }
+          { message: '"@id" of "_:message-1" is used by other nodes as "identifier": _:message-2' }
         )
       )
       .and('alias should be restored', ({ graph }) =>
@@ -506,11 +506,11 @@ scenario(
           graph.queryByIdentifier('_:message-2')!.identifier = new Set(['urn:message:a']);
 
           assert.throws(() => graph.queryByIdentifier('urn:message:a'), {
-            message: '"identifier" of "urn:message:a" is already used by node "_:message-1"'
+            message: '"identifier" of "urn:message:a" is used by multiple nodes: _:message-1, _:message-2'
           });
 
           assert.throws(() => deleteNode('urn:message:a'), {
-            message: '"identifier" of "urn:message:a" is already used by node "_:message-1"'
+            message: '"identifier" of "urn:message:a" is used by multiple nodes: _:message-1, _:message-2'
           });
 
           // Resolve the conflict.

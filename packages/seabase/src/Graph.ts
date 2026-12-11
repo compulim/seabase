@@ -447,21 +447,20 @@ class Graph extends EventTarget {
   }
 }
 
-/** Returns the only holder of the identifier, throws if held by multiple nodes, the earliest holder is reported as the existing one. */
+/** Returns the only holder of the identifier, throws if held by multiple nodes. */
 function getSingleHolder(
   identifier: NodeIdentifier,
   holderAtIds: ReadonlySet<NodeIdentifier>
 ): NodeIdentifier | undefined {
   if (holderAtIds.size > 1) {
-    const [existingHolderAtId, otherHolderAtId] = holderAtIds;
-
-    if (existingHolderAtId === identifier) {
-      throw new Error(`"identifier" of "${identifier}" is already used as "@id" by another node`);
-    } else if (otherHolderAtId === identifier) {
-      throw new Error(`"@id" of "${identifier}" is already used as "identifier" by node "${existingHolderAtId}"`);
+    // A node cannot hold its own "@id" as "identifier", if "@id" is a holder, all others are holding it as "identifier".
+    if (holderAtIds.has(identifier)) {
+      throw new Error(
+        `"@id" of "${identifier}" is used by other nodes as "identifier": ${[...holderAtIds].filter(atId => atId !== identifier).join(', ')}`
+      );
     }
 
-    throw new Error(`"identifier" of "${identifier}" is already used by node "${existingHolderAtId}"`);
+    throw new Error(`"identifier" of "${identifier}" is used by multiple nodes: ${[...holderAtIds].join(', ')}`);
   }
 
   const [holderAtId] = holderAtIds;

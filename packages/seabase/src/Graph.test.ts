@@ -340,7 +340,7 @@ scenario(
       .and('should throw when edit() ends', (_, { editError }) =>
         expect(editError).toHaveProperty(
           'message',
-          '"identifier" of "urn:com-example:person-1" is already used by node "_:person"'
+          '"identifier" of "urn:com-example:person-1" is used by multiple nodes: _:person, _:another'
         )
       )
       .and('should not add the conflicting node', ({ graph }) =>
@@ -371,7 +371,10 @@ scenario(
       )
 
       .then('should throw when edit() ends', (_, error) =>
-        expect(error).toHaveProperty('message', '"identifier" of "_:person" is already used as "@id" by another node')
+        expect(error).toHaveProperty(
+          'message',
+          '"@id" of "_:person" is used by other nodes as "identifier": urn:com-example:another'
+        )
       )
       .and('should not add the conflicting node', ({ graph }) =>
         expect(graph.queryByIdentifier('urn:com-example:another')).toBeUndefined()
@@ -400,7 +403,7 @@ scenario(
       .then('should throw when edit() ends', (_, error) =>
         expect(error).toHaveProperty(
           'message',
-          '"@id" of "urn:com-example:person-1" is already used as "identifier" by node "_:person"'
+          '"@id" of "urn:com-example:person-1" is used by other nodes as "identifier": _:person'
         )
       )
       .and('should keep identifier pointing to the existing node', ({ graph }) =>
@@ -651,7 +654,7 @@ scenario(
       .then('should throw', (_, error) =>
         expect(error).toHaveProperty(
           'message',
-          '"identifier" of "urn:com-example:person-3" is already used by node "_:person"'
+          '"identifier" of "urn:com-example:person-3" is used by multiple nodes: _:person, _:conflict'
         )
       )
       .and('should rollback the update', ({ graph }) =>
@@ -1024,7 +1027,7 @@ scenario(
         [
           'the node has "identifier" used by another node',
           ({ controller, graph }) => ({
-            expectedMessage: '"identifier" of "urn:com-example:other" is already used by node "_:other"',
+            expectedMessage: '"identifier" of "urn:com-example:other" is used by multiple nodes: _:other, _:person',
             ...writeAndCatch(controller, graph, node => {
               node.identifier = new Set(['urn:com-example:other']);
               node['name'] = ['Johnny'];

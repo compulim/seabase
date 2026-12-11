@@ -215,6 +215,47 @@ scenario(
 );
 
 scenario(
+  'insertNode() with "@id" of an alias briefly touched by another node should fail when edit() ends',
+  bdd => {
+    bdd
+      .given('a graph with a conversation', createConversationGraph)
+      .and('a message with an alias', precondition => {
+        precondition.controller.edit(() => {
+          precondition.graph.queryByIdentifier('_:message-1')!.identifier = new Set(['_:x']);
+        });
+
+        return precondition;
+      })
+      .when(
+        'another message adds and removes the alias, then a node is inserted with "@id" of the alias',
+        ({ controller, graph }) =>
+          captureError(() =>
+            controller.edit(({ insertNode }) => {
+              const message2 = graph.queryByIdentifier('_:message-2')!;
+
+              message2.identifier = new Set(['_:x']);
+              message2.identifier.delete('_:x');
+
+              insertNode('_:x')['@type'].add('Message');
+            })
+          )
+      )
+      .then('edit() should throw', (_, editError) =>
+        assert.throws(
+          () => {
+            throw editError;
+          },
+          { message: '"@id" of "_:x" is already used as "identifier" by node "_:message-1"' }
+        )
+      )
+      .and('should not have the inserted node', ({ graph }) =>
+        assert.equal(graph.queryByIdentifier('_:x')?.['@id'], '_:message-1')
+      );
+  },
+  NodeTest
+);
+
+scenario(
   'invalid property value should throw immediately and should not be assigned',
   bdd => {
     bdd

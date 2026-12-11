@@ -301,15 +301,26 @@ class Graph extends EventTarget {
       }
     }
 
-    // Maps dirty aliases to their holders, throws if held by multiple nodes. Aliases used as "@id" are thrown by assertions.
+    // Maps dirty aliases to their holders, throws if held by multiple nodes.
+    // Aliases used as "@id" are still mapped, so the "@id" of an inserted node is asserted against them.
     for (const [alias, holderAtIds] of state.dirtyAliases) {
       const holderAtId = this.#resolveAliasHolder(alias, holderAtIds);
 
-      holderAtId && !nodes.has(alias) ? aliasMap.set(alias, holderAtId) : aliasMap.delete(alias);
+      holderAtId ? aliasMap.set(alias, holderAtId) : aliasMap.delete(alias);
     }
 
     for (const node of state.dirtyNodes) {
       nodeIsDeleted(node) || this.#assertNodeIntegrity(node);
+    }
+
+    // "@id" and "identifier" (aliases) must be unique across the whole graph.
+    // Aliases are asserted first, an alias added to an existing "@id" should be reported as a bad alias.
+    for (const node of state.dirtyNodes) {
+      nodeIsDeleted(node) || (node.identifier && assertAliasesNotUsedAsAtId(node.identifier, nodes));
+    }
+
+    for (const node of state.dirtyNodes) {
+      nodeIsDeleted(node) || assertAtIdNotAliased(node['@id'], aliasMap);
     }
 
     // References to existing nodes are always linked, only pending links could reference non-existent nodes.
@@ -322,21 +333,14 @@ class Graph extends EventTarget {
   }
 
   /**
-   * Post-edit: throws if the node is invalid, or conflicts with other nodes of the graph.
+   * Post-edit: throws if the node is invalid. Conflicts with other nodes are asserted separately.
    *
    * Immediate (fail-fast) assertions are not re-run, every write is validated when written. Custom properties are not
    * asserted.
    */
   #assertNodeIntegrity(node: NodeImpl): void {
-    const atId = node['@id'];
-    const aliasMap = this.#identifierAliasMap;
-
     assertAtTypeNotEmpty(node);
     assertNotSelfReferenced(node);
-
-    // Both "@id" and "identifier" (aliases) must be unique across the whole graph.
-    assertAtIdNotAliased(atId, aliasMap);
-    node.identifier && assertAliasesNotUsedAsAtId(node.identifier, this.#store);
   }
 
   /** The alias is added to or removed from the node, records the node, and the node holding it before this transaction. */

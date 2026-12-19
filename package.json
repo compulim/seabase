@@ -27,6 +27,7 @@
     "packages/common",
     "packages/test-harness",
     "packages/undoability",
+    "packages/lastknowngood",
     "packages/goodgraph",
     "packages/integration-test",
     "packages/pages"
